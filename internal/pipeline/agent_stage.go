@@ -2349,12 +2349,10 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	// rule weighs the loop words.
 	readalongRule := book.Goal == state.GoalReadalong
 	stats := func(t transcript.Transcript) repair.AdoptStats {
-		text := transcript.PlainText(t)
-		s := repair.AdoptStats{Words: len(strings.Fields(text)), DurationSec: durationSec}
 		if readalongRule {
-			s.LoopWords = qa.ReadalongNoise(t)
+			return repair.ReadalongStats(t, durationSec)
 		}
-		return s
+		return repair.AdoptStats{Words: len(strings.Fields(transcript.PlainText(t))), DurationSec: durationSec}
 	}
 	orig := repair.AdoptStats{DurationSec: durationSec}
 	if origT, oerr := transcript.ReadNormalized(filepath.Join(book.WorkDir, transcript.JSONDir), chapter); oerr == nil {

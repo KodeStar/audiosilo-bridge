@@ -1,5 +1,10 @@
 package repair
 
+import (
+	"github.com/kodestar/audiosilo-bridge/internal/qa"
+	"github.com/kodestar/audiosilo-bridge/internal/transcript"
+)
+
 // Full-chapter adoption plausibility (EXTRACTION-AUDIO.md step 3.5). Unlike the
 // tail-clip machinery above, this has NO verbatim Python source: it encodes the
 // judgment the human made by eye when deciding whether a FRESH full-chapter
@@ -28,6 +33,18 @@ type AdoptStats struct {
 	DurationSec float64
 	// LoopWords estimates filler from 6-gram loops, repeated segments and fast tails.
 	LoopWords int
+	// Words in duplicate copies or the timed burst can inflate a sparse chapter's rate.
+	duplicatesAndTail int
+	fastTail          bool
+}
+
+// ReadalongStats measures the same QA signals on the original and the re-run.
+func ReadalongStats(t transcript.Transcript, durationSec float64) AdoptStats {
+	counts := qa.CountReadalongWords(t)
+	return AdoptStats{
+		Words: counts.Words, DurationSec: durationSec, LoopWords: counts.Noise,
+		duplicatesAndTail: counts.DuplicatesAndTail, fastTail: counts.FastTail,
+	}
 }
 
 // AdoptDecision is AdoptFresh's verdict.
@@ -36,18 +53,18 @@ type AdoptDecision struct {
 	Reason string
 }
 
-// wpm returns words per minute, or 0 for a non-positive duration.
-func (s AdoptStats) wpm() float64 {
-	if s.DurationSec <= 0 {
+// wordRate returns words per minute, or 0 for a non-positive duration.
+func wordRate(words int, durationSec float64) float64 {
+	if durationSec <= 0 {
 		return 0
 	}
-	return float64(s.Words) / (s.DurationSec / 60)
+	return float64(words) / (durationSec / 60)
 }
 
 // plausible reports whether the transcript's word rate is within the sane narration
 // band. A rate far above the band is a crammed loop; far below is a collapse.
 func (s AdoptStats) plausible() bool {
-	w := s.wpm()
+	w := wordRate(s.Words, s.DurationSec)
 	return w >= plausibleMinWPM && w <= plausibleMaxWPM
 }
 
@@ -79,38 +96,22 @@ func AdoptFresh(original, fresh AdoptStats) AdoptDecision {
 	return AdoptDecision{Adopt: false, Reason: "both plausible, fresh not longer; keep original"}
 }
 
-// readalongMinKept is the share of an original's words outside its filler a fresh
-// read-along re-run must keep at the least: below it the fresh run dropped narration
-// (a collapse). The slack below all of them is for filler the detectors may have
-// counted as narration, so it never exceeds the filler they found: every word of an
-// original with none is narration, and a 12-word fast tail allows 12 words, not 20%.
-const readalongMinKept = 0.8
-
-// AdoptFreshReadalong is a read-along book's adoption rule (Phase 3c-1): the
-// fresh NoContext re-run of a chapter the transcript check flagged replaces the
-// original unless it is clearly worse. A loop's words are noise, not narration,
-// so word count alone can't judge a looped original (it has MORE words; AdoptFresh
-// keeps it), and the spike adopted every re-run:
-//
-//   - fresh crammed, or sparse where the original had a narration-rate word count
-//     -> keep original (the heal takes that span).
-//   - fresh loops over more words than the original -> keep original.
-//   - fresh keeps fewer of the original's words outside its filler than all of
-//     them less the filler found, at most 20% (readalongMinKept): it dropped
-//     narration                                     -> keep original.
-//   - otherwise                                      -> adopt.
-//
-// generate's whole run keeps AdoptFresh. Pure and table-tested.
+// AdoptFreshReadalong accepts a re-run that retains the original's unflagged
+// word count and has no more filler. For the low-rate check, discount duplicate
+// copies and the timed burst that could have raised a sparse original above
+// the narration band. A 6-gram alone can recur throughout a narrated chapter.
 func AdoptFreshReadalong(original, fresh AdoptStats) AdoptDecision {
-	narration := float64(original.Words - original.LoopWords)
-	required := narration - min((1-readalongMinKept)*narration, float64(original.LoopWords))
+	freshRate := wordRate(fresh.Words, fresh.DurationSec)
+	originalRate := wordRate(original.Words-original.duplicatesAndTail, original.DurationSec)
 	switch {
-	case fresh.wpm() > plausibleMaxWPM ||
-		(fresh.DurationSec > 0 && fresh.wpm() < plausibleMinWPM && original.wpm() >= plausibleMinWPM):
+	case freshRate > plausibleMaxWPM ||
+		(fresh.DurationSec > 0 && freshRate < plausibleMinWPM && originalRate >= plausibleMinWPM):
 		return AdoptDecision{Adopt: false, Reason: reasonFreshImplausible}
+	case fresh.fastTail && !original.fastTail:
+		return AdoptDecision{Adopt: false, Reason: "fresh run introduced a fast tail; keep original"}
 	case fresh.LoopWords > original.LoopWords:
 		return AdoptDecision{Adopt: false, Reason: "fresh run loops over more words; keep original"}
-	case float64(fresh.Words-fresh.LoopWords) < required:
+	case fresh.Words-fresh.LoopWords < original.Words-original.LoopWords:
 		return AdoptDecision{Adopt: false, Reason: "fresh run dropped narration the original had outside its loops; keep original"}
 	}
 	return AdoptDecision{Adopt: true, Reason: "fresh run no loopier and keeps the narration; adopt"}

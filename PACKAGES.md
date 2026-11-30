@@ -496,9 +496,9 @@ internal/
             Reads transcripts-json/ (+ transcripts-repaired/ for multi-loop); writes
             qa_report.json (stable enum contract for the M5 adjudicator/UI) +
             qa_report.md (byte-compatible with the Python report). LoopSpans locates
-            separate runs in a chapter for the read-along heal. ReadalongNoise counts
-            suspect words from 6-grams, short repeated segments and fast tails, in the
-            text's own words (a normalized "don't" is two tokens, one word). Report.Clean()
+            separate runs in a chapter for the read-along heal. CountReadalongWords counts
+            the text words covered by 6-grams, duplicate segments or a timed fast tail.
+            Each word counts once, even where findings overlap. Report.Clean()
             drives the QAClean branch; the retranscribe queue = wph outliers +
             mid-chapter loops. Loud errors on manifest/transcript divergence,
             wrong-schema files, and an empty transcript set.
@@ -640,11 +640,11 @@ internal/
             adjudicate FABRICATED/BENIGN/CLIP-REDEGENERATED, splice into
             transcripts-repaired/ + repairs.log/tail_verdicts.json) and AdoptFresh
             (never-blindly-adopt full-chapter plausibility). AdoptFreshReadalong is goal
-            readalong's rule (Phase 3c-1). It rejects a crammed fresh run, a collapse
-            from a narration-rate original, or increased filler. A clean original must
-            retain its word count. With filler it may lose no more of the words outside
-            it than the filler found, and at most 20% of them.
-            Sparse originals and unknown durations are judged by the available word counts.
+            readalong's rule (Phase 3c-1). It rejects a crammed fresh run, a new fast
+            tail, a collapse from a narration-rate original, or increased filler. The fresh transcript
+            must keep at least as many words outside the findings as the original.
+            Duplicate copies and timed tail words are discounted when judging whether
+            the original was sparse. With unknown duration the counts and tail flag decide.
             The full-chapter and clip machinery use an injected
             ClipCutter (ffmpeg) + a Transcribe func so it stays unit-testable. The
             re-transcription (full-chapter AND clip) runs NoContext (asr.Job.NoContext)

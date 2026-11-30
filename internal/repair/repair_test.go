@@ -375,13 +375,59 @@ func TestAdoptFreshReadalong(t *testing.T) {
 		{"fresh loops more", AdoptStats{Words: 3400, LoopWords: 10, DurationSec: dur}, AdoptStats{Words: 3500, LoopWords: 600, DurationSec: dur}, false},
 		{"fresh collapsed", cotw, AdoptStats{Words: 1200, DurationSec: dur}, false},
 		{"fresh dropped narration a clean original had", clean, AdoptStats{Words: 2000, DurationSec: dur}, false},
-		// A little filler allows that many words lost, never a fifth of the chapter.
+		// A small burst cannot account for a chapter losing a tenth of its words.
 		{"fast-tail original, fresh dropped a tenth", AdoptStats{Words: 3412, LoopWords: 12, DurationSec: dur}, AdoptStats{Words: 3100, DurationSec: dur}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := AdoptFreshReadalong(c.original, c.fresh)
 			if d.Adopt != c.wantAdopt || d.Reason == "" {
 				t.Errorf("Adopt = %v (%q), want %v", d.Adopt, d.Reason, c.wantAdopt)
+			}
+		})
+	}
+}
+
+func TestReadalongRepairWithFlaggedWords(t *testing.T) {
+	hyphenated := transcript.Transcript{Segments: []transcript.Segment{
+		{Text: " The chapter ends."}, {Text: " One-by-one."}, {Text: " One by one."}, {Text: " One by one."},
+	}}
+	firstReading := transcript.Transcript{Segments: hyphenated.Segments[:2]}
+	copies := loopTokens(8, []string{"again"}, 3, 3, 0.2)
+	repeated := buildTranscript(1, 1, copies)
+	oneCopy := buildTranscript(1, 9, copies[:9])
+	tail := buildTranscript(1, 17, loopTokens(17, nil, 0, 0, 0))
+	for i := 5; i < 17; i++ {
+		tail.Segments[0].Words[i].Start = 5
+		tail.Segments[0].Words[i].End = 5.1
+	}
+	unmatched := transcript.Transcript{Segments: []transcript.Segment{tail.Segments[0]}}
+	unmatched.Segments[0].Text += " last line"
+	clean := func(words int) transcript.Transcript {
+		return buildTranscript(1, words, loopTokens(words, nil, 0, 0, 0))
+	}
+	for _, tc := range []struct {
+		name     string
+		original transcript.Transcript
+		duration float64
+		fresh    transcript.Transcript
+		want     bool
+	}{
+		{"normalized repeats with different word breaks", hyphenated, 3, firstReading, true},
+		{"repeated segments removed", repeated, 6, oneCopy, true},
+		{"repeated segments and one narration word lost", repeated, 6, clean(8), false},
+		{"music with a repeated line", repeated, 9, oneCopy, true},
+		{"music with a fast tail", tail, 12, clean(5), true},
+		{"new fast tail with unmatched timings", repeated, 12, unmatched, false},
+		{"fast tail and one narration word lost", tail, 12, clean(4), false},
+		{"silence between words, one narration word lost", repeated, 60, clean(8), false},
+		{"unknown duration, clean repeat repair", repeated, 0, oneCopy, true},
+		{"unknown duration, one narration word lost", repeated, 0, clean(8), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := ReadalongStats(tc.original, tc.duration)
+			fresh := ReadalongStats(tc.fresh, tc.duration)
+			if d := AdoptFreshReadalong(original, fresh); d.Adopt != tc.want {
+				t.Errorf("adopt = %v (%s), want %v", d.Adopt, d.Reason, tc.want)
 			}
 		})
 	}
