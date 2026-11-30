@@ -1248,7 +1248,7 @@ internal/
             kept), and writes readalong/map.json, words.json and align_report.json
             (coverage, first-pass coverage, heal windows and seconds, snap stats, ebook
             sha256, resplit). The map's generator.asr is path.Base of the model the
-            segments in asr.json share ("mixed" when they differ, else its model).
+            segments and windows in asr.json share ("mixed" when they differ, else its model).
             qa_sweep for goal readalong (readalongSweep): a dirty report writes
             qa.MechanicalPlan and goes to retranscribing once per run, using
             CountStageSuccesses. A continue from sanitizing retires that success,
@@ -1270,9 +1270,15 @@ internal/
             splitting, any goal (bridge#165): the FLACs a purge took are cut again (with
             any gone, only while AudioCurrent, else the sweep fails naming the chapter),
             asr transcribes the chapters with no complete raw, then sanitizing (an
-            incomplete raw is no source) and the sweep again. A chapter the manifest has
-            no length for is swept and re-run by its FLAC's (ProbeLength), else by the
-            transcripts' last end (qa.loadChapters, repair.adoptLength). inspect for goal
+            incomplete raw is no source) and the sweep again. Only the lost ones: a
+            chapter with its transcript but no complete raw gets a raw made from it
+            first (writeRaw, remapTranscripts' too). That sweep writes no report, so the
+            supervisor asks none of it (collectArtifactStatuses). KeptContinuable is
+            TranscriptionContinuable for a book stopped on that way back (a detected
+            book too; a raw kept). A chapter the manifest has no length for is swept,
+            re-run and clipped by its FLAC's (ProbeLength; a stop while it runs stops
+            the stage), else by the transcripts' last end (qa.loadChapters,
+            repair.adoptLength, clipChapter). inspect for goal
             readalong uses InspectWith(WindowUnusable) and fails
             ErrReadalongNoLength for a marker file it can't window.
             TranscriptionContinuable now covers files and markers manifests too
@@ -2039,7 +2045,8 @@ internal/
             stage; and collectArtifactStatuses trusts an OPEN stage run over the
             stale book snapshot (the scheduler can advance the state between the
             two reads), so an intentionally absent sentinel for an in-flight rerun
-            is not reported broken. The tick reads only the unfinished books
+            is not reported broken. Nor is the qa_report.json of a sweep that sent the
+            book back for a lost chapter (TranscriptsLost). The tick reads only the unfinished books
             (ListUnfinishedBooks, StageRunsUnfinished, ListUnfinishedProgress; perf
             quick wins 2026-10): a finished book (done, no status) can raise only a
             protected artifact incident no action may apply to, and reading it cost a
@@ -4721,8 +4728,9 @@ internal/
             at readalong_aligning) -> readalong_aligning, goal kept; a read-along done or stopped at aligning ->
             aligning; transcribed but not repaired (chapters done; stopped from
             sanitizing to retranscribing) -> sanitizing, goal readalong; any of those
-            with a chapter lost -> qa_sweep, goal readalong; stopped at asr
-            and TranscriptionContinuable -> splitting; a finished whole run swept or
+            with a chapter lost -> qa_sweep, goal readalong; stopped at asr and
+            TranscriptionContinuable, or at splitting or asr and KeptContinuable (sent
+            back for a lost chapter) -> splitting; a finished whole run swept or
             with other audio -> inspecting, goal readalong, its transcripts purged
             first when another recording's, its notes kept (a read-along with a fact
             pass behind it counts as a whole run: holdsWholeRun, which createChapters'

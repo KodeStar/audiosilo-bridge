@@ -287,7 +287,7 @@ func TestRetranscribeRebuildsUnreadableOriginalFromRaw(t *testing.T) {
 		if unreadable {
 			jsonPath = seedUnreadableJSON(t, work, 2)
 		} else {
-			tr, err := normalizeRawChapter(work, readASRProvenance(work), 2)
+			tr, err := normalizeRaw(raw, readASRProvenance(work), 2)
 			if err == nil {
 				err = writeChapterLayers(work, tr)
 			}

@@ -99,6 +99,15 @@ func TestLostChaptersAreTranscribedAgain(t *testing.T) {
 			}
 			purgeFLACs(t, work)
 		}},
+		{"the other chapters' transcripts there, their raws gone or incomplete", state.QASweep, func(t *testing.T, work string) {
+			for _, ch := range []int{1, 3, 4} {
+				writeQATranscript(t, work, ch, cleanSegs())
+				if err := os.Remove(filepath.Join(work, transcript.RawDir, transcript.RawName(ch))); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seedRaw(t, work, 4, []byte(`{"language":"en","segments":[{"id":0,"start":0,"end":1,"text":" SHORT","words":[]}]}`))
+		}},
 		{"a raw incomplete", state.Sanitizing, func(t *testing.T, work string) {
 			seedRaw(t, work, 2, []byte(`{"language":"en","segments":[]}`))
 		}},
@@ -160,6 +169,9 @@ func TestLostChaptersAreTranscribedAgain(t *testing.T) {
 					if err != nil || !strings.Contains(transcript.PlainText(tr), text) {
 						t.Errorf("chapter %d = %q (%v), want %q", ch, transcript.PlainText(tr), err, text)
 					}
+					if info, err := os.Stat(filepath.Join(work, transcript.RawDir, transcript.RawName(ch))); err != nil || info.Mode().Perm() != 0o444 {
+						t.Errorf("chapter %d's raw isn't frozen (%v)", ch, err)
+					}
 				}
 			})
 		}
@@ -188,6 +200,16 @@ func TestLostChaptersWithoutTheirAudio(t *testing.T) {
 				t.Fatal(err)
 			}
 			purgeFLACs(t, b.WorkDir)
+		}, "the audio has changed"},
+		{"audio changed, a FLAC splitting would cut again", func(t *testing.T, b store.Book) {
+			for path, data := range map[string]string{
+				b.SourcePath: "another edition",
+				filepath.Join(b.WorkDir, audio.ChaptersDir, audio.ChapterFileName(1)): "",
+			} {
+				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}, "the audio has changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -223,6 +245,25 @@ func TestSilentChaptersAreNotLost(t *testing.T) {
 	exe := NewExecutor(Config{DB: openTestDB(t), DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
 	if res, err := exe.Execute(t.Context(), book, state.QASweep, scheduler.StageReport{}); err != nil || res.TranscriptsLost {
 		t.Fatalf("qa_sweep: lost %v (%v)", res.TranscriptsLost, err)
+	}
+}
+
+// TestAnUnreadableRawIsNotLost: a raw that can't be read just now may be whole: its
+// chapter isn't lost, and no stage goes on without it.
+func TestAnUnreadableRawIsNotLost(t *testing.T) {
+	book, _ := lostFixture(t, 2, 1)
+	raw := filepath.Join(book.WorkDir, transcript.RawDir, transcript.RawName(2))
+	if err := os.Symlink(t.TempDir(), raw); err != nil {
+		t.Fatal(err)
+	}
+	if TranscriptsLost(book.WorkDir) {
+		t.Error("TranscriptsLost")
+	}
+	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
+	for _, at := range []state.State{state.Sanitizing, state.QASweep} {
+		if _, err := exe.Execute(t.Context(), book, at, scheduler.StageReport{}); err == nil || !strings.Contains(err.Error(), "read chapter 2") {
+			t.Errorf("%s: err = %v, want chapter 2 unreadable", at, err)
+		}
 	}
 }
 
@@ -277,5 +318,47 @@ func TestReadalongAligningFailsOnALostChapter(t *testing.T) {
 	seedNormalized(t, book.WorkDir, silent)
 	if _, err := exe.Execute(t.Context(), book, state.ReadalongAligning, scheduler.StageReport{}); err != nil {
 		t.Fatalf("aligning with a silent chapter: %v", err)
+	}
+}
+
+// TestKeptContinuable: a book sent back for a lost chapter and stopped before asr made it
+// goes on from the raws it kept, a detected book (its windows moved aside) too, while its
+// audio is the one inspected.
+func TestKeptContinuable(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		raws []int
+		seed func(t *testing.T, b store.Book)
+		want bool
+	}{
+		{"a raw kept", []int{1}, func(*testing.T, store.Book) {}, true},
+		{"detected, the FLACs purged", []int{1}, func(t *testing.T, b store.Book) {
+			purgeFLACs(t, b.WorkDir)
+			if err := os.MkdirAll(filepath.Join(b.WorkDir, audio.WindowsDir, transcript.RawDir), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if TranscriptionContinuable(b.WorkDir, b.AudioSource()) {
+				t.Error("TranscriptionContinuable reads the windows")
+			}
+		}, true},
+		{"no raw kept", nil, func(*testing.T, store.Book) {}, false},
+		{"audio changed", []int{1}, func(t *testing.T, b store.Book) {
+			if err := os.WriteFile(b.SourcePath, []byte("another edition"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"another manifest's raws", []int{1}, func(t *testing.T, b store.Book) {
+			if err := writeASRProvenance(b.WorkDir, asrProvenance{ManifestSHA: "other"}); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			book, _ := lostFixture(t, 3, tc.raws...)
+			tc.seed(t, book)
+			if got := KeptContinuable(book.WorkDir, book.AudioSource()); got != tc.want {
+				t.Errorf("got %v", got)
+			}
+		})
 	}
 }

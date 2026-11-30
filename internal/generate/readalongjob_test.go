@@ -372,9 +372,12 @@ func TestReadalongReuseTable(t *testing.T) {
 		{"read-along done, a chapter lost", readalongEarlier{Goal: "readalong", State: "done", Current: true, Lost: true}, state.QASweep, "readalong", true},
 		{"whole run done, a chapter lost", readalongEarlier{State: "done", Current: true, Lost: true}, state.QASweep, "readalong", true},
 		{"whole run done, a chapter lost, swept", readalongEarlier{State: "done", Swept: true, Current: true, Lost: true}, state.Inspecting, "readalong", true},
+		{"read-along sent back for a lost chapter, stopped at splitting", readalongEarlier{Goal: "readalong", State: "splitting", Status: failed, Current: true, Continuable: true}, state.Splitting, "readalong", true},
+		{"read-along from a whole run, sent back, stopped at splitting", readalongEarlier{Goal: "readalong", State: "splitting", Status: failed, Current: true, Continuable: true, FactPass: true}, state.Splitting, "readalong", true},
 		// Denied rows: a new book.
 		{"read-along done, a chapter lost, audio changed", readalongEarlier{Goal: "readalong", State: "done", Lost: true}, "", "", false},
 		{"stopped at asr, not continuable", readalongEarlier{State: "asr", Status: failed, Current: true}, "", "", false},
+		{"stopped at splitting, nothing kept", readalongEarlier{Goal: "readalong", State: "splitting", Status: failed, Current: true}, "", "", false},
 		{"read-along done, swept", readalongEarlier{Goal: "readalong", State: "done", Swept: true, Current: true}, "", "", false},
 		{"chapters done, audio changed", readalongEarlier{Goal: "chapters", State: "done"}, "", "", false},
 		{"whole run failed at inspecting", readalongEarlier{State: "inspecting", Status: failed, Current: true}, "", "", false},
@@ -445,19 +448,22 @@ func TestReadalongReusesTheEarlierRun(t *testing.T) {
 		status      string
 		swept       bool
 		lost        bool // chapter 2's transcript (it has no raw)
+		kept        bool // chapter 1's raw, of this manifest
 		sameBook    bool
 		firstStage  state.State
 		goalAfter   string
 		transcribed bool
 	}{
-		{"whole run done", "", state.Done, "", false, false, true, state.ReadalongAligning, "", false},
-		{"whole run stopped aligning", "", state.ReadalongAligning, string(state.StatusFailed), false, false, true, state.ReadalongAligning, "", false},
-		{"read-along done", state.GoalReadalong, state.Done, "", false, false, true, state.ReadalongAligning, state.GoalReadalong, false},
-		{"chapters done", state.GoalChapters, state.Done, "", false, false, true, state.Sanitizing, state.GoalReadalong, false},
-		{"whole run swept", "", state.Done, "", true, false, true, state.Inspecting, state.GoalReadalong, true},
-		{"read-along failed at inspecting", state.GoalReadalong, state.Inspecting, string(state.StatusFailed), false, false, false, state.Inspecting, state.GoalReadalong, true},
-		{"whole run done, a chapter lost", "", state.Done, "", false, true, true, state.QASweep, state.GoalReadalong, false},
-		{"read-along stopped aligning, a chapter lost", state.GoalReadalong, state.ReadalongAligning, string(state.StatusFailed), false, true, true, state.QASweep, state.GoalReadalong, false},
+		{"whole run done", "", state.Done, "", false, false, false, true, state.ReadalongAligning, "", false},
+		{"whole run stopped aligning", "", state.ReadalongAligning, string(state.StatusFailed), false, false, false, true, state.ReadalongAligning, "", false},
+		{"read-along done", state.GoalReadalong, state.Done, "", false, false, false, true, state.ReadalongAligning, state.GoalReadalong, false},
+		{"chapters done", state.GoalChapters, state.Done, "", false, false, false, true, state.Sanitizing, state.GoalReadalong, false},
+		{"whole run swept", "", state.Done, "", true, false, false, true, state.Inspecting, state.GoalReadalong, true},
+		{"read-along failed at inspecting", state.GoalReadalong, state.Inspecting, string(state.StatusFailed), false, false, false, false, state.Inspecting, state.GoalReadalong, true},
+		{"whole run done, a chapter lost", "", state.Done, "", false, true, false, true, state.QASweep, state.GoalReadalong, false},
+		{"read-along stopped aligning, a chapter lost", state.GoalReadalong, state.ReadalongAligning, string(state.StatusFailed), false, true, false, true, state.QASweep, state.GoalReadalong, false},
+		{"read-along sent back for a lost chapter, stopped at splitting", state.GoalReadalong, state.Splitting, string(state.StatusFailed), false, true, true, true, state.Splitting, state.GoalReadalong, true},
+		{"read-along stopped at splitting, nothing kept", state.GoalReadalong, state.Splitting, string(state.StatusFailed), false, true, false, false, state.Inspecting, state.GoalReadalong, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -468,6 +474,10 @@ func TestReadalongReusesTheEarlierRun(t *testing.T) {
 				if err := os.Remove(filepath.Join(old.WorkDir, transcript.JSONDir, transcript.JSONName(2))); err != nil {
 					t.Fatal(err)
 				}
+			}
+			if tc.kept {
+				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(1)), `{"text":"","segments":[]}`)
+				mustWrite(t, filepath.Join(old.WorkDir, "asr.json"), `{}`)
 			}
 			if tc.swept {
 				if err := hr.db.PutGenerateBook(context.Background(), store.GenerateBook{ServerJobID: 99, BookID: &old.ID, LibraryID: 1, RelPath: "Author/Book"}); err != nil {

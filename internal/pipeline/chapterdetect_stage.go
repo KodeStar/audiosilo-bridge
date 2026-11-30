@@ -496,6 +496,16 @@ func chaptersContinuable(workDir, source string, m audio.Manifest) bool {
 	return true
 }
 
+// KeptContinuable is TranscriptionContinuable for a book qa_sweep sent back to splitting
+// for a lost chapter (backToASR) and that stopped before asr made it: chapters, a
+// detected book's (whose windows moved aside) included, with a raw of one kept.
+func KeptContinuable(workDir, source string) bool {
+	m, err := audio.ReadManifest(workDir)
+	return err == nil && slices.ContainsFunc(m.Chapters, func(c audio.Chapter) bool {
+		return rawComplete(filepath.Join(workDir, transcript.RawDir, transcript.RawName(c.Chapter)))
+	}) && chaptersContinuable(workDir, source, m)
+}
+
 // DetectionRerunnable reports whether a book stopped at chapter_detecting (parked,
 // cancelled or failed there) can run the stage again from what it kept, its audio
 // never transcribed again: the window layer, with the confident detection kept for
@@ -606,21 +616,11 @@ func (e *Executor) remapTranscripts(workDir string, m audio.Manifest, docs []tra
 		if len(doc.Segments) == 0 {
 			empty = append(empty, ch)
 		}
-		path := filepath.Join(rawDir, transcript.RawName(ch))
-		if rawComplete(path) {
+		if rawComplete(filepath.Join(rawDir, transcript.RawName(ch))) {
 			continue
 		}
-		raw, err := transcript.EncodeOpenAI(doc)
-		if err != nil {
+		if err := e.writeRaw("chapter_detecting", workDir, ch, doc); err != nil {
 			return "", err
-		}
-		_ = os.Remove(path)
-		if err := fsutil.WriteFileAtomic(path, raw, 0o644); err != nil {
-			return "", fmt.Errorf("write chapter %d transcript: %w", ch, err)
-		}
-		// Frozen like a real raw: durable evidence the later stages only read.
-		if err := os.Chmod(path, 0o444); err != nil { //nolint:gosec // immutability guard on a non-secret artifact
-			e.log.Warn("chapter_detecting: could not freeze a transcript", "path", path, "err", err)
 		}
 	}
 	fp, err := manifestFingerprint(workDir)

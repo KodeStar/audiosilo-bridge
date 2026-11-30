@@ -760,6 +760,7 @@ func TestDecodedModel(t *testing.T) {
 		{"every segment on the worker", asrProvenance{Model: "ggml", Segments: map[int]asr.Decode{1: worker, 2: worker}}, "worker-model"},
 		{"mixed routes", asrProvenance{Model: "ggml", Segments: map[int]asr.Decode{1: worker, 2: {Model: "ggml"}}}, "mixed"},
 		{"detected chapters keep the windows", asrProvenance{Model: "ggml", Windows: map[int]asr.Decode{1: worker}}, "worker-model"},
+		{"a detected chapter decoded again", asrProvenance{Model: "ggml", Windows: map[int]asr.Decode{1: worker}, Segments: map[int]asr.Decode{2: {Model: "ggml"}}}, "mixed"},
 	} {
 		if got := c.p.decodedModel(); got != c.want {
 			t.Errorf("%s: %q, want %q", c.name, got, c.want)
