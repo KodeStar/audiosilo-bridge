@@ -2402,8 +2402,8 @@ const unreadableSuffix = ".unreadable"
 // repair is judged against. found is false only when there is none (the caller
 // decides what no transcript means). One that exists but can't be read is rebuilt
 // from the chapter's immutable raw layer the way sanitize derives it, the unreadable
-// file renamed aside to chNNN.json.unreadable; only when the raw can't be read or
-// normalized either does it fail, and then nothing is moved or written.
+// file copied aside to chNNN.json.unreadable; when the raw can't be read or
+// normalized, or is incomplete, it fails and nothing is written.
 func (e *Executor) readOriginalTranscript(workDir string, chapter int) (tr transcript.Transcript, found bool, err error) {
 	jsonDir := filepath.Join(workDir, transcript.JSONDir)
 	tr, oerr := transcript.ReadNormalized(jsonDir, chapter)
@@ -2420,15 +2420,24 @@ func (e *Executor) readOriginalTranscript(workDir string, chapter int) (tr trans
 	if err != nil {
 		return fail(err)
 	}
+	// A raw the asr stage would transcribe again can normalize to a short or empty
+	// original, which a worse fresh run would beat.
+	if !rawComplete(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) {
+		return fail(fmt.Errorf("chapter %d raw is incomplete", chapter))
+	}
+	// Kept aside by a hard link (a copy where links aren't supported), never moved:
+	// writeChapterLayers replaces chNNN.json atomically, so no crash or failed write
+	// leaves the chapter with no transcript, which the next attempt would judge as
+	// empty. The link needs no read, so a file the OS won't read is kept too.
 	jsonPath := filepath.Join(jsonDir, transcript.JSONName(chapter))
 	aside := jsonPath + unreadableSuffix
-	if err := os.Rename(jsonPath, aside); err != nil {
-		return fail(err)
+	_ = os.Remove(aside)
+	if lerr := os.Link(jsonPath, aside); lerr != nil {
+		if err := fsutil.CopyFile(jsonPath, aside, 0o644); err != nil {
+			return fail(err)
+		}
 	}
 	if err := writeChapterLayers(workDir, tr); err != nil {
-		// Put the unreadable file back: a missing original would be judged as empty
-		// on the next attempt.
-		_ = os.Rename(aside, jsonPath)
 		return fail(err)
 	}
 	e.log.Warn("retranscribing: rebuilt an unreadable chapter transcript from the raw layer", "chapter", chapter, "unreadable", aside, "err", oerr)

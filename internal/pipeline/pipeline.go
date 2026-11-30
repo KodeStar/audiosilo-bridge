@@ -1104,7 +1104,8 @@ func deriveChapterLayers(workDir string, raw []byte, meta transcript.Meta) error
 
 // writeChapterLayers writes a normalized chapter's JSON + plain-text layers. With
 // normalizeRawChapter it is sanitize's whole per-chapter derivation, shared by every
-// writer of those layers so none can drift from sanitize's output.
+// writer of those layers so none can drift from sanitize's output (the retranscribe
+// adopt path differs only in its stamp: the re-run's own backend and model).
 func writeChapterLayers(workDir string, tr transcript.Transcript) error {
 	if err := transcript.WriteNormalized(filepath.Join(workDir, transcript.JSONDir), tr); err != nil {
 		return fmt.Errorf("write normalized chapter %d: %w", tr.Chapter, err)
