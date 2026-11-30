@@ -2385,12 +2385,16 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	if err := os.Chmod(rawPath, 0o444); err != nil { //nolint:gosec // re-freeze the raw layer
 		e.log.Warn("retranscribing: could not re-freeze raw", "path", rawPath, "err", err)
 	}
+	// Dropped before the layers are written, the JSON last: until then a resumed stage
+	// judges the old original again and adopts again, and after it nothing is stale. A
+	// resume that kept (the JSON already the re-run's) can't drop them: a later clip
+	// repair of this chapter may be there too.
+	removeChapterDerived(book.WorkDir, chapter)
 	// Re-derive the json/text layers from freshT (freshRaw normalized) through the
 	// shared writer, so this path cannot drift from sanitize's derivation.
 	if err := writeChapterLayers(book.WorkDir, freshT); err != nil {
 		return false, fmt.Errorf("retranscribing: %w", err)
 	}
-	removeChapterDerived(book.WorkDir, chapter)
 	return true, nil
 }
 

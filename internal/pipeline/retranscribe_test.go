@@ -128,6 +128,50 @@ func TestRetranscribeAdoptsPlausibleFresh(t *testing.T) {
 	}
 }
 
+// TestRetranscribeAdoptInterruptedDropsStaleLayers: an adopt stopped before its layers
+// are written has dropped the chapter's repaired and corrected text already, so a
+// resume that finds the re-run in place has no stale one to prefer over it.
+func TestRetranscribeAdoptInterruptedDropsStaleLayers(t *testing.T) {
+	work := t.TempDir()
+	writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: 1, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: 1, Duration: 1}}})
+	seedNormalized(t, work, oneWordTranscript(2))
+	seedFLACs(t, work, 2)
+	seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "collapse"})
+	for _, dir := range []string{transcript.RepairedDir, spelling.CorrectedDir} {
+		if err := transcript.WriteText(filepath.Join(work, dir), 2, "stale"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A directory in the text's place: the layers can't be written.
+	textPath := filepath.Join(work, transcript.TextDir, transcript.TextName(2))
+	if err := os.MkdirAll(textPath, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
+	run := func() (scheduler.StageResult, error) {
+		return exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work}, state.Retranscribing, scheduler.StageReport{})
+	}
+	if _, err := run(); err == nil {
+		t.Fatal("retranscribing passed with the text layer unwritten")
+	}
+	for _, dir := range []string{transcript.RepairedDir, spelling.CorrectedDir} {
+		if _, err := os.Stat(filepath.Join(work, dir, transcript.TextName(2))); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("stale %s layer left beside the adopted raw: %v", dir, err)
+		}
+	}
+	if err := os.Remove(textPath); err != nil {
+		t.Fatal(err)
+	}
+	res, err := run()
+	if err != nil {
+		t.Fatalf("retranscribing again: %v", err)
+	}
+	assertRetranscribeMetrics(t, res.Metrics, map[string]int{"retranscribed": 1, "adopted": 1, "kept": 0})
+	if path, _ := transcript.ChapterTextPath(work, 2); path != textPath {
+		t.Errorf("chapter text = %s, want the re-run's", path)
+	}
+}
+
 // TestRetranscribeKeepsCollapsedFresh: when the fresh run collapses (implausible for the
 // chapter duration), the original is kept untouched.
 func TestRetranscribeKeepsCollapsedFresh(t *testing.T) {
