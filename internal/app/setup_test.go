@@ -99,6 +99,16 @@ func (f *setupServer) sent() (withSetup []bool, codes []int) {
 	return withSetup, append([]int(nil), f.codes...)
 }
 
+// internetSent reports each beat's internet_reachable as sent ("" for none).
+func (f *setupServer) internetSent() (got []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, b := range f.beats {
+		got = append(got, string(b["internet_reachable"]))
+	}
+	return got
+}
+
 func pairedBridge(t *testing.T, f *setupServer) (*Bridge, context.Context) {
 	t.Helper()
 	srv := httptest.NewServer(f)
@@ -686,13 +696,7 @@ func TestHeartbeatInternetReachable(t *testing.T) {
 			b.beat(ctx)
 			dial(true)
 			b.beat(ctx)
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			var got []string
-			for _, beat := range f.beats {
-				got = append(got, string(beat["internet_reachable"]))
-			}
-			if !slices.Equal(got, tc.want) {
+			if got := f.internetSent(); !slices.Equal(got, tc.want) {
 				t.Fatalf("heartbeat connectivity = %v, want %v", got, tc.want)
 			}
 			if !slices.Equal(kicks, tc.kicks) {
@@ -786,12 +790,7 @@ func TestHeartbeatRefusedSetupKeepsInternetReachable(t *testing.T) {
 	drainKick(b)
 	b.beat(ctx)
 	with, codes := f.sent()
-	f.mu.Lock()
-	var internet []string
-	for _, beat := range f.beats {
-		internet = append(internet, string(beat["internet_reachable"]))
-	}
-	f.mu.Unlock()
+	internet := f.internetSent()
 	if !slices.Equal(with, []bool{false, true, false, false}) || !slices.Equal(internet, []string{"", "true", "true", "false"}) ||
 		!slices.Equal(codes, []int{200, 400, 200, 200}) {
 		t.Fatalf("setup %v, internet %v, codes %v", with, internet, codes)

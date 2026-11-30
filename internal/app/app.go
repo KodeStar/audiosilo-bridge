@@ -452,34 +452,28 @@ func (t *bgTasks) stop() {
 // server's 400 doesn't name the field (an unknown one, after a downgrade, is
 // a bare "invalid request"), so with both present each is left out alone
 // first, setup before internet_reachable, and only when neither alone helps
-// do both go. A failure other than a 400 says nothing about the fields: none
-// is reported refused, and the next beat sends them all again. A plain beat's
-// failure still reports what it left out, so the next beat is plain too.
+// do both go. A failure other than a 400 before the plain beat says nothing
+// about the fields: none is reported refused, and the next beat sends them
+// all again. The plain beat's failure, of any kind, still reports what it
+// left out, so the next beat is plain too.
 func dropOptional(ctx context.Context, cl *link.Client, st link.Status) (reply *link.StatusReply, setup, internet bool, err error) {
-	type try struct {
-		st              link.Status
-		setup, internet bool
-	}
 	plain := st
 	plain.Setup, plain.InternetReachable = nil, nil
-	var tries []try
+	tries := []link.Status{plain}
 	if st.Setup != nil && st.InternetReachable != nil {
 		noSetup, noInternet := st, st
 		noSetup.Setup, noInternet.InternetReachable = nil, nil
-		tries = append(tries, try{noSetup, true, false}, try{noInternet, false, true})
+		tries = []link.Status{noSetup, noInternet, plain}
 	}
-	tries = append(tries, try{plain, st.Setup != nil, st.InternetReachable != nil})
-	for _, t := range tries[:len(tries)-1] {
-		if reply, err = cl.Heartbeat(ctx, t.st); err == nil {
-			return reply, t.setup, t.internet, nil
+	for i, t := range tries {
+		if reply, err = cl.Heartbeat(ctx, t); err == nil || i == len(tries)-1 {
+			return reply, st.Setup != nil && t.Setup == nil, st.InternetReachable != nil && t.InternetReachable == nil, err
 		}
 		if !badRequest(err) {
-			return nil, false, false, err
+			break
 		}
 	}
-	last := tries[len(tries)-1]
-	reply, err = cl.Heartbeat(ctx, last.st)
-	return reply, last.setup, last.internet, err
+	return nil, false, false, err
 }
 
 // badRequest reports a server's 400.
@@ -564,17 +558,16 @@ func (b *Bridge) beat(ctx context.Context) {
 			reply, err = cl.Heartbeat(ctx, st)
 		}
 	}
-	var refusedSetup, refusedInternet bool
+	var refusedSetup, refusedInternet, dropped bool
 	if err != nil && (st.Setup != nil || st.InternetReachable != nil) && badRequest(err) {
 		// After a downgrade or a malformed optional field, the beat goes again
 		// without the field the server refused.
 		reply, refusedSetup, refusedInternet, err = dropOptional(ctx, cl, st)
-		if refusedSetup || refusedInternet {
+		if dropped = refusedSetup || refusedInternet; dropped {
 			b.log.Warn("bridge: the server refused an optional heartbeat field; sending beats without it",
 				"setup", refusedSetup, "internet_reachable", refusedInternet)
 		}
 	}
-	dropped := refusedSetup || refusedInternet
 	if ctx.Err() != nil {
 		return
 	}
@@ -584,6 +577,7 @@ func (b *Bridge) beat(ctx context.Context) {
 		return
 	}
 	changed, kick, logFit := false, false, false
+	b.refuseOptional(refusedSetup, refusedInternet)
 	if err == nil {
 		// The libraries are recorded before the link counts as ready (server),
 		// and under the lock, so a reply from before a pair or an unpair can't
@@ -602,13 +596,13 @@ func (b *Bridge) beat(ctx context.Context) {
 			// The whole list went through: a later refusal is news again.
 			b.libsFitAt, b.libsFitLogged = time.Time{}, false
 		}
-		b.refuseOptional(refusedSetup, refusedInternet)
+		// refuseOptional stamped what was refused; the fields still in their
+		// hour stay off whatever the reply accepts.
 		b.acceptsSetup = time.Since(b.setupRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptSetup)
 		b.acceptsInternet = time.Since(b.internetRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptInternetReachable)
 		kick = b.acceptsSetup && !withSetup || b.acceptsInternet && !withInternet
 	} else {
 		b.beatErr = err.Error()
-		b.refuseOptional(refusedSetup, refusedInternet)
 	}
 	b.mu.Unlock()
 	if logFit {
