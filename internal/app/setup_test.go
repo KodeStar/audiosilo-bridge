@@ -31,6 +31,8 @@ import (
 // setupServer answers the heartbeat as a server of one of three kinds: "old"
 // (no accepts, and its decoder refuses the setup field it doesn't know), "new"
 // (accepts setup), "refusing" (lists setup, then refuses a beat carrying it).
+// internet adds internet_reachable to accepts; refuseInternet refuses a beat
+// carrying it (a downgrade).
 type setupServer struct {
 	kind           string
 	claimPriority  bool
@@ -647,25 +649,35 @@ func TestHandoffModesAreTheWire(t *testing.T) {
 
 func TestHeartbeatInternetReachable(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
+		name, kind     string
 		accept, refuse bool
 		want           []string
+		kicks          []bool
 	}{
-		{"accepted", true, false, []string{"", "", "true", "false", "true"}},
-		{"older server", false, false, []string{"", "", "", "", ""}},
-		{"downgrade", true, true, []string{"", "", "true", "", "", ""}},
+		{"accepted", "new", true, false, []string{"", "", "true", "false", "true"}, []bool{true, true, true}},
+		{"older server", "new", false, false, []string{"", "", "", "", ""}, []bool{false, false, false}},
+		{"server with no accepts", "old", false, false, []string{"", "", "", "", ""}, []bool{false, false, false}},
+		{"downgrade", "new", true, true, []string{"", "", "true", "", "", ""}, []bool{true, false, false}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := &setupServer{kind: "new", internet: tc.accept, refuseInternet: tc.refuse}
+			f := &setupServer{kind: tc.kind, internet: tc.accept, refuseInternet: tc.refuse}
 			b, ctx := pairedBridge(t, f)
 			b.internet.check = func(context.Context) bool { return false }
+			// Dial evidence kicks a beat only while the server takes the field,
+			// so a server that doesn't sees exactly the beats it saw before.
+			var kicks []bool
+			dial := func(connected bool) {
+				drainKick(b)
+				b.internetDial(connected)
+				kicks = append(kicks, drainKick(b))
+			}
 			b.beat(ctx) // negotiate
 			b.beat(ctx) // no outbound work
-			b.internetDial(true)
+			dial(true)
 			b.beat(ctx)
-			b.internetDial(false)
+			dial(false)
 			b.beat(ctx)
-			b.internetDial(true)
+			dial(true)
 			b.beat(ctx)
 			f.mu.Lock()
 			defer f.mu.Unlock()
@@ -676,7 +688,29 @@ func TestHeartbeatInternetReachable(t *testing.T) {
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("heartbeat connectivity = %v, want %v", got, tc.want)
 			}
+			if !slices.Equal(kicks, tc.kicks) {
+				t.Fatalf("kicked beats = %v, want %v", kicks, tc.kicks)
+			}
 		})
+	}
+}
+
+// A success between failed dials (a dead feed among working ones) clears
+// pending before the kicked beat can check: the failures still kick one beat
+// per heartbeat interval, not one each.
+func TestConnectivityFailedDialsKickOncePerInterval(t *testing.T) {
+	b := &Bridge{kick: make(chan struct{}, 1), acceptsInternet: true}
+	b.internet.reachable = new(true)
+	kicks := 0
+	for range 3 {
+		b.internetDial(false)
+		if drainKick(b) {
+			kicks++
+		}
+		b.internetDial(true)
+	}
+	if kicks != 1 {
+		t.Fatalf("%d kicked beats, want 1", kicks)
 	}
 }
 

@@ -18,6 +18,10 @@ type internetConnectivity struct {
 	reachable *bool
 	pending   bool
 	lastCheck time.Time
+	// failKick is when a failed dial last asked for a beat: at most one per
+	// heartbeat interval, since a success clears pending before the kicked beat
+	// can check (and move lastCheck), which would let every later failure kick.
+	failKick time.Time
 	// successes counts public connections, so a check that ran unlocked can
 	// tell that one landed meanwhile.
 	successes uint64
@@ -25,9 +29,11 @@ type internetConnectivity struct {
 }
 
 // internetCheckAddresses are the metadata API the Bridge is configured with
-// and archive.org, which LibriVox fetches use: services the Bridge talks to
-// anyway, never a third party. (A metadata host on the LAN is refused by the
-// check's public-only policy, which leaves archive.org.)
+// and archive.org, which its LibriVox downloads use: services of the Bridge's
+// own features, never an unrelated third party. A Bridge that never fetched
+// from LibriVox still connects to archive.org here, and only after a failed
+// public dial. (A metadata host on the LAN is refused by the check's
+// public-only policy, which leaves archive.org.)
 func internetCheckAddresses(metadataURL string) []string {
 	var addresses []string
 	if u, err := url.Parse(metadataURL); err == nil && u.Hostname() != "" {
@@ -66,7 +72,10 @@ func (b *Bridge) internetDial(connected bool) {
 		c.pending = false
 		c.successes++
 	} else {
-		kick = !c.pending && time.Since(c.lastCheck) >= HeartbeatEvery
+		kick = !c.pending && time.Since(c.lastCheck) >= HeartbeatEvery && time.Since(c.failKick) >= HeartbeatEvery
+		if kick {
+			c.failKick = time.Now()
+		}
 		c.pending = true
 	}
 	c.mu.Unlock()
@@ -84,15 +93,19 @@ func (b *Bridge) internetDial(connected bool) {
 // while the independent check was running takes precedence over its result.
 func (c *internetConnectivity) status(ctx context.Context) *bool {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !c.due() {
+		defer c.mu.Unlock()
 		return c.reachable
 	}
 	successes := c.successes
 	c.lastCheck = time.Now()
 	c.mu.Unlock()
+	// Unlocked while it runs (up to two seconds): dials report meanwhile. The
+	// lock is taken again only after it returns, so a panic in it never
+	// unlocks a mutex that isn't held.
 	reachable := c.check(ctx)
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.pending && c.successes == successes && ctx.Err() == nil {
 		c.reachable = &reachable
 		c.pending = !reachable
