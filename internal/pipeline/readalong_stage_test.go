@@ -346,6 +346,42 @@ func TestReadalongAligningRebuildsAnUnreadableTranscript(t *testing.T) {
 	}
 }
 
+// TestReadalongAligningRebuildsAMissingTranscript: a chapter whose transcript is gone
+// is rebuilt from its complete raw, not left out of the map.
+func TestReadalongAligningRebuildsAMissingTranscript(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	book, _ := raFixture(t, ffmpeg)
+	raw, err := transcript.EncodeOpenAI(raChapterTranscript(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRaw(t, book.WorkDir, 1, raw)
+	jsonPath := filepath.Join(book.WorkDir, transcript.JSONDir, transcript.JSONName(1))
+	if err := os.Remove(jsonPath); err != nil {
+		t.Fatal(err)
+	}
+	// The heal's backend is never wanted: the first pass has every word.
+	hb := &healBackend{}
+	exe := NewExecutor(Config{DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(hb), Fallback: scheduler.NewStubExecutor(0, 0)})
+	if _, err := exe.Execute(context.Background(), book, state.ReadalongAligning, scheduler.StageReport{}); err != nil {
+		t.Fatalf("aligning: %v", err)
+	}
+	got, err := transcript.ReadNormalized(filepath.Dir(jsonPath), 1)
+	if err != nil || transcript.PlainText(got) != transcript.PlainText(raChapterTranscript(0)) {
+		t.Errorf("transcript not rebuilt from the raw: %q (%v)", transcript.PlainText(got), err)
+	}
+	_, m, err := ReadalongMap(book.WorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Spans() != 2*raSentences || m.Coverage.Text != 1 {
+		t.Fatalf("%d spans, coverage %+v, want every sentence (%d) aligned", m.Spans(), m.Coverage, 2*raSentences)
+	}
+}
+
 // TestReadalongAligningFailsOnAnUnrebuildableTranscript: with the raw layer missing,
 // unreadable or incomplete too, the stage fails naming both, before any FLAC is
 // cut, and leaves the transcript, the raw and the map as they were.

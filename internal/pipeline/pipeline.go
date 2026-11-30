@@ -1114,6 +1114,11 @@ func normalizeRawChapter(workDir string, prov asrProvenance, chapter int) (trans
 	if err != nil {
 		return transcript.Transcript{}, fmt.Errorf("read chapter %d: %w", chapter, err)
 	}
+	return normalizeRaw(raw, prov, chapter)
+}
+
+// normalizeRaw is normalizeRawChapter for a raw layer already read.
+func normalizeRaw(raw []byte, prov asrProvenance, chapter int) (transcript.Transcript, error) {
 	meta := transcript.Meta{Chapter: chapter, Backend: prov.Backend, Model: prov.Model, Language: prov.Language}
 	if segment, ok := prov.Segments[chapter]; ok {
 		meta.Backend, meta.Model = segment.Backend, segment.Model
@@ -1193,12 +1198,13 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 // work dir, and reports QAClean so the state machine branches to spelling_research
 // (clean) or qa_adjudicating (dirty). It reads chapter durations from the manifest
 // (a wph outlier is words-per-hour, so the sweep needs each chapter's length); a
-// missing manifest or missing transcripts point at an out-of-order run, so they are
-// loud errors naming the stage that must precede this one. An unreadable chapter
-// transcript is rebuilt from the raw layer and swept again (readChapterTranscript: a
-// continued run reaches this stage without sanitizing first). The detectors are fast and
-// fully in-memory, so a single ctx check at entry is enough - there is no long inner
-// loop to cancel. No scratch accounting: the two reports are tiny.
+// missing manifest or no transcripts at all (with no raw layer to rebuild them from)
+// point at an out-of-order run, so they are loud errors naming the stage that must
+// precede this one. A missing chapter transcript is rebuilt from the raw layer before
+// the sweep, and an unreadable one after it, then swept again (readChapterTranscript:
+// a continued run reaches this stage without sanitizing first). The detectors are fast
+// and fully in-memory, so a single ctx check at entry is enough - there is no long
+// inner loop to cancel. No scratch accounting: the two reports are tiny.
 func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.StageReport) (scheduler.StageResult, error) {
 	if err := ctx.Err(); err != nil {
 		return scheduler.StageResult{}, err
@@ -1215,6 +1221,16 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 		r.Progress(0, 1)
 	}
 	start := time.Now()
+	// qa.Run sweeps the chapters transcripts-json/ holds, so a missing one would go on
+	// unswept (readalong_aligning would then rebuild and align it).
+	for _, ch := range manifest.Chapters {
+		if _, serr := os.Stat(filepath.Join(book.WorkDir, transcript.JSONDir, transcript.JSONName(ch.Chapter))); !errors.Is(serr, os.ErrNotExist) {
+			continue
+		}
+		if _, _, err := e.readChapterTranscript("qa_sweep", book.WorkDir, ch.Chapter); err != nil {
+			return scheduler.StageResult{}, err
+		}
+	}
 	in := qa.Input{WorkDir: book.WorkDir, Durations: durations}
 	rep, err := qa.Run(in)
 	if err != nil {

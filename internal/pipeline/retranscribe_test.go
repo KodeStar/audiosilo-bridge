@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -429,14 +430,13 @@ func TestRetranscribeMissingOriginalJudgedByItsRaw(t *testing.T) {
 		for _, c := range []struct {
 			name    string
 			raw     []byte // nil: no raw file
-			adopted int
-			text    string
+			adopted bool
 		}{
 			// Four words to the fake re-run's three; generate keeps a re-run no longer.
-			{"better raw", rawChapter(" ORIGINAL KEEP ME WHOLE", 1), 0, "ORIGINAL KEEP ME WHOLE"},
-			{"collapsed raw", rawChapter(" word", 1), 1, "fake"},
-			{"no raw", nil, 1, "fake"},
-			{"incomplete raw", []byte(`{"language":"en","segments":[{"id":0,"start":0,"end":1,"text":" PARTIAL WORDS LEFT HERE","words":[]}]}`), 1, "fake"},
+			{"better raw", rawChapter(" ORIGINAL KEEP ME WHOLE", 1), false},
+			{"collapsed raw", rawChapter(" word", 1), true},
+			{"no raw", nil, true},
+			{"incomplete raw", []byte(`{"language":"en","segments":[{"id":0,"start":0,"end":1,"text":" PARTIAL WORDS LEFT HERE","words":[]}]}`), true},
 		} {
 			t.Run("goal "+goal+" "+c.name, func(t *testing.T) {
 				work := t.TempDir()
@@ -449,57 +449,69 @@ func TestRetranscribeMissingOriginalJudgedByItsRaw(t *testing.T) {
 				if err != nil {
 					t.Fatalf("retranscribing: %v", err)
 				}
-				assertRetranscribeMetrics(t, res.Metrics, map[string]int{"retranscribed": 1, "adopted": c.adopted, "kept": 1 - c.adopted})
+				counts, text := map[string]int{"retranscribed": 1, "adopted": 0, "kept": 1}, "ORIGINAL KEEP ME WHOLE"
+				if c.adopted {
+					counts, text = map[string]int{"retranscribed": 1, "adopted": 1, "kept": 0}, "fake"
+				}
+				assertRetranscribeMetrics(t, res.Metrics, counts)
 				jsonDir := filepath.Join(work, transcript.JSONDir)
 				got, err := transcript.ReadNormalized(jsonDir, 2)
-				if err != nil || !strings.Contains(transcript.PlainText(got), c.text) {
-					t.Errorf("chapter transcript %q (%v), want %q", transcript.PlainText(got), err, c.text)
+				if err != nil || !strings.Contains(transcript.PlainText(got), text) {
+					t.Errorf("chapter transcript %q (%v), want %q", transcript.PlainText(got), err, text)
 				}
-				if raw, err := os.ReadFile(filepath.Join(work, transcript.RawDir, transcript.RawName(2))); err != nil || (string(raw) == string(c.raw)) == (c.adopted == 1) {
-					t.Errorf("raw = %q (%v), adopted %d", raw, err, c.adopted)
+				if raw, err := os.ReadFile(filepath.Join(work, transcript.RawDir, transcript.RawName(2))); err != nil || bytes.Equal(raw, c.raw) == c.adopted {
+					t.Errorf("raw = %q (%v), adopted %v", raw, err, c.adopted)
 				}
 				if _, err := os.Stat(filepath.Join(jsonDir, transcript.JSONName(2)+unreadableSuffix)); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("a missing original was treated as unreadable: %v", err)
 				}
 			})
 		}
-		t.Run("goal "+goal+" raw that can't be read", func(t *testing.T) {
-			work := t.TempDir()
-			// A directory in the raw's place: a read error that isn't "missing".
-			if err := os.MkdirAll(filepath.Join(work, transcript.RawDir, transcript.RawName(2)), 0o750); err != nil {
-				t.Fatal(err)
-			}
-			_, err := run(t, goal, work)
-			if err == nil || !strings.Contains(err.Error(), "chapter 2 has no transcript") {
-				t.Fatalf("err = %v, want the unreadable raw named", err)
-			}
-			if _, err := os.Stat(filepath.Join(work, repair.RetranscribeDir, transcript.RawName(2))); !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("chapter decoded before its raw was read: %v", err)
-			}
-		})
 	}
+	t.Run("raw that can't be read", func(t *testing.T) {
+		work := t.TempDir()
+		// A directory in the raw's place: a read error that isn't "missing".
+		if err := os.MkdirAll(filepath.Join(work, transcript.RawDir, transcript.RawName(2)), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		_, err := run(t, "", work)
+		if err == nil || !strings.Contains(err.Error(), "retranscribing: read chapter 2 transcript") || !strings.Contains(err.Error(), "raw layer") {
+			t.Fatalf("err = %v, want the missing transcript and the raw named", err)
+		}
+		if _, err := os.Stat(filepath.Join(work, repair.RetranscribeDir, transcript.RawName(2))); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("chapter decoded before its raw was read: %v", err)
+		}
+	})
 }
 
-// A clip repair reads the same original: an unreadable one is rebuilt from the raw
-// layer too, so the stage gets past the read (here to the no-cutter park).
-func TestClipRebuildsUnreadableOriginalFromRaw(t *testing.T) {
-	work := t.TempDir()
-	writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: 60, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: 60, Duration: 60}}})
-	raw := rawChapter(" ORIGINAL KEEP ME", 60)
-	seedRaw(t, work, 2, raw)
-	jsonPath := seedUnreadableJSON(t, work, 2)
-	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
-	_, err := exe.clipChapter(context.Background(), scheduler.StageReport{}, ASRSetup{}, nil, store.Book{ID: 1, WorkDir: work}, 2, nil, "tail-clip", repair.ClipSpliceRequest{}, nil)
-	var park *scheduler.ParkError
-	if !errors.As(err, &park) {
-		t.Fatalf("err = %v, want the no-cutter park after the rebuilt read", err)
-	}
-	got, err := transcript.ReadNormalized(filepath.Dir(jsonPath), 2)
-	if err != nil || !strings.Contains(transcript.PlainText(got), "ORIGINAL KEEP ME") {
-		t.Errorf("original not rebuilt from the raw: %q (%v)", transcript.PlainText(got), err)
-	}
-	if _, err := os.Stat(jsonPath + unreadableSuffix); err != nil {
-		t.Errorf("unreadable original not kept aside: %v", err)
+// A clip repair reads the same original: an unreadable or missing one is rebuilt from
+// the raw layer too, so the stage gets past the read (here to the no-cutter park).
+func TestClipRebuildsOriginalFromRaw(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("missing %v", missing), func(t *testing.T) {
+			work := t.TempDir()
+			writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: 60, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: 60, Duration: 60}}})
+			seedRaw(t, work, 2, rawChapter(" ORIGINAL KEEP ME", 60))
+			jsonPath := seedUnreadableJSON(t, work, 2)
+			if missing {
+				if err := os.Remove(jsonPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
+			_, err := exe.clipChapter(context.Background(), scheduler.StageReport{}, ASRSetup{}, nil, store.Book{ID: 1, WorkDir: work}, 2, nil, "tail-clip", repair.ClipSpliceRequest{}, nil)
+			var park *scheduler.ParkError
+			if !errors.As(err, &park) {
+				t.Fatalf("err = %v, want the no-cutter park after the rebuilt read", err)
+			}
+			got, err := transcript.ReadNormalized(filepath.Dir(jsonPath), 2)
+			if err != nil || !strings.Contains(transcript.PlainText(got), "ORIGINAL KEEP ME") {
+				t.Errorf("original not rebuilt from the raw: %q (%v)", transcript.PlainText(got), err)
+			}
+			if aside := fileExists(jsonPath + unreadableSuffix); aside == missing {
+				t.Errorf("unreadable original kept aside: %v", aside)
+			}
+		})
 	}
 }
 

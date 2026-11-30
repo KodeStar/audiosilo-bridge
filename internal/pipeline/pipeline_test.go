@@ -1637,6 +1637,69 @@ func TestQASweepRebuildsAnUnreadableTranscript(t *testing.T) {
 	}
 }
 
+// TestQASweepRebuildsMissingTranscripts: a chapter whose transcript is gone is rebuilt
+// from a complete raw and swept (not left out of the report), one chapter or the whole
+// layer; with no complete raw it is left out, and a raw that can't be read fails.
+func TestQASweepRebuildsMissingTranscripts(t *testing.T) {
+	looped := append(cleanSegs(), transcript.Segment{ID: 3, Start: 6, End: 8, Text: " Run"},
+		transcript.Segment{ID: 4, Start: 8, End: 10, Text: " Run"}, transcript.Segment{ID: 5, Start: 10, End: 12, Text: " Run"})
+	raw, err := transcript.EncodeOpenAI(transcript.Transcript{Language: "en", Segments: looped})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		seed       func(t *testing.T, work string)
+		sweptLoop  bool
+		wantErrHas string
+	}{
+		{"one chapter", func(t *testing.T, work string) {
+			writeQATranscript(t, work, 1, cleanSegs())
+			seedRaw(t, work, 2, raw)
+		}, true, ""},
+		{"the whole layer", func(t *testing.T, work string) {
+			seedRaw(t, work, 1, raw)
+			seedRaw(t, work, 2, raw)
+		}, true, ""},
+		{"no raw", func(t *testing.T, work string) {
+			writeQATranscript(t, work, 1, cleanSegs())
+		}, false, ""},
+		{"incomplete raw", func(t *testing.T, work string) {
+			writeQATranscript(t, work, 1, cleanSegs())
+			seedRaw(t, work, 2, []byte(`{"language":"en","segments":[]}`))
+		}, false, ""},
+		{"raw that can't be read", func(t *testing.T, work string) {
+			writeQATranscript(t, work, 1, cleanSegs())
+			if err := os.MkdirAll(filepath.Join(work, transcript.RawDir, transcript.RawName(2)), 0o750); err != nil {
+				t.Fatal(err)
+			}
+		}, false, "qa_sweep: read chapter 2 transcript"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			writeQAManifest(t, work, map[int]float64{1: 600, 2: 600})
+			tc.seed(t, work)
+			exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: ASRSetup{}, Fallback: scheduler.NewStubExecutor(0, 0)})
+			res, err := exe.Execute(context.Background(), store.Book{ID: 1, WorkDir: work}, state.QASweep, scheduler.StageReport{})
+			if tc.wantErrHas != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrHas) || !strings.Contains(err.Error(), "raw layer") {
+					t.Fatalf("err = %v, want the missing transcript and the raw named", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("qa_sweep: %v", err)
+			}
+			if res.QAClean == tc.sweptLoop {
+				t.Errorf("QAClean = %v, want chapter 2's repeated run swept: %v", res.QAClean, tc.sweptLoop)
+			}
+			if _, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), 2); (err == nil) != tc.sweptLoop {
+				t.Errorf("chapter 2's transcript: %v, want rebuilt %v", err, tc.sweptLoop)
+			}
+		})
+	}
+}
+
 // TestQASweepMissingManifestErrors asserts qa_sweep errors (naming inspect) when the
 // manifest is absent - it needs chapter durations, which only inspect produces.
 func TestQASweepMissingManifestErrors(t *testing.T) {
