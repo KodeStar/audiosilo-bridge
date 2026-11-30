@@ -2354,9 +2354,16 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 		}
 		return repair.AdoptStats{Words: len(strings.Fields(transcript.PlainText(t))), DurationSec: durationSec}
 	}
+	// Only a chapter with no transcript is judged against an empty original. One
+	// that can't be read fails the stage: judged as empty, a worse fresh run (for a
+	// read-along, even an empty one) would replace the chapter's raw.
 	orig := repair.AdoptStats{DurationSec: durationSec}
-	if origT, oerr := transcript.ReadNormalized(filepath.Join(book.WorkDir, transcript.JSONDir), chapter); oerr == nil {
+	origT, oerr := transcript.ReadNormalized(filepath.Join(book.WorkDir, transcript.JSONDir), chapter)
+	switch {
+	case oerr == nil:
 		orig = stats(origT)
+	case !errors.Is(oerr, os.ErrNotExist):
+		return false, fmt.Errorf("retranscribing: read chapter %d transcript: %w", chapter, oerr)
 	}
 	fresh := stats(freshT)
 	adopt := repair.AdoptFresh

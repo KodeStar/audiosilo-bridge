@@ -152,6 +152,34 @@ func TestRetranscribeKeepsCollapsedFresh(t *testing.T) {
 	}
 }
 
+// An original transcript that exists but can't be read fails the stage rather
+// than being judged as empty, which would let any fresh run replace the raw.
+func TestRetranscribeUnreadableOriginalFails(t *testing.T) {
+	for _, goal := range []string{state.GoalReadalong, ""} {
+		t.Run("goal "+goal, func(t *testing.T) {
+			work := t.TempDir()
+			writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: 1, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: 1, Duration: 1}}})
+			jsonDir := filepath.Join(work, transcript.JSONDir)
+			if err := os.MkdirAll(jsonDir, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(jsonDir, transcript.JSONName(2)), []byte("{not json"), 0o644); err != nil { //nolint:gosec // test artifact
+				t.Fatal(err)
+			}
+			seedFLACs(t, work, 2)
+			seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "check"})
+			exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
+			_, err := exe.Execute(context.Background(), store.Book{ID: 1, WorkDir: work, Goal: goal}, state.Retranscribing, scheduler.StageReport{})
+			if err == nil || !strings.Contains(err.Error(), "read chapter 2 transcript") {
+				t.Fatalf("err = %v, want the unreadable original named", err)
+			}
+			if _, err := os.Stat(filepath.Join(work, transcript.RawDir, transcript.RawName(2))); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("raw written for an unreadable original: %v", err)
+			}
+		})
+	}
+}
+
 // TestRetranscribeTailClipSplices: a chapter with a locatable tail loop is tail-clipped -
 // the window is cut (fake cutter), re-transcribed prompt-free (fake backend), and
 // spliced, writing transcripts-repaired and a repairs.log line.
