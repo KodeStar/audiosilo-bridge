@@ -1047,6 +1047,59 @@ func TestReadalongAdoptsShortRepeatedRun(t *testing.T) {
 	}
 }
 
+// A resumed read-along stage finds the re-run it already adopted in the raw
+// layer. Its fast tail's timed words don't match the text, so the rule, which
+// leans against a re-run, would keep it against an identical original; the stage
+// adopts it again instead of recording a kept chapter that was adopted.
+func TestReadalongResumeAdoptsAnAdoptedRerunAgain(t *testing.T) {
+	work := t.TempDir()
+	const dur = 12.0
+	writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: dur, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: dur, Duration: dur}}})
+	var words, text []string
+	for i := range 17 {
+		start, end := float64(i)*0.3, float64(i)*0.3+0.3
+		if i >= 5 {
+			start, end = 5, 5.1
+		}
+		words = append(words, fmt.Sprintf(`{"word":" w%d","start":%g,"end":%g,"probability":0.9}`, i, start, end))
+		text = append(text, fmt.Sprintf("w%d", i))
+	}
+	line := " " + strings.Join(text, " ") + "."
+	raw := []byte(fmt.Sprintf(`{"text":%q,"language":"en","segments":[{"id":0,"start":0,"end":5.1,"text":%q,"words":[%s]}]}`, line, line, strings.Join(words, ",")) + "\n")
+	meta := transcript.Meta{Chapter: 2, Backend: "fake", Language: "en"}
+	if err := deriveChapterLayers(work, raw, meta); err != nil {
+		t.Fatal(err)
+	}
+	rawDir := filepath.Join(work, transcript.RawDir)
+	if err := os.MkdirAll(rawDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	freshDir := filepath.Join(work, repair.RetranscribeDir)
+	if err := os.MkdirAll(freshDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(rawDir, transcript.RawName(2)), filepath.Join(freshDir, transcript.RawName(2))} {
+		if err := os.WriteFile(path, raw, 0o644); err != nil { //nolint:gosec // test artifact
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(freshDir, "decode_params"), []byte(retranscribeDecodeTag+"\n"), 0o644); err != nil { //nolint:gosec // test artifact
+		t.Fatal(err)
+	}
+	seedFLACs(t, work, 2)
+	seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "fast tail"})
+	fake := newFakeBackend()
+	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(fake), Fallback: scheduler.NewStubExecutor(0, 0)})
+	res, err := exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work, Goal: state.GoalReadalong}, state.Retranscribing, scheduler.StageReport{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fake.count(2) != 0 {
+		t.Errorf("chapter 2 transcribed %d times, want the fresh raw reused", fake.count(2))
+	}
+	assertRetranscribeMetrics(t, res.Metrics, map[string]int{"retranscribed": 1, "adopted": 1})
+}
+
 // A read-along book adopts the fresh NoContext re-run of a looped chapter that
 // generate's rule keeps: the original has more words (the loop's) and both rates
 // are plausible (the Call of the Wild's chapter-end loops, 3c-1 live run).
