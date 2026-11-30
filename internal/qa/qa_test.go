@@ -448,7 +448,7 @@ func TestTailRateFlagsCrammedTailOthersMiss(t *testing.T) {
 	words[len(words)-1] = wd("art", 100.15, 100.16)
 	doc := tailDoc(3, words)
 
-	if noise := CountReadalongWords(doc.t).Noise; noise < tailWords {
+	if noise := readalongCounts(doc.t).Noise; noise < tailWords {
 		t.Fatalf("fast-tail noise %d", noise)
 	}
 	tails := tailRateOutliers([]chapterDoc{doc})
@@ -683,25 +683,32 @@ func TestReadalongLoopSpans(t *testing.T) {
 	}
 }
 
-func TestCountReadalongWordsShortRepeatedRun(t *testing.T) {
+// readalongCounts measures one transcript's detector evidence on its own, as
+// CountReadalongRepair measures an original.
+func readalongCounts(t transcript.Transcript) ReadalongCounts {
+	counts, _ := countReadalong(t, nil, false)
+	return counts
+}
+
+func TestReadalongCountsShortRepeatedRun(t *testing.T) {
 	tr := transcript.Transcript{Segments: []transcript.Segment{seg(0, 0, 1, "Once again"), seg(1, 1, 2, "Once again"), seg(2, 2, 3, "Once again")}}
-	if got := CountReadalongWords(tr); got != (ReadalongCounts{Words: 6, Noise: 4, DuplicatesAndTail: 4}) {
+	if got := readalongCounts(tr); got != (ReadalongCounts{Words: 6, Noise: 4, DuplicatesAndTail: 4}) {
 		t.Fatalf("word counts %+v", got)
 	}
 }
 
 // A symbol is not a word: no detector can flag it, so it never counts as narration.
-func TestCountReadalongWordsSkipsSymbols(t *testing.T) {
+func TestReadalongCountsSkipsSymbols(t *testing.T) {
 	tr := transcript.Transcript{Segments: []transcript.Segment{
 		{Text: " He ran - on ..."}, {Text: " ♪ ♪"}, {Text: " ♪ ♪"}, {Text: " ♪ ♪"},
 		{Text: " Once again"}, {Text: " Once again ♪"}, {Text: " Once again"},
 	}}
-	if got := CountReadalongWords(tr); got != (ReadalongCounts{Words: 9, Noise: 4, DuplicatesAndTail: 4}) {
+	if got := readalongCounts(tr); got != (ReadalongCounts{Words: 9, Noise: 4, DuplicatesAndTail: 4}) {
 		t.Fatalf("word counts %+v", got)
 	}
 }
 
-func TestCountReadalongWordsCoverage(t *testing.T) {
+func TestReadalongCountsCoverage(t *testing.T) {
 	var timed []transcript.Word
 	for i, word := range strings.Fields(distinctTokens(17)) {
 		timed = append(timed, wd(word, float64(i)/10, float64(i+1)/10))
@@ -736,7 +743,7 @@ func TestCountReadalongWordsCoverage(t *testing.T) {
 		{"timed entries do not match the text suffix", []transcript.Segment{unmatched}, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := CountReadalongWords(transcript.Transcript{Segments: tc.segs}).Noise; got != tc.want {
+			if got := readalongCounts(transcript.Transcript{Segments: tc.segs}).Noise; got != tc.want {
 				t.Errorf("noise = %d, want %d", got, tc.want)
 			}
 		})
@@ -790,7 +797,7 @@ func TestRunLoudErrors(t *testing.T) {
 }
 
 // A repeated 6-gram covers the text words that supplied its normalized tokens.
-func TestCountReadalongWordsLoops(t *testing.T) {
+func TestReadalongCountsLoops(t *testing.T) {
 	prose := "Buck did not read the newspapers, or he would have known that trouble was brewing."
 	for _, c := range []struct {
 		name string
@@ -806,7 +813,7 @@ func TestCountReadalongWordsLoops(t *testing.T) {
 		{"empty", "", 0},
 	} {
 		tr := transcript.Transcript{Segments: []transcript.Segment{{Text: c.text}}}
-		if got := CountReadalongWords(tr).Noise; got != c.want {
+		if got := readalongCounts(tr).Noise; got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)
 		}
 	}

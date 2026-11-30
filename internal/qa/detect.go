@@ -514,15 +514,6 @@ type ReadalongCounts struct {
 	FastTail                        bool
 }
 
-// CountReadalongWords measures one transcript's detector evidence on its own.
-// A field with no letter or digit ("♪", "...") is not a word: no detector can flag
-// it (the repeat check even skips such segments), so counting it would let a
-// re-run's symbols stand in for narration it dropped.
-func CountReadalongWords(t transcript.Transcript) ReadalongCounts {
-	counts, _ := countReadalong(t, nil, false)
-	return counts
-}
-
 // CountReadalongRepair measures a chapter's original and its re-run. Where the
 // evidence can't settle a word it leans against the re-run, which must not be
 // able to pass leftover filler off as the narration it dropped: a 6-gram the
@@ -536,7 +527,10 @@ func CountReadalongRepair(original, fresh transcript.Transcript) (orig, rerun Re
 
 // countReadalong counts t's words and findings, treating any 6-gram in also as a
 // loop and, with wholeTail, a fast tail's timed words as its last spoken words.
-// It returns the 6-grams that repeated in t.
+// It returns the 6-grams that repeated in t. A field with no letter or digit
+// ("♪", "...") is not a word: no detector can flag it (the repeat check even skips
+// such segments), so counting it would let a re-run's symbols stand in for
+// narration it dropped.
 func countReadalong(t transcript.Transcript, also map[string]bool, wholeTail bool) (ReadalongCounts, map[string]bool) {
 	var words []string
 	offsets := make([]int, len(t.Segments)+1)

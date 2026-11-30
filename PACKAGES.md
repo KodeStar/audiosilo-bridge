@@ -496,13 +496,13 @@ internal/
             Reads transcripts-json/ (+ transcripts-repaired/ for multi-loop); writes
             qa_report.json (stable enum contract for the M5 adjudicator/UI) +
             qa_report.md (byte-compatible with the Python report). LoopSpans locates
-            separate runs in a chapter for the read-along heal. CountReadalongWords counts
-            the text words covered by 6-grams, duplicate segments or a timed fast tail.
-            Each word counts once, even where findings overlap; a field with no letter
-            or digit ("♪", "...") is not a word. CountReadalongRepair measures an
-            original and its re-run together, leaning against the re-run: the
-            original's looped 6-grams are filler in it at any count, and its fast tail
-            covers its last words even unmatched. Report.Clean()
+            separate runs in a chapter for the read-along heal. CountReadalongRepair
+            counts an original's and its re-run's text words covered by 6-grams,
+            duplicate segments or a timed fast tail. Each word counts once, even where
+            findings overlap; a field with no letter or digit ("♪", "...") is not a
+            word. It leans against the re-run: the original's looped 6-grams are filler
+            in it at any count, and its fast tail covers its last words even
+            unmatched. Report.Clean()
             drives the QAClean branch; the retranscribe queue = wph outliers +
             mid-chapter loops. Loud errors on manifest/transcript divergence,
             wrong-schema files, and an empty transcript set.
