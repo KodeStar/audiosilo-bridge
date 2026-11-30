@@ -4,7 +4,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -103,6 +102,7 @@ func repeatedRuns(docs []chapterDoc) []RepeatedRun {
 }
 
 // repeatedSegments visits each consecutive run, ignoring empty timestamp records.
+// The run's segment indexes are only valid during the call.
 func repeatedSegments(segments []transcript.Segment, visit func([]int)) {
 	previous := ""
 	var run []int
@@ -345,26 +345,7 @@ func locateMulti(d chapterDoc, normSegs []string, phrase string, count int, src 
 func tailRateOutliers(docs []chapterDoc) []TailRateHit {
 	out := make([]TailRateHit, 0)
 	for _, d := range docs {
-		type timed struct {
-			word       string
-			start, end float64
-		}
-		var ws []timed
-		for _, seg := range d.t.Segments {
-			for _, w := range seg.Words {
-				trimmed := strings.TrimSpace(w.W)
-				if trimmed == "" {
-					continue
-				}
-				ws = append(ws, timed{word: trimmed, start: w.Start, end: w.End})
-			}
-		}
-		if len(ws) < tailWords+tailSkipSlack {
-			continue
-		}
-		tail := ws[len(ws)-tailWords:]
-		span := math.Max(tail[len(tail)-1].end-tail[0].start, tailSpanFloor)
-		wps := float64(tailWords) / span
+		tail, span, wps := chapterTail(d.t)
 		if wps > tailMaxWPS {
 			words := make([]string, len(tail))
 			for i, w := range tail {
@@ -380,6 +361,34 @@ func tailRateOutliers(docs []chapterDoc) []TailRateHit {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].WPS > out[j].WPS })
 	return out
+}
+
+// tailWord is one non-empty timed word and the segment it came from.
+type tailWord struct {
+	word       string
+	start, end float64
+	seg        int
+}
+
+// chapterTail returns a chapter's final tailWords timed words, their span and
+// their rate. A chapter too short to judge returns no tail and a zero rate.
+func chapterTail(t transcript.Transcript) (tail []tailWord, span, wps float64) {
+	var ws []tailWord
+	for s, seg := range t.Segments {
+		for _, w := range seg.Words {
+			trimmed := strings.TrimSpace(w.W)
+			if trimmed == "" {
+				continue
+			}
+			ws = append(ws, tailWord{word: trimmed, start: w.Start, end: w.End, seg: s})
+		}
+	}
+	if len(ws) < tailWords+tailSkipSlack {
+		return nil, 0, 0
+	}
+	tail = ws[len(ws)-tailWords:]
+	span = math.Max(tail[len(tail)-1].end-tail[0].start, tailSpanFloor)
+	return tail, span, float64(tailWords) / span
 }
 
 // --- shared tokenization + n-gram helpers ---
@@ -424,7 +433,7 @@ func normalizeASCII(s string) string {
 
 // markLoopWords marks the text words covered by repeated 6-grams. A contraction
 // can supply two normalized tokens but still contributes only one text word.
-func markLoopWords(words []string, noise []bool) {
+func markLoopWords(words []string, marked []bool) {
 	var toks []string
 	var owner []int // the text word each token came from
 	for i, w := range words {
@@ -435,7 +444,7 @@ func markLoopWords(words []string, noise []bool) {
 	}
 	for k, hit := range loopCoverage(toks) {
 		if hit {
-			noise[owner[k]] = true
+			marked[owner[k]] = true
 		}
 	}
 }
@@ -512,9 +521,10 @@ func CountReadalongWords(t transcript.Transcript) ReadalongCounts {
 			}
 		}
 	})
-	counts := ReadalongCounts{Words: len(words), FastTail: len(tailRateOutliers([]chapterDoc{{t: t}})) > 0}
+	tail, _, wps := chapterTail(t)
+	counts := ReadalongCounts{Words: len(words), FastTail: wps > tailMaxWPS}
 	if counts.FastTail {
-		markFastTail(t.Segments, offsets, marked)
+		markFastTail(t.Segments, offsets, tail, marked)
 	}
 	counts.DuplicatesAndTail = countMarked(marked)
 	markLoopWords(words, marked)
@@ -532,35 +542,28 @@ func countMarked(marked []bool) int {
 	return count
 }
 
-// markFastTail maps the final timed entries to the text they cover. A backend
-// can split a word into several tokens or omit timings for a whole segment.
-// Only a matched suffix of complete text words can justify a shorter re-run.
-func markFastTail(segments []transcript.Segment, offsets []int, marked []bool) {
-	left := tailWords
-	for s, seg := range slices.Backward(segments) {
-		prefix := strings.TrimSpace(seg.Text)
-		matching := true
-		for _, timed := range slices.Backward(seg.Words) {
-			word := strings.TrimSpace(timed.W)
-			if word == "" {
-				continue
-			}
-			if matching {
-				var before string
-				before, matching = strings.CutSuffix(prefix, word)
-				prefix = strings.TrimRightFunc(before, unicode.IsSpace)
-			}
-			left--
-			if left == 0 {
+// markFastTail maps the timed tail to the text it covers. A backend can split a
+// word into several tokens or omit timings for a whole segment. Only a matched
+// suffix of complete text words can justify a shorter re-run.
+func markFastTail(segments []transcript.Segment, offsets []int, tail []tailWord, marked []bool) {
+	for end := len(tail); end > 0; {
+		s := tail[end-1].seg
+		start := end
+		for start > 0 && tail[start-1].seg == s {
+			start--
+		}
+		prefix := strings.TrimSpace(segments[s].Text)
+		for k := end - 1; k >= start; k-- {
+			before, ok := strings.CutSuffix(prefix, tail[k].word)
+			if !ok {
 				break
 			}
+			prefix = strings.TrimRightFunc(before, unicode.IsSpace)
 		}
 		for i := offsets[s] + len(strings.Fields(prefix)); i < offsets[s+1]; i++ {
 			marked[i] = true
 		}
-		if left == 0 {
-			return
-		}
+		end = start
 	}
 }
 

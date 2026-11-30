@@ -26,12 +26,13 @@ const (
 	plausibleMaxWPM = normWPMHigh * 2
 )
 
-// AdoptStats is the minimal per-transcript signal AdoptFresh weighs: the chapter's
-// word count and its audio duration.
+// AdoptStats is the per-transcript signal the adoption rules weigh: the chapter's
+// word count and its audio duration, plus the QA findings ReadalongStats adds.
 type AdoptStats struct {
 	Words       int
 	DurationSec float64
-	// LoopWords estimates filler from 6-gram loops, repeated segments and fast tails.
+	// LoopWords counts the words any QA finding covers (6-gram loops, duplicate
+	// segment copies, a timed fast tail), each word once.
 	LoopWords int
 	// Words in duplicate copies or the timed burst can inflate a sparse chapter's rate.
 	duplicatesAndTail int

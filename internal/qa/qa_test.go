@@ -683,14 +683,14 @@ func TestReadalongLoopSpans(t *testing.T) {
 	}
 }
 
-func TestReadalongNoiseShortRepeatedRun(t *testing.T) {
+func TestCountReadalongWordsShortRepeatedRun(t *testing.T) {
 	tr := transcript.Transcript{Segments: []transcript.Segment{seg(0, 0, 1, "Once again"), seg(1, 1, 2, "Once again"), seg(2, 2, 3, "Once again")}}
 	if got := CountReadalongWords(tr); got != (ReadalongCounts{Words: 6, Noise: 4, DuplicatesAndTail: 4}) {
 		t.Fatalf("word counts %+v", got)
 	}
 }
 
-func TestReadalongNoiseCoverage(t *testing.T) {
+func TestCountReadalongWordsCoverage(t *testing.T) {
 	var timed []transcript.Word
 	for i, word := range strings.Fields(distinctTokens(17)) {
 		timed = append(timed, wd(word, float64(i)/10, float64(i+1)/10))
@@ -779,7 +779,7 @@ func TestRunLoudErrors(t *testing.T) {
 }
 
 // A repeated 6-gram covers the text words that supplied its normalized tokens.
-func TestLoopWordsCount(t *testing.T) {
+func TestCountReadalongWordsLoops(t *testing.T) {
 	prose := "Buck did not read the newspapers, or he would have known that trouble was brewing."
 	for _, c := range []struct {
 		name string
