@@ -1091,11 +1091,9 @@ func (e *Executor) transcribeChapter(ctx context.Context, r scheduler.StageRepor
 }
 
 // deriveChapterLayers derives a chapter's normalized JSON + plain-text layers from its
-// raw ASR bytes: Normalize -> WriteNormalized -> WriteText. It is the single owner of
-// that sequence, shared by the sanitize loop, the retranscribe adopt path and the
-// retranscribe rebuild of an unreadable original (which normalizes first, then
-// writes through writeChapterLayers) so they cannot drift. meta.Chapter selects the
-// output file names; the raw layer is never touched (it is the immutable source).
+// raw ASR bytes (Normalize, then writeChapterLayers), for the retranscribe adopt path.
+// meta.Chapter selects the output file names; the raw layer is never touched (it is
+// the immutable source).
 func deriveChapterLayers(workDir string, raw []byte, meta transcript.Meta) error {
 	tr, err := transcript.Normalize(raw, meta)
 	if err != nil {
@@ -1104,7 +1102,9 @@ func deriveChapterLayers(workDir string, raw []byte, meta transcript.Meta) error
 	return writeChapterLayers(workDir, tr)
 }
 
-// writeChapterLayers writes a normalized chapter's JSON + plain-text layers.
+// writeChapterLayers writes a normalized chapter's JSON + plain-text layers. With
+// normalizeRawChapter it is sanitize's whole per-chapter derivation, shared by every
+// writer of those layers so none can drift from sanitize's output.
 func writeChapterLayers(workDir string, tr transcript.Transcript) error {
 	if err := transcript.WriteNormalized(filepath.Join(workDir, transcript.JSONDir), tr); err != nil {
 		return fmt.Errorf("write normalized chapter %d: %w", tr.Chapter, err)
@@ -1115,14 +1115,23 @@ func writeChapterLayers(workDir string, tr transcript.Transcript) error {
 	return nil
 }
 
-// rawChapterMeta is the Meta sanitize normalizes a chapter's raw under: the book's
-// ASR provenance, with the chapter's own decode where a segment run recorded one.
-func rawChapterMeta(prov asrProvenance, chapter int) transcript.Meta {
+// normalizeRawChapter reads a chapter's raw layer and normalizes it the way sanitize
+// does: under the book's ASR provenance, with the chapter's own decode where a
+// segment run recorded one.
+func normalizeRawChapter(workDir string, prov asrProvenance, chapter int) (transcript.Transcript, error) {
+	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
+	if err != nil {
+		return transcript.Transcript{}, fmt.Errorf("read chapter %d: %w", chapter, err)
+	}
 	meta := transcript.Meta{Chapter: chapter, Backend: prov.Backend, Model: prov.Model, Language: prov.Language}
 	if segment, ok := prov.Segments[chapter]; ok {
 		meta.Backend, meta.Model = segment.Backend, segment.Model
 	}
-	return meta
+	tr, err := transcript.Normalize(raw, meta)
+	if err != nil {
+		return transcript.Transcript{}, fmt.Errorf("normalize chapter %d: %w", chapter, err)
+	}
+	return tr, nil
 }
 
 // sanitize derives transcripts-json/ (normalized audiosilo-transcript/v1, NaN->null)
@@ -1164,11 +1173,11 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		raw, err := os.ReadFile(filepath.Join(rawDir, transcript.RawName(chNum))) //nolint:gosec // path derives from the book's work dir
+		tr, err := normalizeRawChapter(book.WorkDir, prov, chNum)
 		if err != nil {
-			return scheduler.StageResult{}, fmt.Errorf("sanitize: read chapter %d: %w", chNum, err)
+			return scheduler.StageResult{}, fmt.Errorf("sanitize: %w", err)
 		}
-		if err := deriveChapterLayers(book.WorkDir, raw, rawChapterMeta(prov, chNum)); err != nil {
+		if err := writeChapterLayers(book.WorkDir, tr); err != nil {
 			return scheduler.StageResult{}, fmt.Errorf("sanitize: %w", err)
 		}
 		if r.Progress != nil {

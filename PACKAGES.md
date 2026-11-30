@@ -1242,10 +1242,11 @@ internal/
             then on to aligning clean or not with a note naming the chapters left.
             retranscribeChapter cuts a missing chapter FLAC again (resplitChapter, any
             goal). Its original (and clipChapter's) comes from readOriginalTranscript:
-            missing is judged as empty, unreadable is rebuilt from the raw under
-            sanitize's rawChapterMeta (the bad file kept as chNNN.json.unreadable),
-            and with the raw unreadable too the stage fails. inspect for goal readalong uses InspectWith(WindowUnusable) and fails
-            ErrReadalongNoLength for a marker file it can't window.
+            missing is judged as empty (clipChapter fails), unreadable is rebuilt
+            through sanitize's own normalizeRawChapter + writeChapterLayers (the bad
+            file kept as chNNN.json.unreadable), and with the raw unreadable too the
+            stage fails. inspect for goal readalong uses InspectWith(WindowUnusable)
+            and fails ErrReadalongNoLength for a marker file it can't window.
             TranscriptionContinuable now covers files and markers manifests too
             (chaptersContinuable: raws of this manifest, AudioCurrent, a raw or a FLAC
             per chapter once splitting's sentinel is there). AudioCurrent(workDir,

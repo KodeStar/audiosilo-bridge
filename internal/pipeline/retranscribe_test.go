@@ -152,24 +152,6 @@ func TestRetranscribeKeepsCollapsedFresh(t *testing.T) {
 	}
 }
 
-// rawChapter is a raw (openai-format) transcript of one segment spanning end seconds.
-func rawChapter(text string, end float64) []byte {
-	return []byte(fmt.Sprintf(`{"text":%q,"language":"en","segments":[{"id":0,"start":0,"end":%g,"text":%q,"words":[]}]}`+"\n", text, end, text))
-}
-
-// seedRaw writes a chapter's raw layer file, frozen 0444 as the asr stage leaves it.
-func seedRaw(t *testing.T, work string, chapter int, raw []byte) {
-	t.Helper()
-	dir := filepath.Join(work, transcript.RawDir)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		t.Fatal(err)
-	}
-	p := filepath.Join(dir, transcript.RawName(chapter))
-	if err := os.WriteFile(p, raw, 0o444); err != nil { //nolint:gosec // test artifact
-		t.Fatal(err)
-	}
-}
-
 // seedUnreadableJSON writes a chapter's normalized transcript that can't be parsed.
 func seedUnreadableJSON(t *testing.T, work string, chapter int) string {
 	t.Helper()
@@ -199,7 +181,7 @@ func TestRetranscribeUnreadableOriginalFails(t *testing.T) {
 				jsonPath := seedUnreadableJSON(t, work, 2)
 				rawPath := filepath.Join(work, transcript.RawDir, transcript.RawName(2))
 				if rawCase.raw != nil {
-					seedRaw(t, work, 2, rawCase.raw)
+					rawPath = seedRaw(t, work, 2, rawCase.raw)
 				}
 				seedFLACs(t, work, 2)
 				seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "check"})
@@ -231,25 +213,30 @@ func TestRetranscribeUnreadableOriginalFails(t *testing.T) {
 // unreadable file is kept aside.
 func TestRetranscribeRebuildsUnreadableOriginalFromRaw(t *testing.T) {
 	cases := []struct {
-		name     string
-		raw      []byte
-		duration float64
-		adopted  int // generate's decision (the read-along rule is compared only)
+		name    string
+		raw     []byte
+		adopted int // generate's decision (the read-along rule is compared only)
 	}{
-		{"collapsed original", rawChapter(" word", 1), 1, 1},
+		{"collapsed original", rawChapter(" word", 1), 1},
 		// Judged as empty, this one would lose to the fake's re-run.
-		{"plausible original", rawChapter(" ORIGINAL KEEP ME", 1), 1, 0},
+		{"plausible original", rawChapter(" ORIGINAL KEEP ME", 1), 0},
 	}
-	run := func(t *testing.T, goal string, raw []byte, duration float64, unreadable bool) (map[string]any, string) {
+	run := func(t *testing.T, goal string, raw []byte, unreadable bool) (map[string]any, string) {
 		t.Helper()
 		work := t.TempDir()
-		writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: duration, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: duration, Duration: duration}}})
+		writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: 1, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: 1, Duration: 1}}})
 		seedRaw(t, work, 2, raw)
 		var jsonPath string
 		if unreadable {
 			jsonPath = seedUnreadableJSON(t, work, 2)
-		} else if err := deriveChapterLayers(work, raw, transcript.Meta{Chapter: 2, Language: "en"}); err != nil {
-			t.Fatal(err)
+		} else {
+			tr, err := normalizeRawChapter(work, readASRProvenance(work), 2)
+			if err == nil {
+				err = writeChapterLayers(work, tr)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
 		}
 		seedFLACs(t, work, 2)
 		seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "check"})
@@ -276,8 +263,8 @@ func TestRetranscribeRebuildsUnreadableOriginalFromRaw(t *testing.T) {
 	for _, c := range cases {
 		for _, goal := range []string{state.GoalReadalong, ""} {
 			t.Run(c.name+" goal "+goal, func(t *testing.T) {
-				intact, intactText := run(t, goal, c.raw, c.duration, false)
-				rebuilt, rebuiltText := run(t, goal, c.raw, c.duration, true)
+				intact, intactText := run(t, goal, c.raw, false)
+				rebuilt, rebuiltText := run(t, goal, c.raw, true)
 				for _, k := range []string{"retranscribed", "adopted", "kept"} {
 					if intact[k] != rebuilt[k] {
 						t.Errorf("%s: rebuilt %v, intact %v", k, rebuilt[k], intact[k])

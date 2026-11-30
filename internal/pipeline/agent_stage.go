@@ -2346,12 +2346,10 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 		return false, fmt.Errorf("retranscribing: normalize fresh chapter %d: %w", chapter, err)
 	}
 
-	// Only a chapter with no transcript is judged against an empty original. One
-	// that can't be read is rebuilt from the raw layer, or fails the stage: judged as
-	// empty, a worse fresh run (for a read-along, even an empty one) would replace
-	// the chapter's raw.
-	origT, oerr := e.readOriginalTranscript(book.WorkDir, chapter)
-	if oerr != nil && !errors.Is(oerr, os.ErrNotExist) {
+	// Only a chapter with no transcript is judged against an empty original (see
+	// readOriginalTranscript).
+	origT, _, oerr := e.readOriginalTranscript(book.WorkDir, chapter)
+	if oerr != nil {
 		return false, oerr
 	}
 	// A read-along keeps no loop for the word count's sake (Phase 3c-1); only its
@@ -2401,33 +2399,28 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 const unreadableSuffix = ".unreadable"
 
 // readOriginalTranscript reads a chapter's normalized transcript, the original a
-// repair is judged against. A missing one is an error wrapping os.ErrNotExist (the
-// caller decides what no transcript means). One that exists but can't be read
-// is rebuilt from the chapter's immutable raw layer the way sanitize derived it, the
-// unreadable file renamed aside to chNNN.json.unreadable; only when the raw can't be
-// read or normalized either does it fail, and then nothing is moved or written.
-func (e *Executor) readOriginalTranscript(workDir string, chapter int) (transcript.Transcript, error) {
-	jsonPath := filepath.Join(workDir, transcript.JSONDir, transcript.JSONName(chapter))
-	origT, oerr := transcript.ReadNormalized(filepath.Dir(jsonPath), chapter)
+// repair is judged against. found is false only when there is none (the caller
+// decides what no transcript means). One that exists but can't be read is rebuilt
+// from the chapter's immutable raw layer the way sanitize derives it, the unreadable
+// file renamed aside to chNNN.json.unreadable; only when the raw can't be read or
+// normalized either does it fail, and then nothing is moved or written.
+func (e *Executor) readOriginalTranscript(workDir string, chapter int) (tr transcript.Transcript, found bool, err error) {
+	jsonDir := filepath.Join(workDir, transcript.JSONDir)
+	tr, oerr := transcript.ReadNormalized(jsonDir, chapter)
 	if oerr == nil {
-		return origT, nil
+		return tr, true, nil
 	}
 	if errors.Is(oerr, os.ErrNotExist) {
-		return transcript.Transcript{}, fmt.Errorf("retranscribing: read chapter %d transcript: %w", chapter, oerr)
+		return transcript.Transcript{}, false, nil
 	}
-	// The rebuild's error is formatted, not wrapped: a missing raw must not make the
-	// failure read as a missing original (judged as empty) to errors.Is.
-	fail := func(err error) (transcript.Transcript, error) {
-		return transcript.Transcript{}, fmt.Errorf("retranscribing: read chapter %d transcript: %w; rebuild it from the raw layer: %v", chapter, oerr, err) //nolint:errorlint // see above
+	fail := func(err error) (transcript.Transcript, bool, error) {
+		return transcript.Transcript{}, true, fmt.Errorf("retranscribing: read chapter %d transcript: %w; rebuild it from the raw layer: %w", chapter, oerr, err)
 	}
-	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
+	tr, err = normalizeRawChapter(workDir, readASRProvenance(workDir), chapter)
 	if err != nil {
 		return fail(err)
 	}
-	tr, err := transcript.Normalize(raw, rawChapterMeta(readASRProvenance(workDir), chapter))
-	if err != nil {
-		return fail(err)
-	}
+	jsonPath := filepath.Join(jsonDir, transcript.JSONName(chapter))
 	aside := jsonPath + unreadableSuffix
 	if err := os.Rename(jsonPath, aside); err != nil {
 		return fail(err)
@@ -2439,7 +2432,7 @@ func (e *Executor) readOriginalTranscript(workDir string, chapter int) (transcri
 		return fail(err)
 	}
 	e.log.Warn("retranscribing: rebuilt an unreadable chapter transcript from the raw layer", "chapter", chapter, "unreadable", aside, "err", oerr)
-	return tr, nil
+	return tr, true, nil
 }
 
 // resplitChapter cuts one chapter's FLAC again from the source (one a purge took).
@@ -2497,7 +2490,10 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 	if versionCurrent && tailClipAlreadyDone(book.WorkDir, chapter, verdicts) {
 		return repair.ClipResult{Chapter: chapter, Spliced: true}, nil // a prior run already spliced this chapter
 	}
-	origT, err := e.readOriginalTranscript(book.WorkDir, chapter)
+	origT, found, err := e.readOriginalTranscript(book.WorkDir, chapter)
+	if err == nil && !found {
+		err = fmt.Errorf("retranscribing: read chapter %d transcript: %s: %w", chapter, transcript.JSONName(chapter), os.ErrNotExist)
+	}
 	if err != nil {
 		return repair.ClipResult{Chapter: chapter}, err
 	}

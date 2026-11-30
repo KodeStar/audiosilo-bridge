@@ -577,18 +577,26 @@ func seedFLACs(t *testing.T, workDir string, n int) {
 // the asr stage leaves it) so a resume test can pre-complete some chapters.
 func seedRawTranscript(t *testing.T, workDir string, chapter int) {
 	t.Helper()
-	dir := filepath.Join(workDir, transcript.RawDir)
+	seedRaw(t, workDir, chapter, rawChapter(fmt.Sprintf(" pre %d", chapter), 1))
+}
+
+// rawChapter is a raw (openai-format) transcript of one segment spanning end seconds.
+func rawChapter(text string, end float64) []byte {
+	return []byte(fmt.Sprintf(`{"text":%q,"language":"en","segments":[{"id":0,"start":0,"end":%g,"text":%q,"words":[]}]}`+"\n", text, end, text))
+}
+
+// seedRaw writes a chapter's raw layer file, frozen 0444 as the asr stage leaves it.
+func seedRaw(t *testing.T, work string, chapter int, raw []byte) string {
+	t.Helper()
+	dir := filepath.Join(work, transcript.RawDir)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	raw := fmt.Sprintf(`{"text":" pre %d","language":"en","segments":[{"id":0,"start":0,"end":1,"text":" pre %d","words":[]}]}`, chapter, chapter)
 	p := filepath.Join(dir, transcript.RawName(chapter))
-	if err := os.WriteFile(p, []byte(raw), 0o644); err != nil { //nolint:gosec // test artifact
+	if err := os.WriteFile(p, raw, 0o444); err != nil { //nolint:gosec // test artifact
 		t.Fatal(err)
 	}
-	if err := os.Chmod(p, 0o444); err != nil {
-		t.Fatal(err)
-	}
+	return p
 }
 
 // TestASRStageResumesSkippingCompleted pre-seeds 2 of 3 raw transcripts and runs
