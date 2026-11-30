@@ -434,3 +434,41 @@ func TestInternetDialEvidence(t *testing.T) {
 		t.Fatalf("outbound results = %v, want [false true false]", evidence)
 	}
 }
+
+// The check dials public addresses only, takes any host that answers, and
+// gives each of a host's addresses an equal share of its two seconds, so a
+// first address that drops packets leaves the next one tried.
+func TestCheckInternet(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if CheckInternet(t.Context(), []string{ln.Addr().String()}) {
+		t.Fatal("a loopback address counted as the internet")
+	}
+	c := newChecker()
+	c.resolver = resolverFunc(func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		if host == "down.example" {
+			return nil, errors.New("no such host")
+		}
+		return []netip.Addr{netip.MustParseAddr("2001:4860:4860::8888"), netip.MustParseAddr("8.8.8.8")}, nil
+	})
+	c.connect = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if strings.HasPrefix(address, "[") { // the IPv6 route drops every packet
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
+	}
+	if c.checkInternet(t.Context(), []string{"down.example:443"}) {
+		t.Fatal("an unresolvable host answered")
+	}
+	start := time.Now()
+	if !c.checkInternet(t.Context(), []string{"down.example:443", "meta.example:443"}) {
+		t.Fatal("the IPv4 address after a dropped IPv6 one went untried")
+	}
+	if took := time.Since(start); took >= 2*time.Second {
+		t.Fatalf("the check took %v", took)
+	}
+}

@@ -2853,6 +2853,13 @@ internal/
             old rule (the podcasts pass none).
             StreamResponse carries the Content-Type as sent (librivox.fetch refuses
             a page where a file was asked for).
+            server#466: Options.OnInternetDial hears each dial's outcome as
+            evidence: a connection to a public address (true), or a DNS failure
+            or a failed dial whose addresses were all public (false); a LAN
+            address (allow_networks) or a refused one says nothing, nor does a
+            dial Close cut short. CheckInternet dials host:port pairs side by
+            side (public only, two seconds, no request sent), each address of a
+            host an equal share (no 2 s floor) and no HTTP transport.
   podcast/  pure feed.json v1 types, rooted regular-file IO with capped atomic
             writes, URL normalization/hash/privacy/redaction, NFC show names,
             stable episode paths, identity merge and adaptive polling. Spike 5
