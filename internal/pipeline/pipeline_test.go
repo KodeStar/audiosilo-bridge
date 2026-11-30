@@ -1661,6 +1661,9 @@ func TestQASweepRebuildsMissingTranscripts(t *testing.T) {
 			seedRaw(t, work, 1, raw)
 			seedRaw(t, work, 2, raw)
 		}, true, ""},
+		{"the whole layer, one raw gone", func(t *testing.T, work string) {
+			seedRaw(t, work, 2, raw)
+		}, false, "qa_sweep: no transcripts in transcripts-json, and chapter 1 has no complete raw"},
 		{"no raw", func(t *testing.T, work string) {
 			writeQATranscript(t, work, 1, cleanSegs())
 		}, false, ""},
@@ -1673,7 +1676,7 @@ func TestQASweepRebuildsMissingTranscripts(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(work, transcript.RawDir, transcript.RawName(2)), 0o750); err != nil {
 				t.Fatal(err)
 			}
-		}, false, "qa_sweep: read chapter 2 transcript"},
+		}, false, "rebuild it from the raw layer: read chapter 2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -1682,8 +1685,11 @@ func TestQASweepRebuildsMissingTranscripts(t *testing.T) {
 			exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: ASRSetup{}, Fallback: scheduler.NewStubExecutor(0, 0)})
 			res, err := exe.Execute(context.Background(), store.Book{ID: 1, WorkDir: work}, state.QASweep, scheduler.StageReport{})
 			if tc.wantErrHas != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantErrHas) || !strings.Contains(err.Error(), "raw layer") {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErrHas) {
 					t.Fatalf("err = %v, want the missing transcript and the raw named", err)
+				}
+				if _, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), 2); err == nil {
+					t.Error("chapter 2's transcript was written")
 				}
 				return
 			}

@@ -227,6 +227,9 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	var loops []readalong.Window
 	words := map[int][]readalong.Word{}
 	for _, c := range manifest.Chapters {
+		if err := ctx.Err(); err != nil {
+			return scheduler.StageResult{}, err
+		}
 		tr, found, err := e.readChapterTranscript("readalong_aligning", book.WorkDir, c.Chapter)
 		if err != nil {
 			return scheduler.StageResult{}, err

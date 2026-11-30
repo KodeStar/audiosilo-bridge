@@ -1199,13 +1199,13 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 // work dir, and reports QAClean so the state machine branches to spelling_research
 // (clean) or qa_adjudicating (dirty). It reads chapter durations from the manifest
 // (a wph outlier is words-per-hour, so the sweep needs each chapter's length); a
-// missing manifest or no transcripts at all (with no raw layer to rebuild them from)
+// missing manifest or no transcripts at all (with no whole raw layer to rebuild them from)
 // point at an out-of-order run, so they are loud errors naming the stage that must
 // precede this one. A missing chapter transcript is rebuilt from the raw layer before
 // the sweep, and an unreadable one after it, then swept again (readChapterTranscript:
 // a continued run reaches this stage without sanitizing first). The detectors are fast
-// and fully in-memory, so a single ctx check at entry is enough - there is no long
-// inner loop to cancel. No scratch accounting: the two reports are tiny.
+// and fully in-memory, so only the rebuild of missing chapters checks ctx as it goes.
+// No scratch accounting: the two reports are tiny.
 func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.StageReport) (scheduler.StageResult, error) {
 	if err := ctx.Err(); err != nil {
 		return scheduler.StageResult{}, err
@@ -1224,11 +1224,30 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 	start := time.Now()
 	// qa.Run sweeps the chapters transcripts-json/ holds, so a missing one would go on
 	// unswept (readalong_aligning would then rebuild and align it).
+	var missing []int
 	for _, ch := range manifest.Chapters {
-		if _, serr := os.Stat(filepath.Join(book.WorkDir, transcript.JSONDir, transcript.JSONName(ch.Chapter))); !errors.Is(serr, os.ErrNotExist) {
-			continue
+		if !fsutil.IsFile(filepath.Join(book.WorkDir, transcript.JSONDir, transcript.JSONName(ch.Chapter))) {
+			missing = append(missing, ch.Chapter)
 		}
-		if _, _, err := e.readChapterTranscript("qa_sweep", book.WorkDir, ch.Chapter); err != nil {
+	}
+	// With none left the raw layer rebuilds the book or nothing: what a half-done
+	// purge left of it is no book to go on with. (asr leaves every chapter a complete
+	// raw, an empty one included.)
+	if len(missing) == len(manifest.Chapters) {
+		for _, ch := range missing {
+			if err := ctx.Err(); err != nil {
+				return scheduler.StageResult{}, err
+			}
+			if !rawComplete(filepath.Join(book.WorkDir, transcript.RawDir, transcript.RawName(ch))) {
+				return scheduler.StageResult{}, fmt.Errorf("qa_sweep: no transcripts in %s, and chapter %d has no complete raw to rebuild it from (asr and sanitizing must run first)", transcript.JSONDir, ch)
+			}
+		}
+	}
+	for _, ch := range missing {
+		if err := ctx.Err(); err != nil {
+			return scheduler.StageResult{}, err
+		}
+		if _, _, err := e.readChapterTranscript("qa_sweep", book.WorkDir, ch); err != nil {
 			return scheduler.StageResult{}, err
 		}
 	}

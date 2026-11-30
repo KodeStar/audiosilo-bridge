@@ -1259,7 +1259,7 @@ internal/
             judged as empty (clipChapter fails, readalong_aligning skips the chapter);
             otherwise a raw that is unreadable or incomplete fails the stage, read
             before any cut or decode. qa_sweep rebuilds a missing chapter before it
-            sweeps, and every unreadable one when qa.Run fails (every manifest chapter
+            sweeps (none left at all: only when every chapter has a complete raw), and every unreadable one when qa.Run fails (every manifest chapter
             through readChapterTranscript, then one more sweep): a continued run
             reaches it without sanitizing. inspect for goal
             readalong uses InspectWith(WindowUnusable) and fails
