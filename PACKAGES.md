@@ -1222,9 +1222,10 @@ internal/
             readalong/request.json (WriteReadalongRequest: the ebook's Bridge path, the
             server's files book-relative in its order with their durations, the Bridge
             version), composes the timeline from the manifest (files style by
-            Rel(manifest.Source, file), the single-file styles by start), cuts again
-            every chapter FLAC a purge took (splitWithRetries on the manifest), reads
-            transcripts-json/ only, opens the EPUB (its sentences as the job's
+            Rel(manifest.Source, file), the single-file styles by start), reads
+            transcripts-json/ only (readChapterTranscript, below: a missing chapter is
+            skipped, an unreadable one rebuilt), cuts again every chapter FLAC a purge
+            took (splitWithRetries on the manifest), opens the EPUB (its sentences as the job's
             refusals), aligns, heals (the windows: HealWindows' plus tail_verdicts' plus
             the stretches qa.LoopSpans finds in each normalized transcript. Each
             window is a clip cut across its chapter FLACs
@@ -1241,7 +1242,7 @@ internal/
             CountStageSuccesses. A continue from sanitizing retires that success,
             then on to aligning clean or not with a note naming the chapters left.
             retranscribeChapter cuts a missing chapter FLAC again (resplitChapter, any
-            goal). Its original (and clipChapter's) comes from readOriginalTranscript:
+            goal). Its original (and clipChapter's) comes from readChapterTranscript:
             missing is judged as empty (clipChapter fails), unreadable is rebuilt
             through sanitize's own normalizeRawChapter + writeChapterLayers (the bad
             file copied to chNNN.json.unreadable first, never moved, so no crash

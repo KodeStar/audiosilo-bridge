@@ -320,9 +320,9 @@ func TestRebuiltOriginalMatchesSanitize(t *testing.T) {
 	if err := os.Remove(textPath); err != nil {
 		t.Fatal(err)
 	}
-	tr, found, err := exe.readOriginalTranscript(work, 2)
+	tr, found, err := exe.readChapterTranscript("retranscribing", work, 2)
 	if err != nil || !found {
-		t.Fatalf("readOriginalTranscript = found %v, %v", found, err)
+		t.Fatalf("readChapterTranscript = found %v, %v", found, err)
 	}
 	if tr.Backend != "seg" || tr.Model != "seg-m" {
 		t.Errorf("provenance = %s/%s, want the segment run's seg/seg-m", tr.Backend, tr.Model)
@@ -353,9 +353,9 @@ func TestRebuildKeepsAsideAnOriginalItCannotRead(t *testing.T) {
 		t.Fatal(err)
 	}
 	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: ASRSetup{}, Fallback: scheduler.NewStubExecutor(0, 0)})
-	tr, found, err := exe.readOriginalTranscript(work, 2)
+	tr, found, err := exe.readChapterTranscript("retranscribing", work, 2)
 	if err != nil || !found || !strings.Contains(transcript.PlainText(tr), "ORIGINAL KEEP ME") {
-		t.Fatalf("readOriginalTranscript = %q, found %v, %v", transcript.PlainText(tr), found, err)
+		t.Fatalf("readChapterTranscript = %q, found %v, %v", transcript.PlainText(tr), found, err)
 	}
 	if _, err := os.Stat(jsonPath + unreadableSuffix); err != nil {
 		t.Errorf("unreadable original not kept aside: %v", err)

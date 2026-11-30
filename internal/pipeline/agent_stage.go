@@ -2299,9 +2299,9 @@ func ensureRetranscribeDecodeParams(workDir, tag string) error {
 // It returns whether the fresh run was adopted.
 func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageReport, setup ASRSetup, book store.Book, durationSec float64, chapter int) (bool, error) {
 	// Only a chapter with no transcript is judged against an empty original (see
-	// readOriginalTranscript). Read first: one that can't be rebuilt fails the stage
+	// readChapterTranscript). Read first: one that can't be rebuilt fails the stage
 	// before a cut or a full-chapter decode.
-	origT, _, err := e.readOriginalTranscript(book.WorkDir, chapter)
+	origT, _, err := e.readChapterTranscript("retranscribing", book.WorkDir, chapter)
 	if err != nil {
 		return false, err
 	}
@@ -2395,17 +2395,18 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 }
 
 // unreadableSuffix names the copy of a normalized transcript that couldn't be read,
-// kept aside when readOriginalTranscript rebuilds it from the raw layer. Its
+// kept aside when readChapterTranscript rebuilds it from the raw layer. Its
 // extension isn't .json, so no reader of transcripts-json/ takes it for a chapter.
 const unreadableSuffix = ".unreadable"
 
-// readOriginalTranscript reads a chapter's normalized transcript, the original a
-// repair is judged against. found is false only when there is none (the caller
+// readChapterTranscript reads a chapter's normalized transcript for a stage (the
+// original a repair is judged against, the words read-along aligns), stage naming
+// it in the error and the log. found is false only when there is none (the caller
 // decides what no transcript means). One that exists but can't be read is rebuilt
 // from the chapter's immutable raw layer the way sanitize derives it, the unreadable
 // file copied aside to chNNN.json.unreadable; when the raw can't be read or
 // normalized, or is incomplete, it fails and nothing is written.
-func (e *Executor) readOriginalTranscript(workDir string, chapter int) (tr transcript.Transcript, found bool, err error) {
+func (e *Executor) readChapterTranscript(stage, workDir string, chapter int) (tr transcript.Transcript, found bool, err error) {
 	jsonDir := filepath.Join(workDir, transcript.JSONDir)
 	tr, oerr := transcript.ReadNormalized(jsonDir, chapter)
 	if oerr == nil {
@@ -2415,7 +2416,7 @@ func (e *Executor) readOriginalTranscript(workDir string, chapter int) (tr trans
 		return transcript.Transcript{}, false, nil
 	}
 	fail := func(err error) (transcript.Transcript, bool, error) {
-		return transcript.Transcript{}, true, fmt.Errorf("retranscribing: read chapter %d transcript: %w; rebuild it from the raw layer: %w", chapter, oerr, err)
+		return transcript.Transcript{}, true, fmt.Errorf("%s: read chapter %d transcript: %w; rebuild it from the raw layer: %w", stage, chapter, oerr, err)
 	}
 	tr, err = normalizeRawChapter(workDir, readASRProvenance(workDir), chapter)
 	if err != nil {
@@ -2441,7 +2442,7 @@ func (e *Executor) readOriginalTranscript(workDir string, chapter int) (tr trans
 	if err := writeChapterLayers(workDir, tr); err != nil {
 		return fail(err)
 	}
-	e.log.Warn("retranscribing: rebuilt an unreadable chapter transcript from the raw layer", "chapter", chapter, "unreadable", aside, "err", oerr)
+	e.log.Warn(stage+": rebuilt an unreadable chapter transcript from the raw layer", "chapter", chapter, "unreadable", aside, "err", oerr)
 	return tr, true, nil
 }
 
@@ -2500,7 +2501,7 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 	if versionCurrent && tailClipAlreadyDone(book.WorkDir, chapter, verdicts) {
 		return repair.ClipResult{Chapter: chapter, Spliced: true}, nil // a prior run already spliced this chapter
 	}
-	origT, found, err := e.readOriginalTranscript(book.WorkDir, chapter)
+	origT, found, err := e.readChapterTranscript("retranscribing", book.WorkDir, chapter)
 	if err == nil && !found {
 		err = fmt.Errorf("retranscribing: read chapter %d transcript: %s: %w", chapter, transcript.JSONName(chapter), os.ErrNotExist)
 	}
