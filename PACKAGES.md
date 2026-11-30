@@ -2224,6 +2224,10 @@ internal/
             server would refuse an unknown field); app kicks a beat when it first
             appears, resends once without it on a 400, then ignores accepts for an
             hour, and resets that on every pair or unpair.
+            The optional internet_reachable boolean follows the same negotiation.
+            Podcast and LibriVox public dials supply evidence. A failed connection
+            or DNS lookup triggers an independent public TCP check on the next beat.
+            While offline the Bridge checks again even if no feed poll is due.
             FitLibraries (server#445): a heartbeat refused for its size whose
             library list doesn't fit an older server's bounds (LegacyStatusBytes
             64 KiB, LegacyStatusLibraries 512) goes again at once cut to fit, the

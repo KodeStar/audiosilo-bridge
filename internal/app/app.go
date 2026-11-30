@@ -76,6 +76,7 @@ type Bridge struct {
 	libs        *mapping.Registry
 	runner      *jobs.Runner
 	auth        *auth.Manager
+	internet    internetConnectivity
 	podcastHTTP *netguard.Client
 	// librivoxHTTP is librivox.fetch's guarded client: public addresses only
 	// (never the podcasts' allow_networks), archive.org hosts only per request.
@@ -141,23 +142,22 @@ type Bridge struct {
 	// so the heartbeat carries the checklist (decision D1: the server's decoder
 	// refuses an unknown field, so it is sent only once the server says it
 	// takes it). Reset by every pair and unpair.
-	acceptsSetup bool
-	// setupRefusedAt is when the server last refused a beat for its setup
-	// block: its accepts is ignored for setupRefusedFor after, so a server that
-	// lists setup but refuses it can't make every beat go twice.
-	setupRefusedAt time.Time
+	acceptsSetup    bool
+	acceptsInternet bool
+	// A server that refuses optional fields gets plain beats for statusRetryAfter.
+	optionalRefusedAt time.Time
 	// libsFitAt is when the server last refused the heartbeat's library list
 	// for its size and took it cut to fit (link.FitLibraries): for
-	// setupRefusedFor after, beats send the cut list at once, then the whole
+	// statusRetryAfter after, beats send the cut list at once, then the whole
 	// list is tried again (the server may have been upgraded). libsFitLogged:
 	// the cut was logged on this link, so it is logged once, not every hour.
 	libsFitAt     time.Time
 	libsFitLogged bool
 }
 
-// setupRefusedFor is how long a refused setup block stays off, and how long a
+// statusRetryAfter is how long refused optional fields stay off, and how long a
 // library list cut to fit is sent cut before the whole list is tried again.
-const setupRefusedFor = time.Hour
+const statusRetryAfter = time.Hour
 
 // New opens the Bridge's state in opts.DataDir.
 func New(ctx context.Context, opts Options) (*Bridge, string, error) {
@@ -233,7 +233,8 @@ func New(ctx context.Context, opts Options) (*Bridge, string, error) {
 		_ = db.Close()
 		return nil, "", err
 	}
-	b.podcastHTTP = netguard.New(netguard.Options{AllowNetworks: networks, Version: opts.Version})
+	b.internet.check = netguard.CheckInternet
+	b.podcastHTTP = netguard.New(netguard.Options{OnInternetDial: b.internetDial, AllowNetworks: networks, Version: opts.Version})
 	if len(networks) > 0 {
 		opts.Logger.Warn("podcast feeds may reach explicitly allowed non-public networks", "allow_networks", cfg.Podcasts.AllowNetworks)
 	}
@@ -316,7 +317,7 @@ func (b *Bridge) linkChanged() {
 	b.mu.Lock()
 	b.beatGen++
 	b.lastBeat, b.beatErr = time.Time{}, ""
-	b.acceptsSetup, b.setupRefusedAt = false, time.Time{}
+	b.acceptsSetup, b.acceptsInternet, b.optionalRefusedAt = false, false, time.Time{}
 	b.libsFitAt, b.libsFitLogged = time.Time{}, false
 	b.libs.Forget()
 	b.mu.Unlock()
@@ -474,8 +475,8 @@ func (b *Bridge) beat(ctx context.Context) {
 	// the agent container takes the group's file again (bridge#79).
 	b.box.Probe(ctx)
 	b.mu.Lock()
-	gen, withSetup := b.beatGen, b.acceptsSetup
-	fitting := !b.libsFitAt.IsZero() && time.Since(b.libsFitAt) < setupRefusedFor
+	gen, withSetup, withInternet := b.beatGen, b.acceptsSetup, b.acceptsInternet
+	fitting := !b.libsFitAt.IsZero() && time.Since(b.libsFitAt) < statusRetryAfter
 	b.mu.Unlock()
 	cfg := b.config()
 	st := link.Status{Version: b.version, Kinds: b.runner.Kinds(), Libraries: b.libs.Statuses(), Workers: b.linkWorkers(ctx),
@@ -483,6 +484,9 @@ func (b *Bridge) beat(ctx context.Context) {
 	if withSetup {
 		s := b.setup(ctx)
 		st.Setup = &s
+	}
+	if withInternet {
+		st.InternetReachable = b.internet.status(ctx)
 	}
 	whole, cut := len(st.Libraries), 0
 	if fitting {
@@ -494,7 +498,7 @@ func (b *Bridge) beat(ctx context.Context) {
 	// Bridge only learns the server's libraries from a reply. The beat goes
 	// again at once with a list cut to fit (server#445). Only a refusal that
 	// says it is the size's (link.SizeRefusal): any other 400 leaves the list
-	// whole, and the setup block is what goes next.
+	// whole, and the optional fields are what go next.
 	fitNow := false
 	var apiErr *link.APIError
 	if err != nil && cut == 0 && link.SizeRefusal(err, st) {
@@ -504,11 +508,10 @@ func (b *Bridge) beat(ctx context.Context) {
 		}
 	}
 	dropped := false
-	if err != nil && st.Setup != nil && errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest {
-		// A server that listed setup refuses it (a downgrade, or a bad block):
-		// the beat goes again without it, and accepts is ignored for an hour.
-		b.log.Warn("bridge: the server refused the heartbeat's setup block; sending it without", "err", err)
-		st.Setup = nil
+	if err != nil && (st.Setup != nil || st.InternetReachable != nil) && errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest {
+		// After a downgrade or a malformed optional field, retry a plain beat.
+		b.log.Warn("bridge: the server refused optional heartbeat fields; sending it without them", "err", err)
+		st.Setup, st.InternetReachable = nil, nil
 		dropped = true
 		reply, err = cl.Heartbeat(ctx, st)
 	}
@@ -520,7 +523,7 @@ func (b *Bridge) beat(ctx context.Context) {
 		b.mu.Unlock()
 		return
 	}
-	changed, accepts, logFit := false, false, false
+	changed, kick, logFit := false, false, false
 	if err == nil {
 		// The libraries are recorded before the link counts as ready (server),
 		// and under the lock, so a reply from before a pair or an unpair can't
@@ -529,9 +532,9 @@ func (b *Bridge) beat(ctx context.Context) {
 		b.lastBeat, b.beatErr = time.Now(), ""
 		switch {
 		case fitNow && dropped:
-			// The cut list was refused too, until the setup block went: the
+			// The cut list was refused too, until the optional fields went: the
 			// size isn't known to be why, so the next beat sends the whole
-			// list (without setup) and a refusal of that is the size's.
+			// list (without optional fields) and a refusal of that is the size's.
 		case fitNow:
 			b.libsFitAt = time.Now()
 			logFit, b.libsFitLogged = !b.libsFitLogged, true
@@ -540,14 +543,16 @@ func (b *Bridge) beat(ctx context.Context) {
 			b.libsFitAt, b.libsFitLogged = time.Time{}, false
 		}
 		if dropped {
-			b.setupRefusedAt = time.Now()
+			b.optionalRefusedAt = time.Now()
 		}
-		accepts = reply.Accepting(link.AcceptSetup) && time.Since(b.setupRefusedAt) >= setupRefusedFor
-		b.acceptsSetup = accepts
+		optional := time.Since(b.optionalRefusedAt) >= statusRetryAfter
+		b.acceptsSetup = optional && reply.Accepting(link.AcceptSetup)
+		b.acceptsInternet = optional && reply.Accepting(link.AcceptInternetReachable)
+		kick = b.acceptsSetup && !withSetup || b.acceptsInternet && !withInternet
 	} else {
 		b.beatErr = err.Error()
 		if dropped {
-			b.acceptsSetup, b.setupRefusedAt = false, time.Now()
+			b.acceptsSetup, b.acceptsInternet, b.optionalRefusedAt = false, false, time.Now()
 		}
 	}
 	b.mu.Unlock()
@@ -555,8 +560,8 @@ func (b *Bridge) beat(ctx context.Context) {
 		b.log.Warn("bridge: the server refused the heartbeat's library list for its size; sending the mappings that fit until it takes them all",
 			"libraries", whole, "left_out", cut)
 	}
-	if accepts && !withSetup {
-		b.Kick() // the server takes the checklist: send it now, not in 30 s
+	if kick {
+		b.Kick() // send newly negotiated fields now
 	}
 	// Due runs every beat, a changed list or not, and a failed heartbeat too: it
 	// takes the interval that caps a kept mapping state, and ends the states

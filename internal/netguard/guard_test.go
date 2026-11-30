@@ -376,3 +376,61 @@ func TestCancelledWithCauseIsATimeout(t *testing.T) {
 		t.Fatal("a live context's failure", got.Code)
 	}
 }
+
+func TestInternetDialEvidence(t *testing.T) {
+	var evidence []bool
+	c := New(Options{AllowNetworks: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}, OnInternetDial: func(ok bool) {
+		evidence = append(evidence, ok)
+	}})
+	defer c.Close()
+	c.resolver = resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) { return nil, errors.New("resolver down") })
+	_, err := c.dial(t.Context(), "tcp", "feed.example:80")
+	errorCode(t, err, "dns")
+	if len(evidence) != 1 || evidence[0] {
+		t.Fatalf("DNS failure = %v", evidence)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _ = c.dial(ctx, "tcp", "feed.example:80")
+	c.resolver = net.DefaultResolver
+	_, err = c.dial(t.Context(), "tcp", "192.168.1.12:80")
+	if !errors.Is(err, ErrBlocked) {
+		t.Fatalf("private address: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	conn, err := c.dial(t.Context(), "tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if len(evidence) != 1 {
+		t.Fatalf("cancellation, address policy or LAN success counted as internet evidence: %v", evidence)
+	}
+	// Dial the pinned addresses through a fake socket, with a failed first
+	// candidate and a working second. Only the final outcome is evidence.
+	c.resolver = resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")}, nil
+	})
+	c.connect = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address == "8.8.8.8:443" {
+			return nil, errors.New("refused")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
+	}
+	conn, err = c.dial(t.Context(), "tcp", "feed.example:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	c.connect = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("refused") }
+	if _, err = c.dial(t.Context(), "tcp", "feed.example:443"); err == nil {
+		t.Fatal("expected a connection failure")
+	}
+	if len(evidence) != 3 || !evidence[1] || evidence[2] {
+		t.Fatalf("outbound results = %v, want [false true false]", evidence)
+	}
+}

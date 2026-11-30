@@ -35,15 +35,19 @@ type Options struct {
 	AllowNetworks []netip.Prefix
 	Resolver      Resolver
 	Version       string
+	// OnInternetDial observes public connections and DNS or connection failures.
+	OnInternetDial func(connected bool)
 }
 
 type Client struct {
-	transport *http.Transport
-	resolver  Resolver
-	allow     []netip.Prefix
-	version   string
-	stall     time.Duration
-	wait      func(context.Context, time.Duration) error
+	onInternetDial func(bool)
+	connect        func(context.Context, string, string) (net.Conn, error)
+	transport      *http.Transport
+	resolver       Resolver
+	allow          []netip.Prefix
+	version        string
+	stall          time.Duration
+	wait           func(context.Context, time.Duration) error
 }
 
 func New(opts Options) *Client {
@@ -53,16 +57,19 @@ func New(opts Options) *Client {
 	if opts.Version == "" {
 		opts.Version = "dev"
 	}
-	c := &Client{resolver: opts.Resolver, allow: append([]netip.Prefix(nil), opts.AllowNetworks...), version: opts.Version, stall: 30 * time.Second, wait: timeutil.SleepCtx}
+	c := &Client{onInternetDial: opts.OnInternetDial, resolver: opts.Resolver, allow: append([]netip.Prefix(nil), opts.AllowNetworks...), version: opts.Version, stall: 30 * time.Second, wait: timeutil.SleepCtx}
+	c.connect = (&net.Dialer{Control: c.control}).DialContext
 	c.transport = &http.Transport{Proxy: nil, DialContext: c.dial, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second, DisableCompression: true, MaxIdleConns: 10, IdleConnTimeout: 30 * time.Second}
 	return c
 }
 
 func (c *Client) Close() { c.transport.CloseIdleConnections() }
 
-func (c *Client) allowed(ip netip.Addr) bool {
+func (c *Client) allowed(ip netip.Addr) bool { return allowedIP(ip, c.allow) }
+
+func allowedIP(ip netip.Addr, allow []netip.Prefix) bool {
 	ip = ip.Unmap()
-	for _, p := range c.allow {
+	for _, p := range allow {
 		if p.Contains(ip) {
 			return true
 		}
@@ -77,7 +84,7 @@ func (c *Client) allowed(ip netip.Addr) bool {
 	}
 	if nat64.Contains(ip) {
 		a := ip.As16()
-		return c.allowed(netip.AddrFrom4([4]byte{a[12], a[13], a[14], a[15]}))
+		return allowedIP(netip.AddrFrom4([4]byte{a[12], a[13], a[14], a[15]}), allow)
 	}
 	return true
 }
@@ -92,6 +99,7 @@ func (c *Client) control(_, address string, _ syscall.RawConn) error {
 }
 
 func (c *Client) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	host, port, err := net.SplitHostPort(address)
@@ -99,14 +107,17 @@ func (c *Client) dial(ctx context.Context, network, address string) (net.Conn, e
 		return nil, ErrBlocked
 	}
 	ips, err := c.resolver.LookupNetIP(ctx, "ip", host)
-	if err != nil {
+	if err != nil || len(ips) == 0 {
+		if c.onInternetDial != nil && parent.Err() == nil {
+			c.onInternetDial(false)
+		}
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		if err == nil {
+			return nil, &Error{Code: "dns", Message: "The feed host has no address."}
+		}
 		return nil, &Error{Code: "dns", Message: "The feed host could not be resolved."}
-	}
-	if len(ips) == 0 {
-		return nil, &Error{Code: "dns", Message: "The feed host has no address."}
 	}
 	// Check the entire answer, then dial those exact addresses: no second DNS lookup.
 	for _, ip := range ips {
@@ -114,22 +125,47 @@ func (c *Client) dial(ctx context.Context, network, address string) (net.Conn, e
 			return nil, ErrBlocked
 		}
 	}
-	d := &net.Dialer{Control: c.control}
 	deadline, _ := ctx.Deadline()
+	publicOnly := true
 	for i, ip := range ips {
 		// Each address gets its share of the time left (at least 2 s), as
 		// net.Dialer does for a host name, so one that drops packets can't use
 		// it all and leave a working one untried.
 		left := time.Until(deadline)
 		dctx, cancel := context.WithTimeout(ctx, min(left, max(left/time.Duration(len(ips)-i), 2*time.Second)))
-		conn, e := d.DialContext(dctx, network, net.JoinHostPort(ip.String(), port))
+		conn, e := c.connect(dctx, network, net.JoinHostPort(ip.String(), port))
 		cancel()
+		public := allowedIP(ip, nil) // the public-only policy, without LAN exceptions
+		publicOnly = publicOnly && public
 		if e == nil {
+			if public && c.onInternetDial != nil {
+				c.onInternetDial(true)
+			}
 			return conn, nil
 		}
 		err = e
 	}
+	if publicOnly && c.onInternetDial != nil && parent.Err() == nil {
+		c.onInternetDial(false)
+	}
 	return nil, err
+}
+
+// CheckInternet tries two independent public services the Bridge uses. A TCP
+// connection suffices. No HTTP request, credentials or feed details are sent.
+func CheckInternet(ctx context.Context) bool {
+	c := New(Options{})
+	defer c.Close()
+	for _, address := range []string{"meta.audiosilo.app:443", "archive.org:443"} {
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		conn, err := c.dial(probe, "tcp", address)
+		cancel()
+		if err == nil {
+			_ = conn.Close()
+			return true
+		}
+	}
+	return false
 }
 
 // allowedBy reports whether allow (nil: every URL) admits raw, a request's

@@ -106,12 +106,15 @@ type Status struct {
 	// block: sent only once the server's reply lists "setup" in accepts (an older
 	// server refuses a heartbeat with a field it doesn't know).
 	Setup *Setup `json:"setup,omitempty"`
+	// InternetReachable is absent before outbound work or negotiation.
+	InternetReachable *bool `json:"internet_reachable,omitempty"`
 }
 
 // Optional protocol features named in the heartbeat reply's accepts.
 const (
-	AcceptSetup            = "setup"
-	AcceptClaimMinPriority = "claim_min_priority"
+	AcceptSetup             = "setup"
+	AcceptInternetReachable = "internet_reachable"
+	AcceptClaimMinPriority  = "claim_min_priority"
 )
 
 // Setup is the Bridge's setup checklist: what is done, what is left, whether it

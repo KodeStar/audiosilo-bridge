@@ -32,11 +32,13 @@ import (
 // (no accepts, and its decoder refuses the setup field it doesn't know), "new"
 // (accepts setup), "refusing" (lists setup, then refuses a beat carrying it).
 type setupServer struct {
-	kind          string
-	claimPriority bool
-	mu            sync.Mutex
-	beats         []map[string]json.RawMessage
-	codes         []int
+	kind           string
+	claimPriority  bool
+	internet       bool
+	refuseInternet bool
+	mu             sync.Mutex
+	beats          []map[string]json.RawMessage
+	codes          []int
 }
 
 func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +55,7 @@ func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	_, hasSetup := body["setup"]
 	code := http.StatusOK
-	if hasSetup && f.kind != "new" {
+	if hasSetup && f.kind != "new" || body["internet_reachable"] != nil && f.refuseInternet {
 		code = http.StatusBadRequest
 	}
 	f.mu.Lock()
@@ -69,6 +71,9 @@ func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reply := link.StatusReply{ServerTime: "now", Libraries: []link.Library{}}
 	if f.kind != "old" {
 		reply.Accepts = []string{link.AcceptSetup}
+	}
+	if f.internet {
+		reply.Accepts = append(reply.Accepts, link.AcceptInternetReachable)
 	}
 	if claimPriority {
 		reply.Accepts = append(reply.Accepts, link.AcceptClaimMinPriority)
@@ -637,5 +642,76 @@ func TestHandoffModesAreTheWire(t *testing.T) {
 		if box != wire {
 			t.Errorf("agentbox %q != link %q", box, wire)
 		}
+	}
+}
+
+func TestHeartbeatInternetReachable(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		accept, refuse bool
+		want           []string
+	}{
+		{"accepted", true, false, []string{"", "", "true", "false", "true"}},
+		{"older server", false, false, []string{"", "", "", "", ""}},
+		{"downgrade", true, true, []string{"", "", "true", "", "", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &setupServer{kind: "new", internet: tc.accept, refuseInternet: tc.refuse}
+			b, ctx := pairedBridge(t, f)
+			b.internet.check = func(context.Context) bool { return false }
+			b.beat(ctx) // negotiate
+			b.beat(ctx) // no outbound work
+			b.internetDial(true)
+			b.beat(ctx)
+			b.internetDial(false)
+			b.beat(ctx)
+			b.internetDial(true)
+			b.beat(ctx)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			var got []string
+			for _, beat := range f.beats {
+				got = append(got, string(beat["internet_reachable"]))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("heartbeat connectivity = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestConnectivityConfirmsFailuresAndChecksForRecovery(t *testing.T) {
+	b := &Bridge{kick: make(chan struct{}, 1)}
+	c := &b.internet
+	probes := 0
+	online := true
+	c.check = func(context.Context) bool { probes++; return online }
+	ctx := context.Background()
+	if c.status(ctx) != nil || probes != 0 {
+		t.Fatal("idle Bridge probed or reported connectivity")
+	}
+	b.internetDial(false)
+	if got := c.status(ctx); got == nil || !*got || probes != 1 {
+		t.Fatal("an isolated feed failure was treated as an outage")
+	}
+	online = false
+	b.internetDial(false)
+	if !*c.status(ctx) || probes != 1 {
+		t.Fatal("a burst of failed dials probed twice")
+	}
+	c.lastCheck = time.Time{}
+	if *c.status(ctx) || probes != 2 {
+		t.Fatal("unreachable public services did not confirm the outage")
+	}
+	online = true
+	c.lastCheck = time.Time{}
+	if !*c.status(ctx) || probes != 3 {
+		t.Fatal("recovery needed another feed poll")
+	}
+	b.internetDial(false)
+	c.check = func(context.Context) bool { b.internetDial(true); return false }
+	c.lastCheck = time.Time{}
+	if !*c.status(ctx) {
+		t.Fatal("a failed probe overwrote a concurrent public connection")
 	}
 }

@@ -172,7 +172,7 @@ func TestHeartbeatRefusedForSizeSendsAListThatFits(t *testing.T) {
 	}
 
 	b.mu.Lock()
-	b.libsFitAt = time.Now().Add(-2 * setupRefusedFor)
+	b.libsFitAt = time.Now().Add(-2 * statusRetryAfter)
 	b.mu.Unlock()
 	b.beat(ctx) // an hour on: the whole list again, refused, then cut
 	_, codes = f.beats()
@@ -258,10 +258,10 @@ func TestHeartbeatRefusedForABadSetupBlockKeepsTheWholeList(t *testing.T) {
 		t.Fatalf("sizes %v, codes %v, want the whole list refused with setup, then taken without", sizes, codes)
 	}
 	b.mu.Lock()
-	fitAt, refusedAt := b.libsFitAt, b.setupRefusedAt
+	fitAt, refusedAt := b.libsFitAt, b.optionalRefusedAt
 	b.mu.Unlock()
-	if !fitAt.IsZero() || refusedAt.IsZero() || logs.count(fitLog) != 0 || logs.count("refused the heartbeat's setup block") != 1 {
-		t.Fatalf("libsFitAt %v, setupRefusedAt %v, cut logged %d times", fitAt, refusedAt, logs.count(fitLog))
+	if !fitAt.IsZero() || refusedAt.IsZero() || logs.count(fitLog) != 0 || logs.count("refused optional heartbeat fields") != 1 {
+		t.Fatalf("libsFitAt %v, optionalRefusedAt %v, cut logged %d times", fitAt, refusedAt, logs.count(fitLog))
 	}
 }
 
