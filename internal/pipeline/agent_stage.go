@@ -2298,10 +2298,13 @@ func ensureRetranscribeDecodeParams(workDir, tag string) error {
 // repaired/corrected files (correcting re-runs fully). On keep it leaves everything.
 // It returns whether the fresh run was adopted.
 func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageReport, setup ASRSetup, book store.Book, durationSec float64, chapter int) (bool, error) {
-	// Only a chapter with no transcript is judged against an empty original (see
-	// readChapterTranscript). Read first: one that can't be rebuilt fails the stage
-	// before a cut or a full-chapter decode.
-	origT, _, err := e.readChapterTranscript("retranscribing", book.WorkDir, chapter)
+	// Only a chapter with no transcript and no complete raw is judged against an
+	// empty original. Read first: one that can't be rebuilt fails the stage before a
+	// cut or a full-chapter decode.
+	origT, found, err := e.readChapterTranscript("retranscribing", book.WorkDir, chapter)
+	if err == nil && !found {
+		origT, err = e.restoreChapterTranscript("retranscribing", book.WorkDir, chapter)
+	}
 	if err != nil {
 		return false, err
 	}
@@ -2449,6 +2452,35 @@ func (e *Executor) readChapterTranscript(stage, workDir string, chapter int) (tr
 	}
 	e.log.Warn(stage+": rebuilt an unreadable chapter transcript from the raw layer", "chapter", chapter, "unreadable", aside, "err", oerr)
 	return tr, true, nil
+}
+
+// restoreChapterTranscript derives a missing chapter transcript from a complete raw
+// layer, so a re-run never replaces the raw without being judged against it, and a
+// kept original has its transcript again. With no raw, or one the asr stage would
+// transcribe again, the original is the empty Transcript; a raw that can't be read
+// or normalized fails, with nothing written.
+func (e *Executor) restoreChapterTranscript(stage, workDir string, chapter int) (transcript.Transcript, error) {
+	fail := func(err error) (transcript.Transcript, error) {
+		return transcript.Transcript{}, fmt.Errorf("%s: chapter %d has no transcript; rebuild it from the raw layer: %w", stage, chapter, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		return transcript.Transcript{}, nil
+	case err != nil:
+		return fail(err)
+	case !transcript.Complete(raw):
+		return transcript.Transcript{}, nil
+	}
+	tr, err := normalizeRawChapter(workDir, readASRProvenance(workDir), chapter)
+	if err != nil {
+		return fail(err)
+	}
+	if err := writeChapterLayers(workDir, tr); err != nil {
+		return fail(err)
+	}
+	e.log.Warn(stage+": rebuilt a missing chapter transcript from the raw layer", "chapter", chapter)
+	return tr, nil
 }
 
 // resplitChapter cuts one chapter's FLAC again from the source (one a purge took).

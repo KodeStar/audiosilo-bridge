@@ -412,25 +412,71 @@ func TestRebuildKeepsAsideAnOriginalItCannotRead(t *testing.T) {
 	}
 }
 
-// A chapter with no transcript is still judged against an empty original: the raw
-// layer rebuilds only an unreadable one, never a missing one.
-func TestRetranscribeMissingOriginalJudgedEmpty(t *testing.T) {
-	work := t.TempDir()
-	writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: 1, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: 1, Duration: 1}}})
-	// Read from this raw, the plausible original would keep the fake's re-run of
-	// no more words; judged as empty, the re-run is adopted.
-	seedRaw(t, work, 2, rawChapter(" ORIGINAL KEEP ME", 1))
-	seedFLACs(t, work, 2)
-	seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "check"})
-	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
-	res, err := exe.Execute(context.Background(), store.Book{ID: 1, WorkDir: work}, state.Retranscribing, scheduler.StageReport{})
-	if err != nil {
-		t.Fatalf("retranscribing: %v", err)
+// A chapter with no transcript is judged against its raw layer, so a re-run never
+// replaces a better raw unseen: the transcript is restored and the re-run kept out.
+// With no complete raw there is nothing to compare, and it is judged as empty; a raw
+// that can't be read fails with nothing decoded.
+func TestRetranscribeMissingOriginalJudgedByItsRaw(t *testing.T) {
+	run := func(t *testing.T, goal, work string) (scheduler.StageResult, error) {
+		t.Helper()
+		writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: 1, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: 1, Duration: 1}}})
+		seedFLACs(t, work, 2)
+		seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "check"})
+		exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
+		return exe.Execute(context.Background(), store.Book{ID: 1, WorkDir: work, Goal: goal}, state.Retranscribing, scheduler.StageReport{})
 	}
-	assertRetranscribeMetrics(t, res.Metrics, map[string]int{"retranscribed": 1, "adopted": 1, "kept": 0})
-	jsonPath := filepath.Join(work, transcript.JSONDir, transcript.JSONName(2))
-	if _, err := os.Stat(jsonPath + unreadableSuffix); !errors.Is(err, os.ErrNotExist) {
-		t.Errorf("a missing original was treated as unreadable: %v", err)
+	for _, goal := range []string{state.GoalReadalong, ""} {
+		for _, c := range []struct {
+			name    string
+			raw     []byte // nil: no raw file
+			adopted int
+			text    string
+		}{
+			// Four words to the fake re-run's three; generate keeps a re-run no longer.
+			{"better raw", rawChapter(" ORIGINAL KEEP ME WHOLE", 1), 0, "ORIGINAL KEEP ME WHOLE"},
+			{"collapsed raw", rawChapter(" word", 1), 1, "fake"},
+			{"no raw", nil, 1, "fake"},
+			{"incomplete raw", []byte(`{"language":"en","segments":[{"id":0,"start":0,"end":1,"text":" PARTIAL WORDS LEFT HERE","words":[]}]}`), 1, "fake"},
+		} {
+			t.Run("goal "+goal+" "+c.name, func(t *testing.T) {
+				work := t.TempDir()
+				if c.raw != nil {
+					seedRaw(t, work, 2, c.raw)
+				} else if err := os.MkdirAll(filepath.Join(work, transcript.RawDir), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				res, err := run(t, goal, work)
+				if err != nil {
+					t.Fatalf("retranscribing: %v", err)
+				}
+				assertRetranscribeMetrics(t, res.Metrics, map[string]int{"retranscribed": 1, "adopted": c.adopted, "kept": 1 - c.adopted})
+				jsonDir := filepath.Join(work, transcript.JSONDir)
+				got, err := transcript.ReadNormalized(jsonDir, 2)
+				if err != nil || !strings.Contains(transcript.PlainText(got), c.text) {
+					t.Errorf("chapter transcript %q (%v), want %q", transcript.PlainText(got), err, c.text)
+				}
+				if raw, err := os.ReadFile(filepath.Join(work, transcript.RawDir, transcript.RawName(2))); err != nil || (string(raw) == string(c.raw)) == (c.adopted == 1) {
+					t.Errorf("raw = %q (%v), adopted %d", raw, err, c.adopted)
+				}
+				if _, err := os.Stat(filepath.Join(jsonDir, transcript.JSONName(2)+unreadableSuffix)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("a missing original was treated as unreadable: %v", err)
+				}
+			})
+		}
+		t.Run("goal "+goal+" raw that can't be read", func(t *testing.T) {
+			work := t.TempDir()
+			// A directory in the raw's place: a read error that isn't "missing".
+			if err := os.MkdirAll(filepath.Join(work, transcript.RawDir, transcript.RawName(2)), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			_, err := run(t, goal, work)
+			if err == nil || !strings.Contains(err.Error(), "chapter 2 has no transcript") {
+				t.Fatalf("err = %v, want the unreadable raw named", err)
+			}
+			if _, err := os.Stat(filepath.Join(work, repair.RetranscribeDir, transcript.RawName(2))); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("chapter decoded before its raw was read: %v", err)
+			}
+		})
 	}
 }
 
