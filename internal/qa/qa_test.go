@@ -779,6 +779,8 @@ func TestReadalongCountsCrammedLoop(t *testing.T) {
 func TestReadalongCountsOneRepeat(t *testing.T) {
 	no := seg(0, 0, 1, " No, not again")
 	run := seg(0, 0, 1, " Run")
+	five := seg(0, 0, 1, " The night was very cold.")
+	six := seg(0, 0, 1, " The night was very, very cold.")
 	tail := make([]transcript.Word, 0, 17)
 	for i, w := range strings.Fields(distinctTokens(17)) {
 		tail = append(tail, wd(w, float64(i)/10, float64(i+1)/10))
@@ -790,6 +792,8 @@ func TestReadalongCountsOneRepeat(t *testing.T) {
 		want bool
 	}{
 		{"one repeated line", []transcript.Segment{{Text: distinctTokens(20)}, no, no, no}, true},
+		{"a line of five words", []transcript.Segment{{Text: distinctTokens(20)}, five, five, five}, true},
+		{"a passage repeated whole", []transcript.Segment{{Text: distinctTokens(20)}, six, six, six}, false},
 		{"no finding", []transcript.Segment{{Text: distinctTokens(20)}}, false},
 		{"two repeated lines", []transcript.Segment{no, no, no, {Text: distinctTokens(20)}, run, run, run}, false},
 		{"one line repeated into a loop", []transcript.Segment{run, run, run, run, run, run, run, run, run, run}, false},

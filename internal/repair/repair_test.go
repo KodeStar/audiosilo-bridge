@@ -515,6 +515,7 @@ func TestReadalongAdoptionEdges(t *testing.T) {
 		return segs(line(strings.Repeat(" and the dogs ran on again", reps), start, length))
 	}
 	squeezed := prose("z", 17, 590, 20)
+	passage := segs(line(transcript.PlainText(tr(prose("q", 150, 0, 2.5))), 310, 60))
 
 	collapsed := tr(prose("w", 200, 0, 2.5)) // 20 words a minute over the chapter
 	full := prose("w", 1400, 0, 2.5)         // 140
@@ -539,8 +540,9 @@ func TestReadalongAdoptionEdges(t *testing.T) {
 		{"collapse, re-run with a loop", collapsed, tr(full, loop(5, 560, 30)), dur, false},
 		{"collapse, re-run with a repeated line and a fast tail", collapsed, tr(prose("w", 1300, 0, 2.5), no, squeezed), dur, false},
 		{"collapse, re-run at narration rate only with its filler", collapsed, tr(prose("w", 690, 0, 1.2), segs(
-			line(" the night was cold and very dark out there", 576, 4), line(" the night was cold and very dark out there", 580, 4),
-			line(" the night was cold and very dark out there", 584, 4), line(" the night was cold and very dark out there", 588, 4))), dur, false},
+			line(" the night was very cold", 576, 4), line(" the night was very cold", 580, 4),
+			line(" the night was very cold", 584, 4), line(" the night was very cold", 588, 4))), dur, false},
+		{"collapse, re-run with a whole passage repeated", collapsed, tr(prose("w", 750, 0, 2.5), passage, passage, passage, passage), dur, false},
 		{"collapse, re-run with one repeated line that is crammed", collapsed, tr(prose("w", 3100, 0, 5.6), prose("t", 20, 558, 2), no), dur, false},
 		{"collapse, one repeated line, unknown duration", collapsed, tr(full, no), 0, false},
 
@@ -548,6 +550,7 @@ func TestReadalongAdoptionEdges(t *testing.T) {
 		{"music under a crammed loop, sparse re-run", crammed, tr(credit), dur, true},
 		{"music under a crammed loop, one credit word lost", crammed, tr(prose("c", 39, 0, 2.5)), dur, false},
 		{"music under a crammed loop, empty re-run", tr(loop(140, 300, 20)), tr(), dur, false},
+		{"all crammed loop, one-word re-run", tr(loop(140, 300, 20)), tr(segs(line(" you", 0, 1))), dur, false},
 		{"loop over minutes that may be narration, collapsed re-run", stretched, tr(credit), dur, false},
 
 		// An unknown duration is measured by the transcripts' own times.

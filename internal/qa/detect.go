@@ -511,7 +511,8 @@ func LoopSpans(t transcript.Transcript) [][2]float64 {
 // findings. DuplicatesAndTail counts only duplicate copies and timed tail words,
 // which can inflate the chapter's apparent narration rate. CrammedLoop counts the
 // other words that can't be narration either (see crammedLoopWords). OneRepeat says
-// the only finding is a single repeated line, short of a 6-gram loop.
+// the only finding is a single repeated line of fewer words than a 6-gram, its copies
+// short of a 6-gram loop: a longer passage over and over is a decode that stuck.
 type ReadalongCounts struct {
 	Words, Noise, DuplicatesAndTail, CrammedLoop int
 	OneRepeat                                    bool
@@ -546,9 +547,10 @@ func countReadalong(t transcript.Transcript, also map[string]bool, wholeTail boo
 		spoken[i] = strings.IndexFunc(w, isWordRune) >= 0
 	}
 	marked := make([]bool, len(words))
-	repeats := 0
+	repeats, shortLine := 0, false
 	repeatedSegments(t.Segments, func(run []int) {
 		repeats++
+		shortLine = len(strings.Fields(normalizeUnicode(t.Segments[run[0]].Text))) < gramSize
 		for _, s := range run[1:] {
 			for i := offsets[s]; i < offsets[s+1]; i++ {
 				marked[i] = true
@@ -567,7 +569,7 @@ func countReadalong(t transcript.Transcript, also map[string]bool, wholeTail boo
 	}
 	looped := markLoopWords(words, marked, crossThreshold, also)
 	counts.Noise = countSpoken(marked, spoken)
-	counts.OneRepeat = repeats == 1 && wps <= tailMaxWPS && counts.Noise == counts.DuplicatesAndTail
+	counts.OneRepeat = repeats == 1 && shortLine && wps <= tailMaxWPS && counts.Noise == counts.DuplicatesAndTail
 	return counts, looped
 }
 

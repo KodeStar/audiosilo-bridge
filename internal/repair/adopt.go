@@ -38,8 +38,8 @@ type AdoptStats struct {
 	duplicatesAndTail int
 	// Loop words that their segment is too short to have been read in.
 	crammedLoop int
-	// The only finding is a single repeated line, short of a loop, in a chapter of
-	// known duration.
+	// The only finding is a single short repeated line (qa.ReadalongCounts.OneRepeat),
+	// in a chapter of known duration.
 	oneRepeat bool
 }
 
@@ -128,19 +128,19 @@ func AdoptFresh(original, fresh AdoptStats) AdoptDecision {
 // word count and has no more filler. A fast tail is filler like a loop: a
 // re-run's squeezed final words count against it, so it is adopted over a
 // loopier original only when it also kept every word the original had outside
-// its findings. The one filler a re-run may add is a single repeated line, to a
-// collapsed original (recoversCollapse).
+// its findings. The one filler a re-run may add is a single short repeated line, to
+// a collapsed original (recoversCollapse).
 //
 // For the low-rate check, discount what could have raised a sparse original above
 // the narration band without being narration: duplicate copies, the timed burst
-// and, unless the re-run read nothing, a loop crammed into a segment too short to
-// read it in. Any other 6-gram can recur throughout a narrated chapter, or stand
+// and, in an original with narration besides, a loop crammed into a segment too
+// short to read it in (a chapter that is all loop keeps it, for the heal). Any other 6-gram can recur throughout a narrated chapter, or stand
 // where narration was read. With an unknown duration both rate checks measure
 // against the transcripts' own last end time.
 func AdoptFreshReadalong(original, fresh AdoptStats) AdoptDecision {
 	freshRate := wordRate(fresh.Words, fresh.DurationSec)
 	discount := original.duplicatesAndTail
-	if fresh.narration() > 0 {
+	if original.narration() > 0 {
 		discount += original.crammedLoop
 	}
 	originalRate := wordRate(original.Words-discount, original.DurationSec)
@@ -152,13 +152,13 @@ func AdoptFreshReadalong(original, fresh AdoptStats) AdoptDecision {
 	case fresh.narration() < original.narration():
 		return AdoptDecision{Adopt: false, Reason: "fresh run dropped narration the original had outside its loops; keep original"}
 	}
-	return AdoptDecision{Adopt: true, Reason: "fresh run no loopier (or with one repeated line over a collapse) and keeps the narration; adopt"}
+	return AdoptDecision{Adopt: true, Reason: "fresh run no loopier (or with one short repeated line over a collapse) and keeps the narration; adopt"}
 }
 
 // recoversCollapse reports a re-run at narration rate, its filler aside, over an
 // original below it, its filler included (AdoptFresh's "plausible where the
-// original was not"), whose only finding is a single repeated line: "No. No. No."
-// in dialogue, not a decode that degenerated. With an unknown duration it never does.
+// original was not"), whose only finding is a single short repeated line: "No. No.
+// No." in dialogue, not a decode that degenerated. With an unknown duration it never does.
 func recoversCollapse(original, fresh AdoptStats) bool {
 	return fresh.oneRepeat &&
 		wordRate(fresh.narration(), fresh.DurationSec) >= plausibleMinWPM &&

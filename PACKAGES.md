@@ -505,7 +505,7 @@ internal/
             one more of its last words. CrammedLoop is a within-segment loop's words
             (withinSegmentLoops' threshold) past what the segment's length could hold
             at the fast tail's rate; OneRepeat, a chapter whose only finding is one
-            repeated line short of a 6-gram loop. Report.Clean()
+            repeated line under six words and short of a 6-gram loop. Report.Clean()
             drives the QAClean branch; the retranscribe queue = wph outliers +
             mid-chapter loops. Loud errors on manifest/transcript divergence,
             wrong-schema files, and an empty transcript set.
@@ -649,13 +649,13 @@ internal/
             (never-blindly-adopt full-chapter plausibility). AdoptFreshReadalong is goal
             readalong's rule (Phase 3c-1). It rejects a crammed fresh run, a collapse
             from a narration-rate original, or increased filler (a fast tail is filler
-            like a loop, on either side; the one exception is a single repeated line
+            like a loop, on either side; the one exception is a single short repeated line
             in a re-run at narration rate without it, over an original under that rate:
             recoversCollapse, which needs a known duration). The fresh transcript must
             keep at least as many words outside the findings as the original (ReadalongStats, both
             measured by qa.CountReadalongRepair). Duplicate copies and timed tail words
             are discounted when judging whether the original was sparse, and so is a
-            crammed loop unless the re-run read nothing; a loop with time to be read in
+            crammed loop when the original has narration besides; a loop with time to be read in
             is not (narration may be under it). An unknown duration is measured by the
             last end time in either transcript; without one the counts decide.
             The full-chapter and clip machinery use an injected
