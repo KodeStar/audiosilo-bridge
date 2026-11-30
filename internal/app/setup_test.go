@@ -32,12 +32,14 @@ import (
 // (no accepts, and its decoder refuses the setup field it doesn't know), "new"
 // (accepts setup), "refusing" (lists setup, then refuses a beat carrying it).
 // internet adds internet_reachable to accepts; refuseInternet refuses a beat
-// carrying it (a downgrade).
+// carrying it (a downgrade). failAt answers the beat at an index (counting
+// from 0) with that status instead (a passing fault).
 type setupServer struct {
 	kind           string
 	claimPriority  bool
 	internet       bool
 	refuseInternet bool
+	failAt         map[int]int
 	mu             sync.Mutex
 	beats          []map[string]json.RawMessage
 	codes          []int
@@ -61,6 +63,9 @@ func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusBadRequest
 	}
 	f.mu.Lock()
+	if c, ok := f.failAt[len(f.beats)]; ok {
+		code = c
+	}
 	f.beats = append(f.beats, body)
 	f.codes = append(f.codes, code)
 	claimPriority := f.claimPriority
@@ -92,6 +97,16 @@ func (f *setupServer) sent() (withSetup []bool, codes []int) {
 		withSetup = append(withSetup, ok)
 	}
 	return withSetup, append([]int(nil), f.codes...)
+}
+
+// internetSent reports each beat's internet_reachable as sent ("" for none).
+func (f *setupServer) internetSent() (got []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, b := range f.beats {
+		got = append(got, string(b["internet_reachable"]))
+	}
+	return got
 }
 
 func pairedBridge(t *testing.T, f *setupServer) (*Bridge, context.Context) {
@@ -653,11 +668,19 @@ func TestHeartbeatInternetReachable(t *testing.T) {
 		accept, refuse bool
 		want           []string
 		kicks          []bool
+		setup          []bool
 	}{
-		{"accepted", "new", true, false, []string{"", "", "true", "false", "true"}, []bool{true, true, true}},
-		{"older server", "new", false, false, []string{"", "", "", "", ""}, []bool{false, false, false}},
-		{"server with no accepts", "old", false, false, []string{"", "", "", "", ""}, []bool{false, false, false}},
-		{"downgrade", "new", true, true, []string{"", "", "true", "", "", ""}, []bool{true, false, false}},
+		{"accepted", "new", true, false, []string{"", "", "true", "false", "true"}, []bool{true, true, true},
+			[]bool{false, true, true, true, true}},
+		{"older server", "new", false, false, []string{"", "", "", "", ""}, []bool{false, false, false},
+			[]bool{false, true, true, true, true}},
+		{"server with no accepts", "old", false, false, []string{"", "", "", "", ""}, []bool{false, false, false},
+			[]bool{false, false, false, false, false}},
+		// The beat refused with both goes again without setup (refused too),
+		// then without internet_reachable (taken): only that field stays off,
+		// and the setup block goes on every later beat.
+		{"downgrade", "new", true, true, []string{"", "", "true", "true", "", "", ""}, []bool{true, false, false},
+			[]bool{false, true, true, false, true, true, true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &setupServer{kind: tc.kind, internet: tc.accept, refuseInternet: tc.refuse}
@@ -679,14 +702,11 @@ func TestHeartbeatInternetReachable(t *testing.T) {
 			b.beat(ctx)
 			dial(true)
 			b.beat(ctx)
-			f.mu.Lock()
-			defer f.mu.Unlock()
-			var got []string
-			for _, beat := range f.beats {
-				got = append(got, string(beat["internet_reachable"]))
-			}
-			if !slices.Equal(got, tc.want) {
+			if got := f.internetSent(); !slices.Equal(got, tc.want) {
 				t.Fatalf("heartbeat connectivity = %v, want %v", got, tc.want)
+			}
+			if with, codes := f.sent(); !slices.Equal(with, tc.setup) {
+				t.Fatalf("setup sent = %v (codes %v), want %v", with, codes, tc.setup)
 			}
 			if !slices.Equal(kicks, tc.kicks) {
 				t.Fatalf("kicked beats = %v, want %v", kicks, tc.kicks)
@@ -760,5 +780,137 @@ func TestInternetCheckAddressesFollowTheMetadataSetting(t *testing.T) {
 		if got := internetCheckAddresses(in); !slices.Equal(got, want) {
 			t.Errorf("internetCheckAddresses(%q) = %v, want %v", in, got, want)
 		}
+	}
+}
+
+// bridge#170: a server that refuses the setup block but takes
+// internet_reachable gets the connectivity report on every later beat, an
+// outage's `false` too: each optional field is refused on its own.
+func TestHeartbeatRefusedSetupKeepsInternetReachable(t *testing.T) {
+	f := &setupServer{kind: "refusing", internet: true}
+	b, ctx := pairedBridge(t, f)
+	b.internet.check = func(context.Context) bool { return false }
+	b.beat(ctx) // accepts listed
+	drainKick(b)
+	b.internetDial(true)
+	drainKick(b)
+	b.beat(ctx) // setup and true: 400, then taken without setup
+	b.internetDial(false)
+	drainKick(b)
+	b.beat(ctx)
+	with, codes := f.sent()
+	internet := f.internetSent()
+	if !slices.Equal(with, []bool{false, true, false, false}) || !slices.Equal(internet, []string{"", "true", "true", "false"}) ||
+		!slices.Equal(codes, []int{200, 400, 200, 200}) {
+		t.Fatalf("setup %v, internet %v, codes %v", with, internet, codes)
+	}
+	b.mu.Lock()
+	setupAt, internetAt, accepts := b.setupRefusedAt, b.internetRefusedAt, b.acceptsInternet
+	b.mu.Unlock()
+	if setupAt.IsZero() || !internetAt.IsZero() || !accepts {
+		t.Fatalf("setup refused at %v, internet refused at %v, accepts internet %t", setupAt, internetAt, accepts)
+	}
+}
+
+// A server that refuses both fields (each refused alone) takes only the plain
+// beat: both are held off for the hour, and the later beats go plain at once.
+func TestHeartbeatRefusedBothFieldsHoldsBoth(t *testing.T) {
+	f := &setupServer{kind: "refusing", internet: true, refuseInternet: true}
+	b, ctx := pairedBridge(t, f)
+	b.internet.check = func(context.Context) bool { return false }
+	b.beat(ctx) // accepts listed
+	drainKick(b)
+	b.internetDial(true)
+	drainKick(b)
+	b.beat(ctx) // both: 400, without setup: 400, without internet_reachable: 400, plain: taken
+	b.beat(ctx) // plain
+	with, codes := f.sent()
+	internet := f.internetSent()
+	if !slices.Equal(with, []bool{false, true, false, true, false, false}) ||
+		!slices.Equal(internet, []string{"", "true", "true", "", "", ""}) ||
+		!slices.Equal(codes, []int{200, 400, 400, 400, 200, 200}) {
+		t.Fatalf("setup %v, internet %v, codes %v", with, internet, codes)
+	}
+	b.mu.Lock()
+	setupAt, internetAt, either, beatErr := b.setupRefusedAt, b.internetRefusedAt, b.acceptsSetup || b.acceptsInternet, b.beatErr
+	b.mu.Unlock()
+	if setupAt.IsZero() || internetAt.IsZero() || either || beatErr != "" || drainKick(b) {
+		t.Fatalf("setup refused at %v, internet refused at %v, either accepted %t, beatErr %q", setupAt, internetAt, either, beatErr)
+	}
+}
+
+// A passing fault while a refused beat goes again without one field says
+// nothing about the fields: neither is turned off, and the next beat sends
+// both again.
+func TestHeartbeatRefusalThenAFaultTurnsNothingOff(t *testing.T) {
+	f := &setupServer{kind: "refusing", internet: true, failAt: map[int]int{2: http.StatusInternalServerError}}
+	b, ctx := pairedBridge(t, f)
+	b.internet.check = func(context.Context) bool { return false }
+	b.beat(ctx) // accepts listed
+	drainKick(b)
+	b.internetDial(true)
+	drainKick(b)
+	b.beat(ctx) // setup and true: 400, then without setup: 500
+	with, codes := f.sent()
+	if !slices.Equal(with, []bool{false, true, false}) || !slices.Equal(codes, []int{200, 400, 500}) {
+		t.Fatalf("setup %v, codes %v", with, codes)
+	}
+	b.mu.Lock()
+	setupAt, internetAt, accepts, beatErr := b.setupRefusedAt, b.internetRefusedAt, b.acceptsSetup && b.acceptsInternet, b.beatErr
+	b.mu.Unlock()
+	if !setupAt.IsZero() || !internetAt.IsZero() || !accepts || beatErr == "" {
+		t.Fatalf("setup refused at %v, internet refused at %v, both accepted %t, beatErr %q", setupAt, internetAt, accepts, beatErr)
+	}
+}
+
+// A 400 about neither field (a bad core field: the plain beat is refused too)
+// names neither: none is held off for the hour. The next beats go plain, one
+// request each, and the first reply that goes through turns both on again.
+func TestHeartbeatRefusedForACoreFieldHoldsNothingOff(t *testing.T) {
+	bad := http.StatusBadRequest
+	f := &setupServer{kind: "new", internet: true, failAt: map[int]int{1: bad, 2: bad, 3: bad, 4: bad, 5: bad}}
+	b, ctx := pairedBridge(t, f)
+	b.internet.check = func(context.Context) bool { return false }
+	b.beat(ctx) // accepts listed
+	drainKick(b)
+	b.internetDial(true)
+	drainKick(b)
+	b.beat(ctx) // setup and true: 400, then without each, then plain: 400
+	b.beat(ctx) // plain: 400
+	b.mu.Lock()
+	setupAt, internetAt, either := b.setupRefusedAt, b.internetRefusedAt, b.acceptsSetup || b.acceptsInternet
+	b.mu.Unlock()
+	if !setupAt.IsZero() || !internetAt.IsZero() || either || drainKick(b) {
+		t.Fatalf("setup refused at %v, internet refused at %v, either accepted %t", setupAt, internetAt, either)
+	}
+	b.beat(ctx) // the core field mended: plain, taken, both accepted again
+	if !drainKick(b) {
+		t.Fatal("the reply accepting the fields again didn't kick a beat")
+	}
+	b.beat(ctx)
+	with, codes := f.sent()
+	internet := f.internetSent()
+	if !slices.Equal(with, []bool{false, true, false, true, false, false, false, true}) ||
+		!slices.Equal(internet, []string{"", "true", "true", "", "", "", "", "true"}) ||
+		!slices.Equal(codes, []int{200, 400, 400, 400, 400, 400, 200, 200}) {
+		t.Fatalf("setup %v, internet %v, codes %v", with, internet, codes)
+	}
+}
+
+// Each refused field's hour runs on its own timer: setup's ending turns it on
+// again while internet_reachable, refused later, stays off.
+func TestHeartbeatRefusalHoursEndApart(t *testing.T) {
+	f := &setupServer{kind: "new", internet: true}
+	b, ctx := pairedBridge(t, f)
+	b.mu.Lock()
+	b.setupRefusedAt = time.Now().Add(-statusRetryAfter - time.Minute)
+	b.internetRefusedAt = time.Now().Add(-time.Minute)
+	b.mu.Unlock()
+	b.beat(ctx)
+	b.mu.Lock()
+	setupOn, internetOn := b.acceptsSetup, b.acceptsInternet
+	b.mu.Unlock()
+	if !setupOn || internetOn {
+		t.Fatalf("accepts setup %t, internet_reachable %t, want only setup", setupOn, internetOn)
 	}
 }

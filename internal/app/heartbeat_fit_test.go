@@ -258,10 +258,10 @@ func TestHeartbeatRefusedForABadSetupBlockKeepsTheWholeList(t *testing.T) {
 		t.Fatalf("sizes %v, codes %v, want the whole list refused with setup, then taken without", sizes, codes)
 	}
 	b.mu.Lock()
-	fitAt, refusedAt := b.libsFitAt, b.optionalRefusedAt
+	fitAt, refusedAt := b.libsFitAt, b.setupRefusedAt
 	b.mu.Unlock()
-	if !fitAt.IsZero() || refusedAt.IsZero() || logs.count(fitLog) != 0 || logs.count("refused optional heartbeat fields") != 1 {
-		t.Fatalf("libsFitAt %v, optionalRefusedAt %v, cut logged %d times", fitAt, refusedAt, logs.count(fitLog))
+	if !fitAt.IsZero() || refusedAt.IsZero() || logs.count(fitLog) != 0 || logs.count("refused an optional heartbeat field") != 1 {
+		t.Fatalf("libsFitAt %v, setupRefusedAt %v, cut logged %d times", fitAt, refusedAt, logs.count(fitLog))
 	}
 }
 

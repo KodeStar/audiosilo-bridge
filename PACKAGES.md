@@ -2238,9 +2238,17 @@ internal/
             Phase 2b: Status.Setup (the setup checklist, plan D1) is sent ONLY
             after a reply's StatusReply.Accepts lists "setup" (Accepting; an older
             server would refuse an unknown field); app kicks a beat when it first
-            appears, resends once without it on a 400, then ignores accepts for an
+            appears, resends without it on a 400, then ignores accepts for it for an
             hour, and resets that on every pair or unpair.
-            The optional internet_reachable boolean follows the same negotiation.
+            The optional internet_reachable boolean follows the same negotiation,
+            each field with its own hour (bridge#170): the server's 400 doesn't name
+            the field, so with both sent the beat goes again without setup, then
+            without internet_reachable, then plain (dropOptional); a refused setup
+            block never stops the connectivity report. Only a beat that goes
+            through names a field refused and starts its hour: a non-400 on a
+            retry before the plain beat turns nothing off, and when the plain beat
+            fails too (a bad core field, a fault) the beats go plain until a reply
+            accepts the fields again, with no hour held.
             Podcast and LibriVox public dials supply evidence. A failed connection
             or DNS lookup triggers an independent public TCP check on the next beat
             (connectivity.go: the configured metadata host and archive.org side by
@@ -2258,11 +2266,11 @@ internal/
             bound, no code), or a 400 "invalid status" (a body the server couldn't
             read: over its byte bound, but also an unknown field, so it counts
             only for a body over 64 KiB); any other 400 leaves the list whole and
-            takes the setup path.
+            goes to the optional fields (dropOptional).
             app sends the cut list for an hour, then the whole list again, logs
             the cut once per link, and resets on every pair or unpair. Tried
-            before the setup block is dropped; a cut list that only went
-            through once the setup block went too isn't kept (the size isn't
+            before an optional field is dropped; a cut list that only went
+            through once an optional field went too isn't kept (the size isn't
             known to be why: the next beat sends the whole list).
             Phase 2c-2a mirrors PodcastRetention and CheckPodcastRetention.
             Phase 2c-2b: Heartbeat records claim_min_priority per Client;

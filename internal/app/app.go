@@ -145,8 +145,12 @@ type Bridge struct {
 	// takes it). Reset by every pair and unpair.
 	acceptsSetup    bool
 	acceptsInternet bool
-	// A server that refuses optional fields gets plain beats for statusRetryAfter.
-	optionalRefusedAt time.Time
+	// setupRefusedAt and internetRefusedAt: when the server last refused a beat
+	// for that optional field (dropOptional). Each stays off for
+	// statusRetryAfter after, on its own: a refused setup block never stops the
+	// connectivity report the server's outage pause reads (bridge#170).
+	setupRefusedAt    time.Time
+	internetRefusedAt time.Time
 	// libsFitAt is when the server last refused the heartbeat's library list
 	// for its size and took it cut to fit (link.FitLibraries): for
 	// statusRetryAfter after, beats send the cut list at once, then the whole
@@ -318,7 +322,8 @@ func (b *Bridge) linkChanged() {
 	b.mu.Lock()
 	b.beatGen++
 	b.lastBeat, b.beatErr = time.Time{}, ""
-	b.acceptsSetup, b.acceptsInternet, b.optionalRefusedAt = false, false, time.Time{}
+	b.acceptsSetup, b.acceptsInternet = false, false
+	b.setupRefusedAt, b.internetRefusedAt = time.Time{}, time.Time{}
 	b.libsFitAt, b.libsFitLogged = time.Time{}, false
 	b.libs.Forget()
 	b.mu.Unlock()
@@ -442,6 +447,55 @@ func (t *bgTasks) stop() {
 	t.wg.Wait()
 }
 
+// dropOptional sends st again after the server refused it (a plain 400),
+// without the optional field it refused, and reports which it left out. The
+// server's 400 doesn't name the field (an unknown one, after a downgrade, is
+// a bare "invalid request"), so with both present each is left out alone
+// first, setup before internet_reachable, and only when neither alone helps
+// do both go. A failure other than a 400 before the plain beat says nothing
+// about the fields: none is reported refused, and the next beat sends them
+// all again. The plain beat's failure, of any kind, still reports what it
+// left out, so the next beat is plain too; but no beat went through to name
+// a field (a bad core field, a fault), so beat holds none off for the hour.
+func dropOptional(ctx context.Context, cl *link.Client, st link.Status) (reply *link.StatusReply, setup, internet bool, err error) {
+	plain := st
+	plain.Setup, plain.InternetReachable = nil, nil
+	tries := []link.Status{plain}
+	if st.Setup != nil && st.InternetReachable != nil {
+		noSetup, noInternet := st, st
+		noSetup.Setup, noInternet.InternetReachable = nil, nil
+		tries = []link.Status{noSetup, noInternet, plain}
+	}
+	for i, t := range tries {
+		if reply, err = cl.Heartbeat(ctx, t); err == nil || i == len(tries)-1 {
+			return reply, st.Setup != nil && t.Setup == nil, st.InternetReachable != nil && t.InternetReachable == nil, err
+		}
+		if !badRequest(err) {
+			break
+		}
+	}
+	return nil, false, false, err
+}
+
+// badRequest reports a server's 400.
+func badRequest(err error) bool {
+	var apiErr *link.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest
+}
+
+// refuseOptional holds off, for statusRetryAfter, each optional field a beat
+// that went through had to leave out (dropOptional): the replies' accepts are
+// ignored for it until then. Called with b.mu held.
+func (b *Bridge) refuseOptional(setup, internet bool) {
+	now := time.Now()
+	if setup {
+		b.setupRefusedAt = now
+	}
+	if internet {
+		b.internetRefusedAt = now
+	}
+}
+
 // heartbeatLoop reports every HeartbeatEvery, and at once when kicked.
 func heartbeatLoop(ctx context.Context, kick <-chan struct{}, beat func(context.Context)) {
 	for ctx.Err() == nil {
@@ -501,21 +555,22 @@ func (b *Bridge) beat(ctx context.Context) {
 	// says it is the size's (link.SizeRefusal): any other 400 leaves the list
 	// whole, and the optional fields are what go next.
 	fitNow := false
-	var apiErr *link.APIError
 	if err != nil && cut == 0 && link.SizeRefusal(err, st) {
 		if fitted, n := link.FitLibraries(st, link.LegacyStatusBytes, link.LegacyStatusLibraries); n > 0 {
 			st, cut, fitNow = fitted, n, true
 			reply, err = cl.Heartbeat(ctx, st)
 		}
 	}
-	dropped := false
-	if err != nil && (st.Setup != nil || st.InternetReachable != nil) && errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest {
-		// After a downgrade or a malformed optional field, retry a plain beat.
-		b.log.Warn("bridge: the server refused optional heartbeat fields; sending it without them", "err", err)
-		st.Setup, st.InternetReachable = nil, nil
-		dropped = true
-		reply, err = cl.Heartbeat(ctx, st)
+	var refusedSetup, refusedInternet bool
+	var refusal error // the server's answer to the beat with every field, for the log
+	if err != nil && (st.Setup != nil || st.InternetReachable != nil) && badRequest(err) {
+		// After a downgrade or a malformed optional field, the beat goes again
+		// without the field the server refused.
+		refusal = err
+		reply, refusedSetup, refusedInternet, err = dropOptional(ctx, cl, st)
 	}
+	// Only a beat that went through without a field names it refused.
+	dropped := err == nil && (refusedSetup || refusedInternet)
 	if ctx.Err() != nil {
 		return
 	}
@@ -526,6 +581,7 @@ func (b *Bridge) beat(ctx context.Context) {
 	}
 	changed, kick, logFit := false, false, false
 	if err == nil {
+		b.refuseOptional(refusedSetup, refusedInternet)
 		// The libraries are recorded before the link counts as ready (server),
 		// and under the lock, so a reply from before a pair or an unpair can't
 		// land after it.
@@ -533,9 +589,9 @@ func (b *Bridge) beat(ctx context.Context) {
 		b.lastBeat, b.beatErr = time.Now(), ""
 		switch {
 		case fitNow && dropped:
-			// The cut list was refused too, until the optional fields went: the
+			// The cut list was refused too, until an optional field went: the
 			// size isn't known to be why, so the next beat sends the whole
-			// list (without optional fields) and a refusal of that is the size's.
+			// list (without that field) and a refusal of that is the size's.
 		case fitNow:
 			b.libsFitAt = time.Now()
 			logFit, b.libsFitLogged = !b.libsFitLogged, true
@@ -543,20 +599,26 @@ func (b *Bridge) beat(ctx context.Context) {
 			// The whole list went through: a later refusal is news again.
 			b.libsFitAt, b.libsFitLogged = time.Time{}, false
 		}
-		if dropped {
-			b.optionalRefusedAt = time.Now()
-		}
-		optional := time.Since(b.optionalRefusedAt) >= statusRetryAfter
-		b.acceptsSetup = optional && reply.Accepting(link.AcceptSetup)
-		b.acceptsInternet = optional && reply.Accepting(link.AcceptInternetReachable)
+		// refuseOptional stamped what was refused; the fields still in their
+		// hour stay off whatever the reply accepts.
+		b.acceptsSetup = time.Since(b.setupRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptSetup)
+		b.acceptsInternet = time.Since(b.internetRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptInternetReachable)
 		kick = b.acceptsSetup && !withSetup || b.acceptsInternet && !withInternet
 	} else {
 		b.beatErr = err.Error()
-		if dropped {
-			b.acceptsSetup, b.acceptsInternet, b.optionalRefusedAt = false, false, time.Now()
-		}
+		// When dropOptional's plain beat failed too (a bad core field, a
+		// fault), nothing named a field, so none is held off for the hour, but
+		// the beats go without them until a reply accepts them again: one
+		// request a beat, not a refused one and dropOptional's retries every
+		// time. Any other failure reports none refused and changes nothing.
+		b.acceptsSetup = b.acceptsSetup && !refusedSetup
+		b.acceptsInternet = b.acceptsInternet && !refusedInternet
 	}
 	b.mu.Unlock()
+	if dropped {
+		b.log.Warn("bridge: the server refused an optional heartbeat field; sending beats without it",
+			"setup", refusedSetup, "internet_reachable", refusedInternet, "err", refusal)
+	}
 	if logFit {
 		b.log.Warn("bridge: the server refused the heartbeat's library list for its size; sending the mappings that fit until it takes them all",
 			"libraries", whole, "left_out", cut)
