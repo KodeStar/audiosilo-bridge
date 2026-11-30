@@ -1244,9 +1244,11 @@ internal/
             goal). Its original (and clipChapter's) comes from readOriginalTranscript:
             missing is judged as empty (clipChapter fails), unreadable is rebuilt
             through sanitize's own normalizeRawChapter + writeChapterLayers (the bad
-            file kept as chNNN.json.unreadable), and with the raw unreadable too the
-            stage fails. inspect for goal readalong uses InspectWith(WindowUnusable)
-            and fails ErrReadalongNoLength for a marker file it can't window.
+            file copied to chNNN.json.unreadable first, never moved, so no crash
+            leaves the chapter missing), and with the raw unreadable or incomplete
+            too the stage fails, read before any cut or decode. inspect for goal
+            readalong uses InspectWith(WindowUnusable) and fails
+            ErrReadalongNoLength for a marker file it can't window.
             TranscriptionContinuable now covers files and markers manifests too
             (chaptersContinuable: raws of this manifest, AudioCurrent, a raw or a FLAC
             per chapter once splitting's sentinel is there). AudioCurrent(workDir,

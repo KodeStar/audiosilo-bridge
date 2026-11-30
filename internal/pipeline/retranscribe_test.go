@@ -169,8 +169,8 @@ func seedUnreadableJSON(t *testing.T, work string, chapter int) string {
 
 // An original transcript that exists but can't be read, with a raw layer that
 // can't be read (or is incomplete) either, fails the stage rather than being judged
-// as empty, which would let any fresh run replace the raw. Nothing is moved,
-// written or adopted.
+// as empty, which would let any fresh run replace the raw. Nothing is decoded,
+// moved, written or adopted.
 func TestRetranscribeUnreadableOriginalFails(t *testing.T) {
 	for _, goal := range []string{state.GoalReadalong, ""} {
 		for _, rawCase := range []struct {
@@ -209,6 +209,9 @@ func TestRetranscribeUnreadableOriginalFails(t *testing.T) {
 				}
 				if _, err := os.Stat(jsonPath + unreadableSuffix); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("unreadable original set aside without a rebuild: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(work, repair.RetranscribeDir, transcript.RawName(2))); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("chapter decoded before its original was read: %v", err)
 				}
 			})
 		}

@@ -2298,6 +2298,13 @@ func ensureRetranscribeDecodeParams(workDir, tag string) error {
 // repaired/corrected files (correcting re-runs fully). On keep it leaves everything.
 // It returns whether the fresh run was adopted.
 func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageReport, setup ASRSetup, book store.Book, durationSec float64, chapter int) (bool, error) {
+	// Only a chapter with no transcript is judged against an empty original (see
+	// readOriginalTranscript). Read first: one that can't be rebuilt fails the stage
+	// before a cut or a full-chapter decode.
+	origT, _, err := e.readOriginalTranscript(book.WorkDir, chapter)
+	if err != nil {
+		return false, err
+	}
 	flac := filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(chapter))
 	if !fsutil.IsFile(flac) {
 		// A purge took it (a read-along continues a finished run from its
@@ -2346,12 +2353,6 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 		return false, fmt.Errorf("retranscribing: normalize fresh chapter %d: %w", chapter, err)
 	}
 
-	// Only a chapter with no transcript is judged against an empty original (see
-	// readOriginalTranscript).
-	origT, _, oerr := e.readOriginalTranscript(book.WorkDir, chapter)
-	if oerr != nil {
-		return false, oerr
-	}
 	// A read-along keeps no loop for the word count's sake (Phase 3c-1); only its
 	// rule weighs the loop words.
 	readalongRule := book.Goal == state.GoalReadalong
