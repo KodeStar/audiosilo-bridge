@@ -1296,8 +1296,11 @@ func TestReadalongResumeAdoptsAnAdoptedRerunAgain(t *testing.T) {
 	}
 	line := " " + strings.Join(text, " ") + "."
 	raw := []byte(fmt.Sprintf(`{"text":%q,"language":"en","segments":[{"id":0,"start":0,"end":5.1,"text":%q,"words":[%s]}]}`, line, line, strings.Join(words, ",")) + "\n")
-	meta := transcript.Meta{Chapter: 2, Backend: "fake", Language: "en"}
-	if err := deriveChapterLayers(work, raw, meta); err != nil {
+	tr, err := transcript.Normalize(raw, transcript.Meta{Chapter: 2, Backend: "fake", Language: "en"})
+	if err == nil {
+		err = writeChapterLayers(work, tr)
+	}
+	if err != nil {
 		t.Fatal(err)
 	}
 	rawDir := filepath.Join(work, transcript.RawDir)

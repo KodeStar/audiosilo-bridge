@@ -2385,9 +2385,9 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	if err := os.Chmod(rawPath, 0o444); err != nil { //nolint:gosec // re-freeze the raw layer
 		e.log.Warn("retranscribing: could not re-freeze raw", "path", rawPath, "err", err)
 	}
-	// Re-derive the json/text layers through the shared helper (from freshRaw, identical
-	// to freshT) so this path cannot drift from sanitize's derivation.
-	if err := deriveChapterLayers(book.WorkDir, freshRaw, meta); err != nil {
+	// Re-derive the json/text layers from freshT (freshRaw normalized) through the
+	// shared writer, so this path cannot drift from sanitize's derivation.
+	if err := writeChapterLayers(book.WorkDir, freshT); err != nil {
 		return false, fmt.Errorf("retranscribing: %w", err)
 	}
 	removeChapterDerived(book.WorkDir, chapter)
