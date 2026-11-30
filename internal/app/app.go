@@ -138,9 +138,10 @@ type Bridge struct {
 	// beatGen counts pairings, so a heartbeat answer from before an unpair or
 	// a new pairing isn't recorded as the current one.
 	beatGen int
-	// acceptsSetup: the paired server's last reply listed "setup" in accepts,
-	// so the heartbeat carries the checklist (decision D1: the server's decoder
-	// refuses an unknown field, so it is sent only once the server says it
+	// acceptsSetup and acceptsInternet: the paired server's last reply listed
+	// "setup" or "internet_reachable" in accepts, so the heartbeat carries the
+	// checklist or the connectivity report (decision D1: the server's decoder
+	// refuses an unknown field, so each is sent only once the server says it
 	// takes it). Reset by every pair and unpair.
 	acceptsSetup    bool
 	acceptsInternet bool
@@ -233,7 +234,7 @@ func New(ctx context.Context, opts Options) (*Bridge, string, error) {
 		_ = db.Close()
 		return nil, "", err
 	}
-	b.internet.check = netguard.CheckInternet
+	b.internet.check = internetCheck(cfg.Metadata.BaseURL)
 	b.podcastHTTP = netguard.New(netguard.Options{OnInternetDial: b.internetDial, AllowNetworks: networks, Version: opts.Version})
 	if len(networks) > 0 {
 		opts.Logger.Warn("podcast feeds may reach explicitly allowed non-public networks", "allow_networks", cfg.Podcasts.AllowNetworks)

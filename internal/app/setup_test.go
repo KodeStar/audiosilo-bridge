@@ -715,3 +715,16 @@ func TestConnectivityConfirmsFailuresAndChecksForRecovery(t *testing.T) {
 		t.Fatal("a failed probe overwrote a concurrent public connection")
 	}
 }
+
+func TestInternetCheckAddressesFollowTheMetadataSetting(t *testing.T) {
+	for in, want := range map[string][]string{
+		"https://meta.audiosilo.app":       {"meta.audiosilo.app:443", "archive.org:443"},
+		"http://meta.example.org:8080/api": {"meta.example.org:8080", "archive.org:443"},
+		"http://mirror.example.org":        {"mirror.example.org:80", "archive.org:443"},
+		"":                                 {"archive.org:443"},
+	} {
+		if got := internetCheckAddresses(in); !slices.Equal(got, want) {
+			t.Errorf("internetCheckAddresses(%q) = %v, want %v", in, got, want)
+		}
+	}
+}

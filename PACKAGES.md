@@ -2226,7 +2226,9 @@ internal/
             hour, and resets that on every pair or unpair.
             The optional internet_reachable boolean follows the same negotiation.
             Podcast and LibriVox public dials supply evidence. A failed connection
-            or DNS lookup triggers an independent public TCP check on the next beat.
+            or DNS lookup triggers an independent public TCP check on the next beat
+            (connectivity.go: the configured metadata host and archive.org side by
+            side, two seconds, no request sent).
             While offline the Bridge checks again even if no feed poll is due.
             FitLibraries (server#445): a heartbeat refused for its size whose
             library list doesn't fit an older server's bounds (LegacyStatusBytes
