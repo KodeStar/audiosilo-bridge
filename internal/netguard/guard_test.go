@@ -376,3 +376,99 @@ func TestCancelledWithCauseIsATimeout(t *testing.T) {
 		t.Fatal("a live context's failure", got.Code)
 	}
 }
+
+func TestInternetDialEvidence(t *testing.T) {
+	var evidence []bool
+	c := New(Options{AllowNetworks: []netip.Prefix{netip.MustParsePrefix("127.0.0.1/32")}, OnInternetDial: func(ok bool) {
+		evidence = append(evidence, ok)
+	}})
+	defer c.Close()
+	c.resolver = resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) { return nil, errors.New("resolver down") })
+	_, err := c.dial(t.Context(), "tcp", "feed.example:80")
+	errorCode(t, err, "dns")
+	if len(evidence) != 1 || evidence[0] {
+		t.Fatalf("DNS failure = %v", evidence)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _ = c.dial(ctx, "tcp", "feed.example:80")
+	c.resolver = net.DefaultResolver
+	_, err = c.dial(t.Context(), "tcp", "192.168.1.12:80")
+	if !errors.Is(err, ErrBlocked) {
+		t.Fatalf("private address: %v", err)
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	conn, err := c.dial(t.Context(), "tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if len(evidence) != 1 {
+		t.Fatalf("cancellation, address policy or LAN success counted as internet evidence: %v", evidence)
+	}
+	// Dial the pinned addresses through a fake socket, with a failed first
+	// candidate and a working second. Only the final outcome is evidence.
+	c.resolver = resolverFunc(func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("8.8.8.8"), netip.MustParseAddr("1.1.1.1")}, nil
+	})
+	c.connect = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if address == "8.8.8.8:443" {
+			return nil, errors.New("refused")
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
+	}
+	conn, err = c.dial(t.Context(), "tcp", "feed.example:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	c.connect = func(context.Context, string, string) (net.Conn, error) { return nil, errors.New("refused") }
+	if _, err = c.dial(t.Context(), "tcp", "feed.example:443"); err == nil {
+		t.Fatal("expected a connection failure")
+	}
+	if len(evidence) != 3 || !evidence[1] || evidence[2] {
+		t.Fatalf("outbound results = %v, want [false true false]", evidence)
+	}
+}
+
+// The check dials public addresses only, takes any host that answers, and
+// gives each of a host's addresses an equal share of its two seconds, so a
+// first address that drops packets leaves the next one tried.
+func TestCheckInternet(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if CheckInternet(t.Context(), []string{ln.Addr().String()}) {
+		t.Fatal("a loopback address counted as the internet")
+	}
+	c := newChecker()
+	c.resolver = resolverFunc(func(_ context.Context, _, host string) ([]netip.Addr, error) {
+		if host == "down.example" {
+			return nil, errors.New("no such host")
+		}
+		return []netip.Addr{netip.MustParseAddr("2001:4860:4860::8888"), netip.MustParseAddr("8.8.8.8")}, nil
+	})
+	c.connect = func(ctx context.Context, network, address string) (net.Conn, error) {
+		if strings.HasPrefix(address, "[") { // the IPv6 route drops every packet
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return (&net.Dialer{}).DialContext(ctx, network, ln.Addr().String())
+	}
+	if c.checkInternet(t.Context(), []string{"down.example:443"}) {
+		t.Fatal("an unresolvable host answered")
+	}
+	start := time.Now()
+	if !c.checkInternet(t.Context(), []string{"down.example:443", "meta.example:443"}) {
+		t.Fatal("the IPv4 address after a dropped IPv6 one went untried")
+	}
+	if took := time.Since(start); took >= 2*time.Second {
+		t.Fatalf("the check took %v", took)
+	}
+}

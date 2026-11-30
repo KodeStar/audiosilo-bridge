@@ -19,7 +19,7 @@ import (
 // library and rescanned. Its state lives in <data>/librivox, each recording
 // the paired server's id; sweepLibrivox clears what abandoned fetches left.
 func (b *Bridge) newLibrivox(meta *metaops.Client, log *slog.Logger, serverID func() string) *librivoxjob.Handler {
-	b.librivoxHTTP = netguard.New(netguard.Options{Version: b.version})
+	b.librivoxHTTP = netguard.New(netguard.Options{OnInternetDial: b.internetDial, Version: b.version})
 	b.librivox = librivoxjob.New(librivoxjob.Options{Meta: meta, Fetcher: b.librivoxHTTP, Libraries: b.libs, Mount: b.mount,
 		StateDir: filepath.Join(b.dataDir, "librivox"), ServerID: serverID, Pairing: b.conn.jobsPairing, Log: log,
 		Server: func() librivoxjob.Server {

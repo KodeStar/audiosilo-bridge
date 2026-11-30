@@ -2240,6 +2240,12 @@ internal/
             server would refuse an unknown field); app kicks a beat when it first
             appears, resends once without it on a 400, then ignores accepts for an
             hour, and resets that on every pair or unpair.
+            The optional internet_reachable boolean follows the same negotiation.
+            Podcast and LibriVox public dials supply evidence. A failed connection
+            or DNS lookup triggers an independent public TCP check on the next beat
+            (connectivity.go: the configured metadata host and archive.org side by
+            side, two seconds, no request sent).
+            While offline the Bridge checks again even if no feed poll is due.
             FitLibraries (server#445): a heartbeat refused for its size whose
             library list doesn't fit an older server's bounds (LegacyStatusBytes
             64 KiB, LegacyStatusLibraries 512) goes again at once cut to fit, the
@@ -2863,6 +2869,13 @@ internal/
             old rule (the podcasts pass none).
             StreamResponse carries the Content-Type as sent (librivox.fetch refuses
             a page where a file was asked for).
+            server#466: Options.OnInternetDial hears each dial's outcome as
+            evidence: a connection to a public address (true), or a DNS failure
+            or a failed dial whose addresses were all public (false); a LAN
+            address (allow_networks) or a refused one says nothing, nor does a
+            dial Close cut short. CheckInternet dials host:port pairs side by
+            side (public only, two seconds, no request sent), each address of a
+            host an equal share (no 2 s floor) and no HTTP transport.
   podcast/  pure feed.json v1 types, rooted regular-file IO with capped atomic
             writes, URL normalization/hash/privacy/redaction, NFC show names,
             stable episode paths, identity merge and adaptive polling. Spike 5

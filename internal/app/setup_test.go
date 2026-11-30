@@ -31,12 +31,16 @@ import (
 // setupServer answers the heartbeat as a server of one of three kinds: "old"
 // (no accepts, and its decoder refuses the setup field it doesn't know), "new"
 // (accepts setup), "refusing" (lists setup, then refuses a beat carrying it).
+// internet adds internet_reachable to accepts; refuseInternet refuses a beat
+// carrying it (a downgrade).
 type setupServer struct {
-	kind          string
-	claimPriority bool
-	mu            sync.Mutex
-	beats         []map[string]json.RawMessage
-	codes         []int
+	kind           string
+	claimPriority  bool
+	internet       bool
+	refuseInternet bool
+	mu             sync.Mutex
+	beats          []map[string]json.RawMessage
+	codes          []int
 }
 
 func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -53,7 +57,7 @@ func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	_, hasSetup := body["setup"]
 	code := http.StatusOK
-	if hasSetup && f.kind != "new" {
+	if hasSetup && f.kind != "new" || body["internet_reachable"] != nil && f.refuseInternet {
 		code = http.StatusBadRequest
 	}
 	f.mu.Lock()
@@ -69,6 +73,9 @@ func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	reply := link.StatusReply{ServerTime: "now", Libraries: []link.Library{}}
 	if f.kind != "old" {
 		reply.Accepts = []string{link.AcceptSetup}
+	}
+	if f.internet {
+		reply.Accepts = append(reply.Accepts, link.AcceptInternetReachable)
 	}
 	if claimPriority {
 		reply.Accepts = append(reply.Accepts, link.AcceptClaimMinPriority)
@@ -636,6 +643,122 @@ func TestHandoffModesAreTheWire(t *testing.T) {
 		agentbox.HandoffFailed: link.AgentCredentialFailed} {
 		if box != wire {
 			t.Errorf("agentbox %q != link %q", box, wire)
+		}
+	}
+}
+
+func TestHeartbeatInternetReachable(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind     string
+		accept, refuse bool
+		want           []string
+		kicks          []bool
+	}{
+		{"accepted", "new", true, false, []string{"", "", "true", "false", "true"}, []bool{true, true, true}},
+		{"older server", "new", false, false, []string{"", "", "", "", ""}, []bool{false, false, false}},
+		{"server with no accepts", "old", false, false, []string{"", "", "", "", ""}, []bool{false, false, false}},
+		{"downgrade", "new", true, true, []string{"", "", "true", "", "", ""}, []bool{true, false, false}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &setupServer{kind: tc.kind, internet: tc.accept, refuseInternet: tc.refuse}
+			b, ctx := pairedBridge(t, f)
+			b.internet.check = func(context.Context) bool { return false }
+			// Dial evidence kicks a beat only while the server takes the field,
+			// so a server that doesn't sees exactly the beats it saw before.
+			var kicks []bool
+			dial := func(connected bool) {
+				drainKick(b)
+				b.internetDial(connected)
+				kicks = append(kicks, drainKick(b))
+			}
+			b.beat(ctx) // negotiate
+			b.beat(ctx) // no outbound work
+			dial(true)
+			b.beat(ctx)
+			dial(false)
+			b.beat(ctx)
+			dial(true)
+			b.beat(ctx)
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			var got []string
+			for _, beat := range f.beats {
+				got = append(got, string(beat["internet_reachable"]))
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("heartbeat connectivity = %v, want %v", got, tc.want)
+			}
+			if !slices.Equal(kicks, tc.kicks) {
+				t.Fatalf("kicked beats = %v, want %v", kicks, tc.kicks)
+			}
+		})
+	}
+}
+
+// A success between failed dials (a dead feed among working ones) clears
+// pending before the kicked beat can check: the failures still kick one beat
+// per heartbeat interval, not one each.
+func TestConnectivityFailedDialsKickOncePerInterval(t *testing.T) {
+	b := &Bridge{kick: make(chan struct{}, 1), acceptsInternet: true}
+	b.internet.reachable = new(true)
+	kicks := 0
+	for range 3 {
+		b.internetDial(false)
+		if drainKick(b) {
+			kicks++
+		}
+		b.internetDial(true)
+	}
+	if kicks != 1 {
+		t.Fatalf("%d kicked beats, want 1", kicks)
+	}
+}
+
+func TestConnectivityConfirmsFailuresAndChecksForRecovery(t *testing.T) {
+	b := &Bridge{kick: make(chan struct{}, 1)}
+	c := &b.internet
+	probes := 0
+	online := true
+	c.check = func(context.Context) bool { probes++; return online }
+	ctx := context.Background()
+	if c.status(ctx) != nil || probes != 0 {
+		t.Fatal("idle Bridge probed or reported connectivity")
+	}
+	b.internetDial(false)
+	if got := c.status(ctx); got == nil || !*got || probes != 1 {
+		t.Fatal("an isolated feed failure was treated as an outage")
+	}
+	online = false
+	b.internetDial(false)
+	if !*c.status(ctx) || probes != 1 {
+		t.Fatal("a burst of failed dials probed twice")
+	}
+	c.lastCheck = time.Time{}
+	if *c.status(ctx) || probes != 2 {
+		t.Fatal("unreachable public services did not confirm the outage")
+	}
+	online = true
+	c.lastCheck = time.Time{}
+	if !*c.status(ctx) || probes != 3 {
+		t.Fatal("recovery needed another feed poll")
+	}
+	b.internetDial(false)
+	c.check = func(context.Context) bool { b.internetDial(true); return false }
+	c.lastCheck = time.Time{}
+	if !*c.status(ctx) {
+		t.Fatal("a failed probe overwrote a concurrent public connection")
+	}
+}
+
+func TestInternetCheckAddressesFollowTheMetadataSetting(t *testing.T) {
+	for in, want := range map[string][]string{
+		"https://meta.audiosilo.app":       {"meta.audiosilo.app:443", "archive.org:443"},
+		"http://meta.example.org:8080/api": {"meta.example.org:8080", "archive.org:443"},
+		"http://mirror.example.org":        {"mirror.example.org:80", "archive.org:443"},
+		"":                                 {"archive.org:443"},
+	} {
+		if got := internetCheckAddresses(in); !slices.Equal(got, want) {
+			t.Errorf("internetCheckAddresses(%q) = %v, want %v", in, got, want)
 		}
 	}
 }
