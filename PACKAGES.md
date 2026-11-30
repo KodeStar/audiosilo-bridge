@@ -2244,8 +2244,11 @@ internal/
             each field with its own hour (bridge#170): the server's 400 doesn't name
             the field, so with both sent the beat goes again without setup, then
             without internet_reachable, then plain (dropOptional); a refused setup
-            block never stops the connectivity report. A non-400 on a retry turns
-            nothing off.
+            block never stops the connectivity report. Only a beat that goes
+            through names a field refused and starts its hour: a non-400 on a
+            retry before the plain beat turns nothing off, and when the plain beat
+            fails too (a bad core field, a fault) the beats go plain until a reply
+            accepts the fields again, with no hour held.
             Podcast and LibriVox public dials supply evidence. A failed connection
             or DNS lookup triggers an independent public TCP check on the next beat
             (connectivity.go: the configured metadata host and archive.org side by

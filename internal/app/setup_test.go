@@ -826,3 +826,55 @@ func TestHeartbeatRefusalThenAFaultTurnsNothingOff(t *testing.T) {
 		t.Fatalf("setup refused at %v, internet refused at %v, both accepted %t, beatErr %q", setupAt, internetAt, accepts, beatErr)
 	}
 }
+
+// A 400 about neither field (a bad core field: the plain beat is refused too)
+// names neither: none is held off for the hour. The next beats go plain, one
+// request each, and the first reply that goes through turns both on again.
+func TestHeartbeatRefusedForACoreFieldHoldsNothingOff(t *testing.T) {
+	bad := http.StatusBadRequest
+	f := &setupServer{kind: "new", internet: true, failAt: map[int]int{1: bad, 2: bad, 3: bad, 4: bad, 5: bad}}
+	b, ctx := pairedBridge(t, f)
+	b.internet.check = func(context.Context) bool { return false }
+	b.beat(ctx) // accepts listed
+	drainKick(b)
+	b.internetDial(true)
+	drainKick(b)
+	b.beat(ctx) // setup and true: 400, then without each, then plain: 400
+	b.beat(ctx) // plain: 400
+	b.mu.Lock()
+	setupAt, internetAt, either := b.setupRefusedAt, b.internetRefusedAt, b.acceptsSetup || b.acceptsInternet
+	b.mu.Unlock()
+	if !setupAt.IsZero() || !internetAt.IsZero() || either || drainKick(b) {
+		t.Fatalf("setup refused at %v, internet refused at %v, either accepted %t", setupAt, internetAt, either)
+	}
+	b.beat(ctx) // the core field mended: plain, taken, both accepted again
+	if !drainKick(b) {
+		t.Fatal("the reply accepting the fields again didn't kick a beat")
+	}
+	b.beat(ctx)
+	with, codes := f.sent()
+	internet := f.internetSent()
+	if !slices.Equal(with, []bool{false, true, false, true, false, false, false, true}) ||
+		!slices.Equal(internet, []string{"", "true", "true", "", "", "", "", "true"}) ||
+		!slices.Equal(codes, []int{200, 400, 400, 400, 400, 400, 200, 200}) {
+		t.Fatalf("setup %v, internet %v, codes %v", with, internet, codes)
+	}
+}
+
+// Each refused field's hour runs on its own timer: setup's ending turns it on
+// again while internet_reachable, refused later, stays off.
+func TestHeartbeatRefusalHoursEndApart(t *testing.T) {
+	f := &setupServer{kind: "new", internet: true}
+	b, ctx := pairedBridge(t, f)
+	b.mu.Lock()
+	b.setupRefusedAt = time.Now().Add(-statusRetryAfter - time.Minute)
+	b.internetRefusedAt = time.Now().Add(-time.Minute)
+	b.mu.Unlock()
+	b.beat(ctx)
+	b.mu.Lock()
+	setupOn, internetOn := b.acceptsSetup, b.acceptsInternet
+	b.mu.Unlock()
+	if !setupOn || internetOn {
+		t.Fatalf("accepts setup %t, internet_reachable %t, want only setup", setupOn, internetOn)
+	}
+}
