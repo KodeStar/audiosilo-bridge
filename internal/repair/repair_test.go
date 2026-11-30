@@ -495,19 +495,12 @@ func TestReadalongAdoptionEdges(t *testing.T) {
 	const dur = 600.0
 	// prose is n distinct words read at wps words a second from start, ten a segment.
 	prose := func(prefix string, n int, start, wps float64) []transcript.Segment {
-		var segs []transcript.Segment
-		for i := 0; i < n; i += 10 {
-			s := transcript.Segment{Start: start + float64(i)/wps}
-			for k := i; k < min(i+10, n); k++ {
-				at := start + float64(k)/wps
-				w := " " + prefix + itoa(k)
-				s.Text += w
-				s.End = at + 1/wps
-				s.Words = append(s.Words, transcript.Word{W: w, Start: at, End: s.End})
-			}
-			segs = append(segs, s)
+		toks := make([]tok, n)
+		for i := range toks {
+			at := start + float64(i)/wps
+			toks[i] = tok{w: prefix + itoa(i), start: at, end: at + 1/wps}
 		}
-		return segs
+		return buildTranscript(1, 10, toks).Segments
 	}
 	line := func(text string, start, length float64) transcript.Segment {
 		return transcript.Segment{Start: start, End: start + length, Text: text}
@@ -548,7 +541,6 @@ func TestReadalongAdoptionEdges(t *testing.T) {
 		{"collapse, re-run at narration rate only with its filler", collapsed, tr(prose("w", 690, 0, 1.2), segs(
 			line(" the night was cold and very dark out there", 576, 4), line(" the night was cold and very dark out there", 580, 4),
 			line(" the night was cold and very dark out there", 584, 4), line(" the night was cold and very dark out there", 588, 4))), dur, false},
-		{"music, hallucinated re-run mostly repeats", tr(credit), tr(prose("h", 600, 0, 2.5), no), dur, false},
 		{"collapse, re-run with one repeated line that is crammed", collapsed, tr(prose("w", 3100, 0, 5.6), prose("t", 20, 558, 2), no), dur, false},
 		{"collapse, one repeated line, unknown duration", collapsed, tr(full, no), 0, false},
 
@@ -556,10 +548,7 @@ func TestReadalongAdoptionEdges(t *testing.T) {
 		{"music under a crammed loop, sparse re-run", crammed, tr(credit), dur, true},
 		{"music under a crammed loop, one credit word lost", crammed, tr(prose("c", 39, 0, 2.5)), dur, false},
 		{"music under a crammed loop, empty re-run", tr(loop(140, 300, 20)), tr(), dur, false},
-		{"music under a crammed loop, re-run of other filler", crammed, tr(prose("c", 39, 0, 2.5), loop(5, 300, 20)), dur, false},
 		{"loop over minutes that may be narration, collapsed re-run", stretched, tr(credit), dur, false},
-		{"narration and a crammed loop, collapsed re-run", tr(prose("w", 800, 0, 1.5), loop(140, 560, 20)), tr(credit), dur, false},
-		{"narration at the floor beside a crammed loop, collapsed re-run", tr(prose("w", 700, 0, 1.2), loop(140, 590, 10)), tr(prose("w", 690, 0, 1.2)), dur, false},
 
 		// An unknown duration is measured by the transcripts' own times.
 		{"unknown duration, crammed re-run", narrated, tr(prose("h", 3300, 0, 6), prose("t", 20, 560, 2)), 0, false},

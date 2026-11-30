@@ -38,23 +38,26 @@ type AdoptStats struct {
 	duplicatesAndTail int
 	// Loop words that their segment is too short to have been read in.
 	crammedLoop int
-	// The only finding is a single repeated line, short of a loop.
+	// The only finding is a single repeated line, short of a loop, in a chapter of
+	// known duration.
 	oneRepeat bool
-	// spanSec stands in for an unknown DurationSec: the last end time in either
-	// transcript. Only the keep rules use it.
-	spanSec float64
 }
 
 // ReadalongStats measures the QA signals on a chapter's original and its re-run
-// (qa.CountReadalongRepair). A missing original is the zero Transcript.
+// (qa.CountReadalongRepair). A missing original is the zero Transcript. An unknown
+// duration becomes the last end time in either transcript, which the rate checks
+// may keep an original by but never adopt one over (oneRepeat).
 func ReadalongStats(original, fresh transcript.Transcript, durationSec float64) (orig, rerun AdoptStats) {
 	o, f := qa.CountReadalongRepair(original, fresh)
-	span := max(lastEnd(original), lastEnd(fresh))
+	known := durationSec > 0
+	if !known {
+		durationSec = max(lastEnd(original), lastEnd(fresh))
+	}
 	stats := func(c qa.ReadalongCounts) AdoptStats {
 		return AdoptStats{
 			Words: c.Words, DurationSec: durationSec, LoopWords: c.Noise,
 			duplicatesAndTail: c.DuplicatesAndTail, crammedLoop: c.CrammedLoop,
-			oneRepeat: c.OneRepeat, spanSec: span,
+			oneRepeat: c.OneRepeat && known,
 		}
 	}
 	return stats(o), stats(f)
@@ -71,14 +74,6 @@ func lastEnd(t transcript.Transcript) float64 {
 
 // narration is the words outside the findings.
 func (s AdoptStats) narration() int { return s.Words - s.LoopWords }
-
-// lengthSec is the audio's length, or its stand-in while that is unknown.
-func (s AdoptStats) lengthSec() float64 {
-	if s.DurationSec > 0 {
-		return s.DurationSec
-	}
-	return s.spanSec
-}
 
 // AdoptDecision is AdoptFresh's verdict.
 type AdoptDecision struct {
@@ -143,12 +138,12 @@ func AdoptFresh(original, fresh AdoptStats) AdoptDecision {
 // where narration was read. With an unknown duration both rate checks measure
 // against the transcripts' own last end time.
 func AdoptFreshReadalong(original, fresh AdoptStats) AdoptDecision {
-	freshRate := wordRate(fresh.Words, fresh.lengthSec())
+	freshRate := wordRate(fresh.Words, fresh.DurationSec)
 	discount := original.duplicatesAndTail
 	if fresh.narration() > 0 {
 		discount += original.crammedLoop
 	}
-	originalRate := wordRate(original.Words-discount, original.lengthSec())
+	originalRate := wordRate(original.Words-discount, original.DurationSec)
 	switch {
 	case freshRate > plausibleMaxWPM || (freshRate < plausibleMinWPM && originalRate >= plausibleMinWPM):
 		return AdoptDecision{Adopt: false, Reason: reasonFreshImplausible}

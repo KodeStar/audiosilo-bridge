@@ -503,7 +503,7 @@ internal/
             word. It leans against the re-run: the original's looped 6-grams are filler
             in it at any count, and each fast-tail entry its text doesn't match covers
             one more of its last words. CrammedLoop is a within-segment loop's words
-            (withinSegmentLoops' thresholds) past what the segment's length could hold
+            (withinSegmentLoops' threshold) past what the segment's length could hold
             at the fast tail's rate; OneRepeat, a chapter whose only finding is one
             repeated line short of a 6-gram loop. Report.Clean()
             drives the QAClean branch; the retranscribe queue = wph outliers +
