@@ -686,13 +686,13 @@ func TestReadalongLoopSpans(t *testing.T) {
 // readalongCounts measures one transcript's detector evidence on its own, as
 // CountReadalongRepair measures an original.
 func readalongCounts(t transcript.Transcript) ReadalongCounts {
-	counts, _ := countReadalong(t, nil, false)
+	counts, _, _ := countReadalong(t, nil, false)
 	return counts
 }
 
 func TestReadalongCountsShortRepeatedRun(t *testing.T) {
 	tr := transcript.Transcript{Segments: []transcript.Segment{seg(0, 0, 1, "Once again"), seg(1, 1, 2, "Once again"), seg(2, 2, 3, "Once again")}}
-	if got := readalongCounts(tr); got != (ReadalongCounts{Words: 6, Noise: 4, DuplicatesAndTail: 4}) {
+	if got := readalongCounts(tr); got != (ReadalongCounts{Words: 6, Noise: 4, DuplicatesAndTail: 4, OneRepeat: true}) {
 		t.Fatalf("word counts %+v", got)
 	}
 }
@@ -703,7 +703,7 @@ func TestReadalongCountsSkipsSymbols(t *testing.T) {
 		{Text: " He ran - on ..."}, {Text: " ♪ ♪"}, {Text: " ♪ ♪"}, {Text: " ♪ ♪"},
 		{Text: " Once again"}, {Text: " Once again ♪"}, {Text: " Once again"},
 	}}
-	if got := readalongCounts(tr); got != (ReadalongCounts{Words: 9, Noise: 4, DuplicatesAndTail: 4}) {
+	if got := readalongCounts(tr); got != (ReadalongCounts{Words: 9, Noise: 4, DuplicatesAndTail: 4, OneRepeat: true}) {
 		t.Fatalf("word counts %+v", got)
 	}
 }
@@ -747,6 +747,101 @@ func TestReadalongCountsCoverage(t *testing.T) {
 				t.Errorf("noise = %d, want %d", got, tc.want)
 			}
 		})
+	}
+}
+
+// A re-run rereads the original when it has half of its three-word runs outside the
+// findings on both sides: loops and repeated copies shared are no evidence.
+func TestReadalongCountsRereads(t *testing.T) {
+	text := func(parts ...string) transcript.Transcript {
+		return transcript.Transcript{Segments: []transcript.Segment{{Text: strings.Join(parts, " ")}}}
+	}
+	loop := strings.Repeat("and the dogs ran on again ", 8)
+	for _, tc := range []struct {
+		name            string
+		original, fresh transcript.Transcript
+		want            bool
+	}{
+		{"same text within more", text("one two three four five six"), text("before", "One, two. Three four five six!", "after"), true},
+		{"exactly half", text("one two three four five six"), text("one two three four other words"), true},
+		{"under half", text("one two three four five six"), text("one two three other words here"), false},
+		{"the same words in another order", text("one two three four five six"), text("six five four three two one"), false},
+		{"only the loop shared", text("one two three four five six", loop), text("other words were spoken over here", loop), false},
+		{"the loop left out", text("one two three four five six", loop), text("one two three four five six"), true},
+		{"too short to compare", text("thank you"), text("thank you"), false},
+		{"nothing to compare", text(), text("one two three four five six"), false},
+		{"all loop", text(loop), text(loop), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, rerun := CountReadalongRepair(tc.original, tc.fresh); rerun.Rereads != tc.want {
+				t.Errorf("rereads = %v, want %v", rerun.Rereads, tc.want)
+			}
+		})
+	}
+}
+
+// Only a within-segment loop's words past what its segment has time for are
+// crammed: text with time to be read, or without a loop, is never discounted.
+func TestReadalongCountsCrammedLoop(t *testing.T) {
+	loop := strings.Repeat(" and the dogs ran on again", 10) // 60 words
+	for _, tc := range []struct {
+		name string
+		segs []transcript.Segment
+		want int
+	}{
+		{"loop past the segment's time", []transcript.Segment{seg(0, 0, 10, loop)}, 60 - 45},
+		{"loop with time to be read", []transcript.Segment{seg(0, 0, 30, loop)}, 0},
+		{"narration beside the loop is not counted", []transcript.Segment{seg(0, 0, 1, distinctTokens(60)+loop)}, 60},
+		{"fast segment without a loop", []transcript.Segment{seg(0, 0, 1, distinctTokens(60))}, 0},
+		{"a refrain under the within-segment threshold", []transcript.Segment{seg(0, 0, 1, strings.Repeat(" and the dogs ran on again", 7))}, 0},
+		{"no length to measure", []transcript.Segment{seg(0, 5, 5, loop)}, 0},
+		{"duplicate copies are counted once", []transcript.Segment{seg(0, 0, 10, loop), seg(1, 10, 20, loop), seg(2, 20, 30, loop)}, 60 - 45},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := readalongCounts(transcript.Transcript{Segments: tc.segs}).CrammedLoop; got != tc.want {
+				t.Errorf("crammed = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// One repeated line short of a loop is the only finding OneRepeat admits.
+func TestReadalongCountsOneRepeat(t *testing.T) {
+	no := seg(0, 0, 1, " No, not again")
+	run := seg(0, 0, 1, " Run")
+	five := seg(0, 0, 1, " The night was very cold.")
+	six := seg(0, 0, 1, " The night was very, very cold.")
+	tail := make([]transcript.Word, 0, 17)
+	for i, w := range strings.Fields(distinctTokens(17)) {
+		tail = append(tail, wd(w, float64(i)/10, float64(i+1)/10))
+	}
+	phrase := strings.Repeat(" and the dogs ran on again", 5)
+	for _, tc := range []struct {
+		name string
+		segs []transcript.Segment
+		want bool
+	}{
+		{"one repeated line", []transcript.Segment{{Text: distinctTokens(20)}, no, no, no}, true},
+		{"a line of five words", []transcript.Segment{{Text: distinctTokens(20)}, five, five, five}, true},
+		{"a passage repeated whole", []transcript.Segment{{Text: distinctTokens(20)}, six, six, six}, false},
+		{"no finding", []transcript.Segment{{Text: distinctTokens(20)}}, false},
+		{"two repeated lines", []transcript.Segment{no, no, no, {Text: distinctTokens(20)}, run, run, run}, false},
+		{"one line repeated into a loop", []transcript.Segment{run, run, run, run, run, run, run, run, run, run}, false},
+		{"a loop beside the line", []transcript.Segment{no, no, no, {Text: phrase}}, false},
+		{"a fast tail beside the line", []transcript.Segment{no, no, no, tailDoc(1, tail).t.Segments[0]}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := readalongCounts(transcript.Transcript{Segments: tc.segs}).OneRepeat; got != tc.want {
+				t.Errorf("one repeat = %v, want %v", got, tc.want)
+			}
+		})
+	}
+
+	// The original's loop, left in the re-run under the threshold, is a loop still.
+	original := transcript.Transcript{Segments: []transcript.Segment{{Text: phrase}}}
+	left := transcript.Transcript{Segments: []transcript.Segment{no, no, no, {Text: " and the dogs ran on again"}}}
+	if _, rerun := CountReadalongRepair(original, left); rerun.OneRepeat {
+		t.Error("a re-run still holding the original's loop counts as one repeat")
 	}
 }
 

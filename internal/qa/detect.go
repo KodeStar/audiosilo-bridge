@@ -4,6 +4,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -431,10 +432,10 @@ func normalizeASCII(s string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-// markLoopWords marks the text words covered by repeated 6-grams, or by any
-// 6-gram in also, and returns the 6-grams that repeated. A contraction can supply
-// two normalized tokens but still contributes only one text word.
-func markLoopWords(words []string, marked []bool, also map[string]bool) map[string]bool {
+// markLoopWords marks the text words covered by a 6-gram repeated threshold times,
+// or by any 6-gram in also, and returns the 6-grams that repeated. A contraction
+// can supply two normalized tokens but still contributes only one text word.
+func markLoopWords(words []string, marked []bool, threshold int, also map[string]bool) map[string]bool {
 	var toks []string
 	var owner []int // the text word each token came from
 	for i, w := range words {
@@ -443,7 +444,7 @@ func markLoopWords(words []string, marked []bool, also map[string]bool) map[stri
 			owner = append(owner, i)
 		}
 	}
-	covered, looped := loopCoverage(toks, also)
+	covered, looped := loopCoverage(toks, threshold, also)
 	for k, hit := range covered {
 		if hit {
 			marked[owner[k]] = true
@@ -452,9 +453,9 @@ func markLoopWords(words []string, marked []bool, also map[string]bool) map[stri
 	return looped
 }
 
-// loopCoverage marks the tokens covered by a 6-gram repeated crossThreshold
-// times, or by any 6-gram in also, and returns the 6-grams that repeated.
-func loopCoverage(toks []string, also map[string]bool) ([]bool, map[string]bool) {
+// loopCoverage marks the tokens covered by a 6-gram repeated threshold times, or
+// by any 6-gram in also, and returns the 6-grams that repeated.
+func loopCoverage(toks []string, threshold int, also map[string]bool) ([]bool, map[string]bool) {
 	keys := make([]string, max(0, len(toks)-gramSize+1))
 	counts := make(map[string]int, len(keys))
 	for i := range keys {
@@ -464,7 +465,7 @@ func loopCoverage(toks []string, also map[string]bool) ([]bool, map[string]bool)
 	covered := make([]bool, len(toks))
 	looped := map[string]bool{}
 	for i, key := range keys {
-		if counts[key] >= crossThreshold {
+		if counts[key] >= threshold {
 			looped[key] = true
 		}
 		if looped[key] || also[key] {
@@ -488,7 +489,7 @@ func LoopSpans(t transcript.Transcript) [][2]float64 {
 			segments = append(segments, i)
 		}
 	}
-	covered, _ := loopCoverage(tokens, nil)
+	covered, _ := loopCoverage(tokens, crossThreshold, nil)
 	var spans [][2]float64
 	for i := 0; i < len(covered); {
 		if !covered[i] {
@@ -508,10 +509,25 @@ func LoopSpans(t transcript.Transcript) [][2]float64 {
 
 // ReadalongCounts measures a chapter in text words. Noise is the union of all
 // findings. DuplicatesAndTail counts only duplicate copies and timed tail words,
-// which can inflate the chapter's apparent narration rate.
+// which can inflate the chapter's apparent narration rate. CrammedLoop counts the
+// other words that can't be narration either (see crammedLoopWords). OneRepeat says
+// the only finding is a single repeated line of fewer words than a 6-gram, its copies
+// short of a 6-gram loop: a longer passage over and over is a decode that stuck.
+// Rereads, measured on a re-run, says it reads the original's unflagged text again:
+// at least rereadShare of the original's distinct rereadGram-word runs outside its
+// findings are in the re-run outside its own.
 type ReadalongCounts struct {
-	Words, Noise, DuplicatesAndTail int
+	Words, Noise, DuplicatesAndTail, CrammedLoop int
+	OneRepeat, Rereads                           bool
 }
+
+// A second decode of the same narration shares most of its three-word runs with the
+// first, another text few. Half leaves room for words the decodes disagree on; an
+// original too short to have a run has nothing to compare.
+const (
+	rereadGram  = 3
+	rereadShare = 0.5
+)
 
 // CountReadalongRepair measures a chapter's original and its re-run. Where the
 // evidence can't settle a word it leans against the re-run, which must not be
@@ -519,18 +535,26 @@ type ReadalongCounts struct {
 // original looped on is filler in the re-run at any count, and a re-run's fast
 // tail covers its last words even where the timed words don't match the text.
 func CountReadalongRepair(original, fresh transcript.Transcript) (orig, rerun ReadalongCounts) {
-	orig, looped := countReadalong(original, nil, false)
-	rerun, _ = countReadalong(fresh, looped, true)
+	orig, looped, text := countReadalong(original, nil, false)
+	rerun, _, freshText := countReadalong(fresh, looped, true)
+	shared := 0
+	for run := range text {
+		if freshText[run] {
+			shared++
+		}
+	}
+	rerun.Rereads = shared > 0 && float64(shared) >= rereadShare*float64(len(text))
 	return orig, rerun
 }
 
 // countReadalong counts t's words and findings, treating any 6-gram in also as a
 // loop and, with wholeTail, a fast tail's unmatched timed words as its last spoken
-// words. It returns the 6-grams that repeated in t. A field with no letter or digit
+// words. It returns the 6-grams that repeated in t, and the rereadGram-word runs
+// outside t's findings. A field with no letter or digit
 // ("♪", "...") is not a word: no detector can flag it (the repeat check even skips
 // such segments), so counting it would let a re-run's symbols stand in for
 // narration it dropped.
-func countReadalong(t transcript.Transcript, also map[string]bool, wholeTail bool) (ReadalongCounts, map[string]bool) {
+func countReadalong(t transcript.Transcript, also map[string]bool, wholeTail bool) (counts ReadalongCounts, looped, text map[string]bool) {
 	var words []string
 	offsets := make([]int, len(t.Segments)+1)
 	for i, seg := range t.Segments {
@@ -542,7 +566,10 @@ func countReadalong(t transcript.Transcript, also map[string]bool, wholeTail boo
 		spoken[i] = strings.IndexFunc(w, isWordRune) >= 0
 	}
 	marked := make([]bool, len(words))
+	repeats, shortLine := 0, false
 	repeatedSegments(t.Segments, func(run []int) {
+		repeats++
+		shortLine = len(strings.Fields(normalizeUnicode(t.Segments[run[0]].Text))) < gramSize
 		for _, s := range run[1:] {
 			for i := offsets[s]; i < offsets[s+1]; i++ {
 				marked[i] = true
@@ -550,14 +577,54 @@ func countReadalong(t transcript.Transcript, also map[string]bool, wholeTail boo
 		}
 	})
 	tail, _, wps := chapterTail(t)
-	counts := ReadalongCounts{Words: countSpoken(spoken, spoken)}
+	counts.Words = countSpoken(spoken, spoken)
 	if wps > tailMaxWPS {
 		markFastTail(t.Segments, offsets, tail, spoken, marked, wholeTail)
 	}
 	counts.DuplicatesAndTail = countSpoken(marked, spoken)
-	looped := markLoopWords(words, marked, also)
+	for i, seg := range t.Segments {
+		from, to := offsets[i], offsets[i+1]
+		counts.CrammedLoop += crammedLoopWords(seg, words[from:to], spoken[from:to], marked[from:to])
+	}
+	looped = markLoopWords(words, marked, crossThreshold, also)
 	counts.Noise = countSpoken(marked, spoken)
-	return counts, looped
+	counts.OneRepeat = repeats == 1 && shortLine && wps <= tailMaxWPS && counts.Noise == counts.DuplicatesAndTail
+	return counts, looped, unmarkedRuns(words, marked)
+}
+
+// unmarkedRuns is the set of rereadGram-token runs of words with none marked.
+func unmarkedRuns(words []string, marked []bool) map[string]bool {
+	runs := map[string]bool{}
+	var toks []string
+	for i, w := range words {
+		if marked[i] {
+			toks = nil
+			continue
+		}
+		for _, tok := range strings.Fields(normalizeUnicode(w)) {
+			toks = append(toks, tok)
+			if len(toks) >= rereadGram {
+				runs[gramKey(toks[len(toks)-rereadGram:])] = true
+			}
+		}
+	}
+	return runs
+}
+
+// crammedLoopWords counts the words of a within-segment loop (withinSegmentLoops'
+// threshold) that can't be narration because the segment is too short for them:
+// those past the fast tail's rate, marked words aside. A loop with time enough to
+// be read counts none, since narration may have been read under it. Nor does one
+// whose segment has no length to measure.
+func crammedLoopWords(seg transcript.Segment, words []string, spoken, marked []bool) int {
+	total := countSpoken(spoken, spoken) - countSpoken(marked, spoken)
+	fits := (seg.End - seg.Start) * tailMaxWPS
+	if fits <= 0 || float64(total) <= fits {
+		return 0
+	}
+	looped := slices.Clone(marked)
+	markLoopWords(words, looped, withinThreshold, nil)
+	return min(countSpoken(looped, spoken)-countSpoken(marked, spoken), total-int(math.Ceil(fits)))
 }
 
 // isWordRune is a rune normalizeUnicode keeps: a letter or a digit.

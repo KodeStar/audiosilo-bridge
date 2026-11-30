@@ -36,21 +36,46 @@ type AdoptStats struct {
 	LoopWords int
 	// Words in duplicate copies or the timed burst can inflate a sparse chapter's rate.
 	duplicatesAndTail int
+	// Loop words that their segment is too short to have been read in.
+	crammedLoop int
+	// The only finding is a single short repeated line (qa.ReadalongCounts.OneRepeat),
+	// in a chapter of known duration.
+	oneRepeat bool
+	// A re-run that reads the original's unflagged text again (qa.ReadalongCounts.Rereads).
+	rereads bool
 }
 
 // ReadalongStats measures the QA signals on a chapter's original and its re-run
-// (qa.CountReadalongRepair). A missing original is the zero Transcript.
+// (qa.CountReadalongRepair). A missing original is the zero Transcript. An unknown
+// duration becomes the last end time in either transcript, which the rate checks
+// may keep an original by but never adopt one over (oneRepeat).
 func ReadalongStats(original, fresh transcript.Transcript, durationSec float64) (orig, rerun AdoptStats) {
 	o, f := qa.CountReadalongRepair(original, fresh)
-	return readalongStats(o, durationSec), readalongStats(f, durationSec)
+	known := durationSec > 0
+	if !known {
+		durationSec = max(lastEnd(original), lastEnd(fresh))
+	}
+	stats := func(c qa.ReadalongCounts) AdoptStats {
+		return AdoptStats{
+			Words: c.Words, DurationSec: durationSec, LoopWords: c.Noise,
+			duplicatesAndTail: c.DuplicatesAndTail, crammedLoop: c.CrammedLoop,
+			oneRepeat: c.OneRepeat && known, rereads: c.Rereads,
+		}
+	}
+	return stats(o), stats(f)
 }
 
-func readalongStats(c qa.ReadalongCounts, durationSec float64) AdoptStats {
-	return AdoptStats{
-		Words: c.Words, DurationSec: durationSec, LoopWords: c.Noise,
-		duplicatesAndTail: c.DuplicatesAndTail,
+// lastEnd is the last end time any of t's segments has.
+func lastEnd(t transcript.Transcript) float64 {
+	end := 0.0
+	for _, s := range t.Segments {
+		end = max(end, s.End)
 	}
+	return end
 }
+
+// narration is the words outside the findings.
+func (s AdoptStats) narration() int { return s.Words - s.LoopWords }
 
 // AdoptDecision is AdoptFresh's verdict.
 type AdoptDecision struct {
@@ -105,20 +130,44 @@ func AdoptFresh(original, fresh AdoptStats) AdoptDecision {
 // word count and has no more filler. A fast tail is filler like a loop: a
 // re-run's squeezed final words count against it, so it is adopted over a
 // loopier original only when it also kept every word the original had outside
-// its findings. For the low-rate check, discount duplicate copies and the timed
-// burst that could have raised a sparse original above the narration band. A
-// 6-gram alone can recur throughout a narrated chapter.
+// its findings. The one filler a re-run may add is a single short repeated line, to
+// a collapsed original (recoversCollapse).
+//
+// For the low-rate check, discount what could have raised a sparse chapter above
+// the narration band without being narration: duplicate copies, the timed burst
+// and a loop crammed into a segment too short to read it in (the original's only
+// when the re-run reads the rest of its text again: one that is all loop keeps it,
+// for the heal). Any other 6-gram can recur throughout a narrated chapter, or stand
+// where narration was read. With an unknown duration both rate checks measure
+// against the transcripts' own last end time.
 func AdoptFreshReadalong(original, fresh AdoptStats) AdoptDecision {
-	freshRate := wordRate(fresh.Words, fresh.DurationSec)
-	originalRate := wordRate(original.Words-original.duplicatesAndTail, original.DurationSec)
+	freshLow := fresh.Words - fresh.duplicatesAndTail - fresh.crammedLoop
+	originalLow := original.Words - original.duplicatesAndTail
+	if fresh.rereads {
+		originalLow -= original.crammedLoop
+	}
+	collapsed := wordRate(freshLow, fresh.DurationSec) < plausibleMinWPM &&
+		wordRate(originalLow, original.DurationSec) >= plausibleMinWPM
 	switch {
-	case freshRate > plausibleMaxWPM ||
-		(fresh.DurationSec > 0 && freshRate < plausibleMinWPM && originalRate >= plausibleMinWPM):
+	case collapsed || wordRate(fresh.Words, fresh.DurationSec) > plausibleMaxWPM:
 		return AdoptDecision{Adopt: false, Reason: reasonFreshImplausible}
-	case fresh.LoopWords > original.LoopWords:
+	case fresh.LoopWords > original.LoopWords && !recoversCollapse(original, fresh):
 		return AdoptDecision{Adopt: false, Reason: "fresh run loops over more words; keep original"}
-	case fresh.Words-fresh.LoopWords < original.Words-original.LoopWords:
+	case fresh.narration() < original.narration():
 		return AdoptDecision{Adopt: false, Reason: "fresh run dropped narration the original had outside its loops; keep original"}
 	}
-	return AdoptDecision{Adopt: true, Reason: "fresh run no loopier and keeps the narration; adopt"}
+	return AdoptDecision{Adopt: true, Reason: "fresh run no loopier (or with one short repeated line over a collapse) and keeps the narration; adopt"}
+}
+
+// recoversCollapse reports a re-run at narration rate, its filler aside, over an
+// original below it, its filler included (AdoptFresh's "plausible where the
+// original was not"), that reads the original's text again and whose only finding is
+// a single short repeated line: "No. No. No." in dialogue, not a decode that
+// degenerated. Other words at narration rate are a hallucination as likely as the
+// chapter, so an original with nothing to compare is kept. With an unknown duration
+// it never does.
+func recoversCollapse(original, fresh AdoptStats) bool {
+	return fresh.oneRepeat && fresh.rereads &&
+		wordRate(fresh.narration(), fresh.DurationSec) >= plausibleMinWPM &&
+		wordRate(original.Words, original.DurationSec) < plausibleMinWPM
 }

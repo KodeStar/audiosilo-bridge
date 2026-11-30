@@ -502,9 +502,14 @@ internal/
             findings overlap; a field with no letter or digit ("♪", "...") is not a
             word. It leans against the re-run: the original's looped 6-grams are filler
             in it at any count, and each fast-tail entry its text doesn't match covers
-            one more of its last words. Report.Clean()
-            drives the QAClean branch; the retranscribe queue = wph outliers +
-            mid-chapter loops. Loud errors on manifest/transcript divergence,
+            one more of its last words. CrammedLoop is a within-segment loop's words
+            (withinSegmentLoops' threshold) past what the segment's length could hold
+            at the fast tail's rate; OneRepeat, a chapter whose only finding is one
+            repeated line shorter than a 6-gram, its copies short of a 6-gram loop;
+            Rereads, a re-run with half of the original's distinct three-word runs
+            (both sides outside their findings).
+            Report.Clean() drives the QAClean branch; the retranscribe queue = wph
+            outliers + mid-chapter loops. Loud errors on manifest/transcript divergence,
             wrong-schema files, and an empty transcript set.
             Phase 3c-1: MechanicalPlan(rep) is a read-along book's loop repair with no
             agent: every chapter in the retranscribe queue or with a repeated run, a
@@ -646,11 +651,17 @@ internal/
             (never-blindly-adopt full-chapter plausibility). AdoptFreshReadalong is goal
             readalong's rule (Phase 3c-1). It rejects a crammed fresh run, a collapse
             from a narration-rate original, or increased filler (a fast tail is filler
-            like a loop, on either side). The fresh transcript must keep at least as
-            many words outside the findings as the original (ReadalongStats, both
-            measured by qa.CountReadalongRepair). Duplicate copies and timed tail words
-            are discounted when judging whether the original was sparse. With unknown
-            duration the counts decide.
+            like a loop, on either side; the one exception is a single short repeated line
+            in a re-run at narration rate without it that rereads the original's text,
+            over an original under that rate: recoversCollapse, which needs a known
+            duration). The fresh transcript must
+            keep at least as many words outside the findings as the original
+            (ReadalongStats, both measured by qa.CountReadalongRepair). Duplicate copies
+            and timed tail words are discounted when judging whether either was sparse,
+            and so is a crammed loop (an original's only when the re-run rereads the rest
+            of its text); a loop with time to be read in is not (narration may be under it). An
+            unknown duration is measured by the last end time in either transcript;
+            without one the counts decide.
             The full-chapter and clip machinery use an injected
             ClipCutter (ffmpeg) + a Transcribe func so it stays unit-testable. The
             re-transcription (full-chapter AND clip) runs NoContext (asr.Job.NoContext)
@@ -1223,9 +1234,10 @@ internal/
             server's files book-relative in its order with their durations, the Bridge
             version), composes the timeline from the manifest (files style by
             Rel(manifest.Source, file), the single-file styles by start), reads
-            transcripts-json/ only (readChapterTranscript, below: a missing chapter is
-            skipped, an unreadable one rebuilt), cuts again every chapter FLAC a purge
-            took (splitWithRetries on the manifest), opens the EPUB (its sentences as the job's
+            transcripts-json/ only (readChapterTranscript, below: a missing or unreadable
+            chapter is rebuilt from the raw; a missing one with no complete raw is skipped),
+            cuts again every chapter FLAC a purge took (splitWithRetries on the manifest),
+            opens the EPUB (its sentences as the job's
             refusals), aligns, heals (the windows: HealWindows' plus tail_verdicts' plus
             the stretches qa.LoopSpans finds in each normalized transcript. Each
             window is a clip cut across its chapter FLACs
@@ -1243,12 +1255,15 @@ internal/
             then on to aligning clean or not with a note naming the chapters left.
             retranscribeChapter cuts a missing chapter FLAC again (resplitChapter, any
             goal). Its original (and clipChapter's) comes from readChapterTranscript:
-            missing is judged as empty (clipChapter fails), unreadable is rebuilt
-            through sanitize's own normalizeRawChapter + writeChapterLayers (the bad
-            file kept aside as chNNN.json.unreadable first, a hard link or else a
-            copy, never moved, so no crash leaves the chapter missing), and with the
-            raw unreadable or incomplete too the stage fails, read before any cut or
-            decode. qa_sweep does the same when qa.Run fails (every manifest chapter
+            missing or unreadable is rebuilt from the raw through sanitize's own
+            normalizeRaw + writeChapterLayers (the text, then the JSON, so a rebuild
+            stopped between them runs again; an unreadable file kept aside as
+            chNNN.json.unreadable first, a hard link or else a copy, never moved, so
+            no crash leaves the chapter missing). Missing with no complete raw is
+            judged as empty (clipChapter fails, readalong_aligning skips the chapter);
+            otherwise a raw that is unreadable or incomplete fails the stage, read
+            before any cut or decode. qa_sweep rebuilds a missing chapter before it
+            sweeps (none left at all: only when every chapter has a complete raw), and every unreadable one when qa.Run fails (every manifest chapter
             through readChapterTranscript, then one more sweep): a continued run
             reaches it without sanitizing. inspect for goal
             readalong uses InspectWith(WindowUnusable) and fails

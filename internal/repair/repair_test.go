@@ -488,3 +488,92 @@ func TestReadalongRepairWithFlaggedWords(t *testing.T) {
 		})
 	}
 }
+
+// Adoption edges (bridge#165), each with the worse re-run the same evidence must
+// still keep out. Chapters are ten minutes long.
+func TestReadalongAdoptionEdges(t *testing.T) {
+	const dur = 600.0
+	// prose is n distinct words read at wps words a second from start, ten a segment.
+	prose := func(prefix string, n int, start, wps float64) []transcript.Segment {
+		toks := make([]tok, n)
+		for i := range toks {
+			at := start + float64(i)/wps
+			toks[i] = tok{w: prefix + itoa(i), start: at, end: at + 1/wps}
+		}
+		return buildTranscript(1, 10, toks).Segments
+	}
+	line := func(text string, start, length float64) transcript.Segment {
+		return transcript.Segment{Start: start, End: start + length, Text: text}
+	}
+	tr := func(parts ...[]transcript.Segment) transcript.Transcript {
+		return transcript.Transcript{Schema: transcript.Schema, Segments: slices.Concat(parts...)}
+	}
+	segs := func(s ...transcript.Segment) []transcript.Segment { return s }
+	no := segs(line(" No.", 570, 1), line(" No.", 571, 1), line(" No.", 572, 1))
+	run := segs(line(" Run!", 580, 1), line(" Run!", 581, 1), line(" Run!", 582, 1))
+	loop := func(reps int, start, length float64) []transcript.Segment {
+		return segs(line(strings.Repeat(" and the dogs ran on again", reps), start, length))
+	}
+	squeezed := prose("z", 17, 590, 20)
+	passage := segs(line(transcript.PlainText(tr(prose("q", 150, 0, 2.5))), 310, 60))
+
+	collapsed := tr(prose("w", 200, 0, 2.5)) // 20 words a minute over the chapter
+	full := prose("w", 1400, 0, 2.5)         // 140
+	narrated := tr(prose("w", 800, 0, 1.5))  // 80
+
+	credit := prose("c", 40, 0, 2.5)
+	crammed := tr(credit, loop(140, 300, 20))    // 840 loop words in 20 s of music
+	stretched := tr(credit, loop(140, 100, 480)) // the same words over eight minutes
+	slow := tr(prose("w", 660, 0, 1.2))          // 66 words a minute
+
+	for _, tc := range []struct {
+		name            string
+		original, fresh transcript.Transcript
+		duration        float64
+		want            bool
+	}{
+		// A collapsed original with no findings.
+		{"collapse, full re-run with one repeated line", collapsed, tr(full, no), dur, true},
+		{"no original, full re-run with one repeated line", tr(), tr(full, no), dur, false},
+		{"one-word original, full re-run with one repeated line", tr(segs(line(" you", 0, 1))), tr(full, no), dur, false},
+		{"collapse, some of its words decoded otherwise", tr(prose("w", 120, 0, 2.5), prose("v", 80, 48, 2.5)), tr(full, no), dur, true},
+		{"credits over music, other words with one repeated line", tr(credit), tr(prose("h", 750, 0, 2.5), no), dur, false},
+		{"original just under narration rate, other words with one repeated line", tr(prose("r", 690, 0, 1.2)), tr(prose("h", 750, 0, 2.5), no), dur, false},
+		{"original at narration rate, re-run with one repeated line", narrated, tr(full, no), dur, false},
+		{"collapse, re-run with two repeated lines", collapsed, tr(full, no, run), dur, false},
+		{"collapse, re-run with a loop", collapsed, tr(full, loop(5, 560, 30)), dur, false},
+		{"collapse, re-run with a repeated line and a fast tail", collapsed, tr(prose("w", 1300, 0, 2.5), no, squeezed), dur, false},
+		{"collapse, re-run at narration rate only with its filler", collapsed, tr(prose("w", 690, 0, 1.2), segs(
+			line(" the night was very cold", 576, 4), line(" the night was very cold", 580, 4),
+			line(" the night was very cold", 584, 4), line(" the night was very cold", 588, 4))), dur, false},
+		{"collapse, re-run with a whole passage repeated", collapsed, tr(prose("w", 750, 0, 2.5), passage, passage, passage, passage), dur, false},
+		{"collapse, re-run with one repeated line that is crammed", collapsed, tr(prose("w", 3100, 0, 5.6), prose("t", 20, 558, 2), no), dur, false},
+		{"collapse, one repeated line, unknown duration", collapsed, tr(full, no), 0, false},
+
+		// A loop crammed into one segment over music.
+		{"music under a crammed loop, sparse re-run", crammed, tr(credit), dur, true},
+		{"music under a crammed loop, other words", crammed, tr(prose("h", 40, 0, 2.5)), dur, false},
+		{"music under a crammed loop, a few words decoded otherwise", crammed, tr(prose("c", 34, 0, 2.5), prose("h", 6, 14, 2.5)), dur, true},
+		{"music under a crammed loop, one credit word lost", crammed, tr(prose("c", 39, 0, 2.5)), dur, false},
+		{"music under a crammed loop, empty re-run", tr(loop(140, 300, 20)), tr(), dur, false},
+		{"one word and a crammed loop, one-word re-run", tr(segs(line(" you", 0, 1)), loop(140, 300, 20)), tr(segs(line(" you", 0, 1))), dur, false},
+		{"all crammed loop, one-word re-run", tr(loop(140, 300, 20)), tr(segs(line(" you", 0, 1))), dur, false},
+		{"loop over minutes that may be narration, collapsed re-run", stretched, tr(credit), dur, false},
+		{"loop over minutes that may be narration, re-run collapsed under a crammed loop", stretched, tr(credit, loop(120, 300, 20)), dur, false},
+		{"loop over minutes that may be narration, re-run collapsed under a repeated passage", stretched, tr(credit, passage, passage, passage, passage, passage), dur, false},
+
+		// An unknown duration is measured by the transcripts' own times.
+		{"unknown duration, crammed re-run", narrated, tr(prose("h", 3300, 0, 6), prose("t", 20, 560, 2)), 0, false},
+		{"unknown duration, longer reading", slow, tr(full), 0, true},
+		{"unknown duration, re-run collapsed under a loop", stretched, tr(credit), 0, false},
+		{"unknown duration, crammed loop over music, sparse re-run", tr(credit, loop(140, 300, 20), segs(line(" end", 599, 1))), tr(credit, segs(line(" end", 599, 1))), 0, true},
+		{"unknown duration and no times, counts decide", tr(segs(line(" a b c", 0, 0))), tr(segs(line(" a b c d", 0, 0))), 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original, fresh := ReadalongStats(tc.original, tc.fresh, tc.duration)
+			if d := AdoptFreshReadalong(original, fresh); d.Adopt != tc.want {
+				t.Errorf("adopt = %v (%s), want %v\noriginal %+v\nfresh %+v", d.Adopt, d.Reason, tc.want, original, fresh)
+			}
+		})
+	}
+}

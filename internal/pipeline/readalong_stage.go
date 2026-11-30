@@ -221,17 +221,21 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	start := time.Now()
 	rep := ReadalongReport{}
 
-	// The transcripts are read before any cut: an unreadable one is rebuilt from the
-	// raw layer, and one that can't be fails the stage with nothing done.
+	// The transcripts are read before any cut: a missing or unreadable one is rebuilt
+	// from the raw layer, and one that can't be fails the stage with nothing cut (one
+	// with no transcript and no complete raw is left out).
 	var loops []readalong.Window
 	words := map[int][]readalong.Word{}
 	for _, c := range manifest.Chapters {
+		if err := ctx.Err(); err != nil {
+			return scheduler.StageResult{}, err
+		}
 		tr, found, err := e.readChapterTranscript("readalong_aligning", book.WorkDir, c.Chapter)
 		if err != nil {
 			return scheduler.StageResult{}, err
 		}
 		if !found {
-			continue // a chapter the asr stage accepted as empty
+			continue
 		}
 		words[c.Chapter] = transcriptWords(tr)
 		for _, span := range qa.LoopSpans(tr) {

@@ -2295,12 +2295,12 @@ func ensureRetranscribeDecodeParams(workDir, tag string) error {
 // loops rather than a looped original's extra words) to decide (never blindly)
 // whether the fresh run replaces the original. On adopt it replaces the immutable raw (unfreeze -> write -> re-freeze
 // 0444), re-derives the json/text layers, and drops the chapter's stale
-// repaired/corrected files (correcting re-runs fully). On keep it leaves everything.
-// It returns whether the fresh run was adopted.
+// repaired/corrected files (correcting re-runs fully). On keep it leaves everything
+// (an original rebuilt from its raw stays). It returns whether the fresh run was adopted.
 func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageReport, setup ASRSetup, book store.Book, durationSec float64, chapter int) (bool, error) {
-	// Only a chapter with no transcript is judged against an empty original (see
-	// readChapterTranscript). Read first: one that can't be rebuilt fails the stage
-	// before a cut or a full-chapter decode.
+	// Only a chapter with no transcript and no complete raw is judged against an
+	// empty original (see readChapterTranscript). Read first: one that can't be
+	// rebuilt fails the stage before a cut or a full-chapter decode.
 	origT, _, err := e.readChapterTranscript("retranscribing", book.WorkDir, chapter)
 	if err != nil {
 		return false, err
@@ -2385,12 +2385,16 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	if err := os.Chmod(rawPath, 0o444); err != nil { //nolint:gosec // re-freeze the raw layer
 		e.log.Warn("retranscribing: could not re-freeze raw", "path", rawPath, "err", err)
 	}
+	// Dropped before the layers are written, the JSON last: until then a resumed stage
+	// judges the old original again and adopts again, and after it nothing is stale. A
+	// resume that kept (the JSON already the re-run's) can't drop them: a later clip
+	// repair of this chapter may be there too.
+	removeChapterDerived(book.WorkDir, chapter)
 	// Re-derive the json/text layers from freshT (freshRaw normalized) through the
 	// shared writer, so this path cannot drift from sanitize's derivation.
 	if err := writeChapterLayers(book.WorkDir, freshT); err != nil {
 		return false, fmt.Errorf("retranscribing: %w", err)
 	}
-	removeChapterDerived(book.WorkDir, chapter)
 	return true, nil
 }
 
@@ -2405,37 +2409,50 @@ var linkAside = os.Link
 
 // readChapterTranscript reads a chapter's normalized transcript for a stage (the
 // original a repair is judged against, the words read-along aligns), stage naming
-// it in the error and the log. found is false only when there is none (the caller
-// decides what no transcript means). One that exists but can't be read is rebuilt
-// from the chapter's immutable raw layer the way sanitize derives it, the unreadable
-// file kept aside as chNNN.json.unreadable (a hard link, a copy where links aren't
-// supported); when the raw can't be read or normalized, or is incomplete, it fails
-// and nothing is written.
+// it in the error and the log. One that is missing or can't be read is rebuilt from
+// the chapter's immutable raw layer the way sanitize derives it, an unreadable file
+// kept aside as chNNN.json.unreadable (a hard link, a copy where links aren't
+// supported). found is false only when there is no transcript and no complete raw
+// (the caller decides what that means); otherwise a raw that can't be read or
+// normalized, or is incomplete, fails and nothing is written.
 func (e *Executor) readChapterTranscript(stage, workDir string, chapter int) (tr transcript.Transcript, found bool, err error) {
 	jsonDir := filepath.Join(workDir, transcript.JSONDir)
 	tr, oerr := transcript.ReadNormalized(jsonDir, chapter)
 	if oerr == nil {
 		return tr, true, nil
 	}
-	if errors.Is(oerr, os.ErrNotExist) {
+	missing := errors.Is(oerr, os.ErrNotExist)
+	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
+	complete := err == nil && transcript.Complete(raw)
+	if missing && !complete && (err == nil || errors.Is(err, os.ErrNotExist)) {
 		return transcript.Transcript{}, false, nil
 	}
 	fail := func(err error) (transcript.Transcript, bool, error) {
 		return transcript.Transcript{}, true, fmt.Errorf("%s: read chapter %d transcript: %w; rebuild it from the raw layer: %w", stage, chapter, oerr, err)
 	}
-	tr, err = normalizeRawChapter(workDir, readASRProvenance(workDir), chapter)
+	if err != nil {
+		return fail(fmt.Errorf("read chapter %d: %w", chapter, err))
+	}
+	tr, err = normalizeRaw(raw, readASRProvenance(workDir), chapter)
 	if err != nil {
 		return fail(err)
 	}
 	// A raw the asr stage would transcribe again can normalize to a short or empty
 	// original, which a worse fresh run would beat.
-	if !rawComplete(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) {
+	if !complete {
 		return fail(fmt.Errorf("chapter %d raw is incomplete", chapter))
+	}
+	if missing {
+		if err := writeChapterLayers(workDir, tr); err != nil {
+			return fail(err)
+		}
+		e.log.Warn(stage+": rebuilt a missing chapter transcript from the raw layer", "chapter", chapter)
+		return tr, true, nil
 	}
 	// Kept aside by a hard link (a copy where links aren't supported), never moved:
 	// writeChapterLayers replaces chNNN.json atomically, so no crash or failed write
-	// leaves the chapter with no transcript, which the next attempt would judge as
-	// empty. The link needs no read, so a file the OS won't read is kept too.
+	// leaves the chapter with no transcript. The link needs no read, so a file the OS
+	// won't read is kept too.
 	jsonPath := filepath.Join(jsonDir, transcript.JSONName(chapter))
 	aside := jsonPath + unreadableSuffix
 	_ = os.Remove(aside)
