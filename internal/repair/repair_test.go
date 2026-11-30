@@ -534,7 +534,11 @@ func TestReadalongAdoptionEdges(t *testing.T) {
 	}{
 		// A collapsed original with no findings.
 		{"collapse, full re-run with one repeated line", collapsed, tr(full, no), dur, true},
-		{"no original, full re-run with one repeated line", tr(), tr(full, no), dur, true},
+		{"no original, full re-run with one repeated line", tr(), tr(full, no), dur, false},
+		{"one-word original, full re-run with one repeated line", tr(segs(line(" you", 0, 1))), tr(full, no), dur, false},
+		{"collapse, some of its words decoded otherwise", tr(prose("w", 120, 0, 2.5), prose("v", 80, 48, 2.5)), tr(full, no), dur, true},
+		{"credits over music, other words with one repeated line", tr(credit), tr(prose("h", 750, 0, 2.5), no), dur, false},
+		{"original just under narration rate, other words with one repeated line", tr(prose("r", 690, 0, 1.2)), tr(prose("h", 750, 0, 2.5), no), dur, false},
 		{"original at narration rate, re-run with one repeated line", narrated, tr(full, no), dur, false},
 		{"collapse, re-run with two repeated lines", collapsed, tr(full, no, run), dur, false},
 		{"collapse, re-run with a loop", collapsed, tr(full, loop(5, 560, 30)), dur, false},
@@ -548,8 +552,11 @@ func TestReadalongAdoptionEdges(t *testing.T) {
 
 		// A loop crammed into one segment over music.
 		{"music under a crammed loop, sparse re-run", crammed, tr(credit), dur, true},
+		{"music under a crammed loop, other words", crammed, tr(prose("h", 40, 0, 2.5)), dur, false},
+		{"music under a crammed loop, a few words decoded otherwise", crammed, tr(prose("c", 34, 0, 2.5), prose("h", 6, 14, 2.5)), dur, true},
 		{"music under a crammed loop, one credit word lost", crammed, tr(prose("c", 39, 0, 2.5)), dur, false},
 		{"music under a crammed loop, empty re-run", tr(loop(140, 300, 20)), tr(), dur, false},
+		{"one word and a crammed loop, one-word re-run", tr(segs(line(" you", 0, 1)), loop(140, 300, 20)), tr(segs(line(" you", 0, 1))), dur, false},
 		{"all crammed loop, one-word re-run", tr(loop(140, 300, 20)), tr(segs(line(" you", 0, 1))), dur, false},
 		{"loop over minutes that may be narration, collapsed re-run", stretched, tr(credit), dur, false},
 		{"loop over minutes that may be narration, re-run collapsed under a crammed loop", stretched, tr(credit, loop(120, 300, 20)), dur, false},

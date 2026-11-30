@@ -505,9 +505,11 @@ internal/
             one more of its last words. CrammedLoop is a within-segment loop's words
             (withinSegmentLoops' threshold) past what the segment's length could hold
             at the fast tail's rate; OneRepeat, a chapter whose only finding is one
-            repeated line under six words and short of a 6-gram loop. Report.Clean()
-            drives the QAClean branch; the retranscribe queue = wph outliers +
-            mid-chapter loops. Loud errors on manifest/transcript divergence,
+            repeated line shorter than a 6-gram, its copies short of a 6-gram loop;
+            Rereads, a re-run with half of the original's distinct three-word runs
+            (both sides outside their findings).
+            Report.Clean() drives the QAClean branch; the retranscribe queue = wph
+            outliers + mid-chapter loops. Loud errors on manifest/transcript divergence,
             wrong-schema files, and an empty transcript set.
             Phase 3c-1: MechanicalPlan(rep) is a read-along book's loop repair with no
             agent: every chapter in the retranscribe queue or with a repeated run, a
@@ -650,12 +652,14 @@ internal/
             readalong's rule (Phase 3c-1). It rejects a crammed fresh run, a collapse
             from a narration-rate original, or increased filler (a fast tail is filler
             like a loop, on either side; the one exception is a single short repeated line
-            in a re-run at narration rate without it, over an original under that rate:
-            recoversCollapse, which needs a known duration). The fresh transcript must
+            in a re-run at narration rate without it that rereads the original's text,
+            over an original under that rate: recoversCollapse, which needs a known
+            duration). The fresh transcript must
             keep at least as many words outside the findings as the original
             (ReadalongStats, both measured by qa.CountReadalongRepair). Duplicate copies
             and timed tail words are discounted when judging whether either was sparse,
-            and so is a crammed loop (an original's only when it has narration besides); a loop with time to be read in is not (narration may be under it). An
+            and so is a crammed loop (an original's only when the re-run rereads the rest
+            of its text); a loop with time to be read in is not (narration may be under it). An
             unknown duration is measured by the last end time in either transcript;
             without one the counts decide.
             The full-chapter and clip machinery use an injected

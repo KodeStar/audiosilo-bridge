@@ -686,7 +686,7 @@ func TestReadalongLoopSpans(t *testing.T) {
 // readalongCounts measures one transcript's detector evidence on its own, as
 // CountReadalongRepair measures an original.
 func readalongCounts(t transcript.Transcript) ReadalongCounts {
-	counts, _ := countReadalong(t, nil, false)
+	counts, _, _ := countReadalong(t, nil, false)
 	return counts
 }
 
@@ -745,6 +745,36 @@ func TestReadalongCountsCoverage(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := readalongCounts(transcript.Transcript{Segments: tc.segs}).Noise; got != tc.want {
 				t.Errorf("noise = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// A re-run rereads the original when it has half of its three-word runs outside the
+// findings on both sides: loops and repeated copies shared are no evidence.
+func TestReadalongCountsRereads(t *testing.T) {
+	text := func(parts ...string) transcript.Transcript {
+		return transcript.Transcript{Segments: []transcript.Segment{{Text: strings.Join(parts, " ")}}}
+	}
+	loop := strings.Repeat("and the dogs ran on again ", 8)
+	for _, tc := range []struct {
+		name            string
+		original, fresh transcript.Transcript
+		want            bool
+	}{
+		{"same text within more", text("one two three four five six"), text("before", "One, two. Three four five six!", "after"), true},
+		{"exactly half", text("one two three four five six"), text("one two three four other words"), true},
+		{"under half", text("one two three four five six"), text("one two three other words here"), false},
+		{"the same words in another order", text("one two three four five six"), text("six five four three two one"), false},
+		{"only the loop shared", text("one two three four five six", loop), text("other words were spoken over here", loop), false},
+		{"the loop left out", text("one two three four five six", loop), text("one two three four five six"), true},
+		{"too short to compare", text("thank you"), text("thank you"), false},
+		{"nothing to compare", text(), text("one two three four five six"), false},
+		{"all loop", text(loop), text(loop), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, rerun := CountReadalongRepair(tc.original, tc.fresh); rerun.Rereads != tc.want {
+				t.Errorf("rereads = %v, want %v", rerun.Rereads, tc.want)
 			}
 		})
 	}
