@@ -499,7 +499,10 @@ internal/
             separate runs in a chapter for the read-along heal. CountReadalongWords counts
             the text words covered by 6-grams, duplicate segments or a timed fast tail.
             Each word counts once, even where findings overlap; a field with no letter
-            or digit ("♪", "...") is not a word. Report.Clean()
+            or digit ("♪", "...") is not a word. CountReadalongRepair measures an
+            original and its re-run together, leaning against the re-run: the
+            original's looped 6-grams are filler in it at any count, and its fast tail
+            covers its last words even unmatched. Report.Clean()
             drives the QAClean branch; the retranscribe queue = wph outliers +
             mid-chapter loops. Loud errors on manifest/transcript divergence,
             wrong-schema files, and an empty transcript set.
@@ -643,7 +646,8 @@ internal/
             (never-blindly-adopt full-chapter plausibility). AdoptFreshReadalong is goal
             readalong's rule (Phase 3c-1). It rejects a crammed fresh run, a new fast
             tail, a collapse from a narration-rate original, or increased filler. The fresh transcript
-            must keep at least as many words outside the findings as the original.
+            must keep at least as many words outside the findings as the original
+            (ReadalongStats, both measured by qa.CountReadalongRepair).
             Duplicate copies and timed tail words are discounted when judging whether
             the original was sparse. With unknown duration the counts and tail flag decide.
             The full-chapter and clip machinery use an injected

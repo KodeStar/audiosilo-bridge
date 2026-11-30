@@ -39,12 +39,17 @@ type AdoptStats struct {
 	fastTail          bool
 }
 
-// ReadalongStats measures the same QA signals on the original and the re-run.
-func ReadalongStats(t transcript.Transcript, durationSec float64) AdoptStats {
-	counts := qa.CountReadalongWords(t)
+// ReadalongStats measures the QA signals on a chapter's original and its re-run
+// (qa.CountReadalongRepair). A missing original is the zero Transcript.
+func ReadalongStats(original, fresh transcript.Transcript, durationSec float64) (orig, rerun AdoptStats) {
+	o, f := qa.CountReadalongRepair(original, fresh)
+	return readalongStats(o, durationSec), readalongStats(f, durationSec)
+}
+
+func readalongStats(c qa.ReadalongCounts, durationSec float64) AdoptStats {
 	return AdoptStats{
-		Words: counts.Words, DurationSec: durationSec, LoopWords: counts.Noise,
-		duplicatesAndTail: counts.DuplicatesAndTail, fastTail: counts.FastTail,
+		Words: c.Words, DurationSec: durationSec, LoopWords: c.Noise,
+		duplicatesAndTail: c.DuplicatesAndTail, fastTail: c.FastTail,
 	}
 }
 

@@ -405,6 +405,16 @@ func TestReadalongRepairWithFlaggedWords(t *testing.T) {
 	clean := func(words int) transcript.Transcript {
 		return buildTranscript(1, words, loopTokens(words, nil, 0, 0, 0))
 	}
+	// A loop of a 6-word phrase after 324 narration words. A re-run that keeps
+	// four copies, under the loop threshold, must not count them as narration.
+	phrase := []string{"and", "the", "dogs", "ran", "on", "again"}
+	looped := buildTranscript(1, 10, loopTokens(324, phrase, 50, 100, 0.3))
+	fourCopies := buildTranscript(1, 10, loopTokens(300, phrase, 4, 100, 0.3))
+	sentenceOnce := buildTranscript(1, 10, loopTokens(324, phrase, 1, 100, 0.3))
+	// A re-run with the same fast tail whose text drops two narration words and
+	// ends in a full stop its timed words lack, so no suffix matches.
+	shortTail := transcript.Transcript{Segments: []transcript.Segment{tail.Segments[0]}}
+	shortTail.Segments[0].Text = " " + strings.Join(strings.Fields(tail.Segments[0].Text)[2:], " ") + "."
 	for _, tc := range []struct {
 		name     string
 		original transcript.Transcript
@@ -422,10 +432,12 @@ func TestReadalongRepairWithFlaggedWords(t *testing.T) {
 		{"silence between words, one narration word lost", repeated, 60, clean(8), false},
 		{"unknown duration, clean repeat repair", repeated, 0, oneCopy, true},
 		{"unknown duration, one narration word lost", repeated, 0, clean(8), false},
+		{"loop kept under the threshold covers a dropped sentence", looped, 190, fourCopies, false},
+		{"loop gone, its sentence read once", looped, 190, sentenceOnce, true},
+		{"unmatched fast tail covers dropped words", tail, 12, shortTail, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			original := ReadalongStats(tc.original, tc.duration)
-			fresh := ReadalongStats(tc.fresh, tc.duration)
+			original, fresh := ReadalongStats(tc.original, tc.fresh, tc.duration)
 			if d := AdoptFreshReadalong(original, fresh); d.Adopt != tc.want {
 				t.Errorf("adopt = %v (%s), want %v", d.Adopt, d.Reason, tc.want)
 			}

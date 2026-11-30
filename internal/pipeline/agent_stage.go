@@ -2345,30 +2345,23 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 		return false, fmt.Errorf("retranscribing: normalize fresh chapter %d: %w", chapter, err)
 	}
 
-	// A read-along keeps no loop for the word count's sake (Phase 3c-1); only its
-	// rule weighs the loop words.
-	readalongRule := book.Goal == state.GoalReadalong
-	stats := func(t transcript.Transcript) repair.AdoptStats {
-		if readalongRule {
-			return repair.ReadalongStats(t, durationSec)
-		}
-		return repair.AdoptStats{Words: len(strings.Fields(transcript.PlainText(t))), DurationSec: durationSec}
-	}
 	// Only a chapter with no transcript is judged against an empty original. One
 	// that can't be read fails the stage: judged as empty, a worse fresh run (for a
 	// read-along, even an empty one) would replace the chapter's raw.
-	orig := repair.AdoptStats{DurationSec: durationSec}
 	origT, oerr := transcript.ReadNormalized(filepath.Join(book.WorkDir, transcript.JSONDir), chapter)
-	switch {
-	case oerr == nil:
-		orig = stats(origT)
-	case !errors.Is(oerr, os.ErrNotExist):
+	if oerr != nil && !errors.Is(oerr, os.ErrNotExist) {
 		return false, fmt.Errorf("retranscribing: read chapter %d transcript: %w", chapter, oerr)
 	}
-	fresh := stats(freshT)
+	// A read-along keeps no loop for the word count's sake (Phase 3c-1); only its
+	// rule weighs the loop words.
 	adopt := repair.AdoptFresh
-	if readalongRule {
+	plain := func(t transcript.Transcript) repair.AdoptStats {
+		return repair.AdoptStats{Words: len(strings.Fields(transcript.PlainText(t))), DurationSec: durationSec}
+	}
+	orig, fresh := plain(origT), plain(freshT)
+	if book.Goal == state.GoalReadalong {
 		adopt = repair.AdoptFreshReadalong
+		orig, fresh = repair.ReadalongStats(origT, freshT, durationSec)
 	}
 	decision := adopt(orig, fresh)
 	if !decision.Adopt {
