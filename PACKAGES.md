@@ -498,7 +498,8 @@ internal/
             qa_report.md (byte-compatible with the Python report). LoopSpans locates
             separate runs in a chapter for the read-along heal. CountReadalongWords counts
             the text words covered by 6-grams, duplicate segments or a timed fast tail.
-            Each word counts once, even where findings overlap. Report.Clean()
+            Each word counts once, even where findings overlap; a field with no letter
+            or digit ("♪", "...") is not a word. Report.Clean()
             drives the QAClean branch; the retranscribe queue = wph outliers +
             mid-chapter loops. Loud errors on manifest/transcript divergence,
             wrong-schema files, and an empty transcript set.

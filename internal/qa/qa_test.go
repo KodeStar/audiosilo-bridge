@@ -690,6 +690,17 @@ func TestCountReadalongWordsShortRepeatedRun(t *testing.T) {
 	}
 }
 
+// A symbol is not a word: no detector can flag it, so it never counts as narration.
+func TestCountReadalongWordsSkipsSymbols(t *testing.T) {
+	tr := transcript.Transcript{Segments: []transcript.Segment{
+		{Text: " He ran - on ..."}, {Text: " ♪ ♪"}, {Text: " ♪ ♪"}, {Text: " ♪ ♪"},
+		{Text: " Once again"}, {Text: " Once again ♪"}, {Text: " Once again"},
+	}}
+	if got := CountReadalongWords(tr); got != (ReadalongCounts{Words: 9, Noise: 4, DuplicatesAndTail: 4}) {
+		t.Fatalf("word counts %+v", got)
+	}
+}
+
 func TestCountReadalongWordsCoverage(t *testing.T) {
 	var timed []transcript.Word
 	for i, word := range strings.Fields(distinctTokens(17)) {

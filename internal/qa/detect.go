@@ -401,7 +401,7 @@ func normalizeUnicode(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		switch {
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
+		case isWordRune(r):
 			b.WriteRune(unicode.ToLower(r))
 		case unicode.IsSpace(r):
 			b.WriteRune(r)
@@ -506,12 +506,19 @@ type ReadalongCounts struct {
 }
 
 // CountReadalongWords measures the same detector evidence on both transcripts.
+// A field with no letter or digit ("♪", "...") is not a word: no detector can flag
+// it (the repeat check even skips such segments), so counting it would let a
+// re-run's symbols stand in for narration it dropped.
 func CountReadalongWords(t transcript.Transcript) ReadalongCounts {
 	var words []string
 	offsets := make([]int, len(t.Segments)+1)
 	for i, seg := range t.Segments {
 		words = append(words, strings.Fields(seg.Text)...)
 		offsets[i+1] = len(words)
+	}
+	spoken := make([]bool, len(words))
+	for i, w := range words {
+		spoken[i] = strings.IndexFunc(w, isWordRune) >= 0
 	}
 	marked := make([]bool, len(words))
 	repeatedSegments(t.Segments, func(run []int) {
@@ -522,20 +529,24 @@ func CountReadalongWords(t transcript.Transcript) ReadalongCounts {
 		}
 	})
 	tail, _, wps := chapterTail(t)
-	counts := ReadalongCounts{Words: len(words), FastTail: wps > tailMaxWPS}
+	counts := ReadalongCounts{Words: countSpoken(spoken, spoken), FastTail: wps > tailMaxWPS}
 	if counts.FastTail {
 		markFastTail(t.Segments, offsets, tail, marked)
 	}
-	counts.DuplicatesAndTail = countMarked(marked)
+	counts.DuplicatesAndTail = countSpoken(marked, spoken)
 	markLoopWords(words, marked)
-	counts.Noise = countMarked(marked)
+	counts.Noise = countSpoken(marked, spoken)
 	return counts
 }
 
-func countMarked(marked []bool) int {
+// isWordRune is a rune normalizeUnicode keeps: a letter or a digit.
+func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+
+// countSpoken counts the marked words that are words, not symbols.
+func countSpoken(marked, spoken []bool) int {
 	count := 0
-	for _, hit := range marked {
-		if hit {
+	for i, hit := range marked {
+		if hit && spoken[i] {
 			count++
 		}
 	}
