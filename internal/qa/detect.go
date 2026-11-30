@@ -526,8 +526,8 @@ func CountReadalongRepair(original, fresh transcript.Transcript) (orig, rerun Re
 }
 
 // countReadalong counts t's words and findings, treating any 6-gram in also as a
-// loop and, with wholeTail, a fast tail's timed words as its last spoken words.
-// It returns the 6-grams that repeated in t. A field with no letter or digit
+// loop and, with wholeTail, a fast tail's unmatched timed words as its last spoken
+// words. It returns the 6-grams that repeated in t. A field with no letter or digit
 // ("♪", "...") is not a word: no detector can flag it (the repeat check even skips
 // such segments), so counting it would let a re-run's symbols stand in for
 // narration it dropped.
@@ -578,7 +578,10 @@ func countSpoken(marked, spoken []bool) int {
 // markFastTail maps the timed tail to the text it covers. A backend can split a
 // word into several tokens or omit timings for a whole segment. Only a matched
 // suffix of complete text words can justify a shorter re-run. With wholeTail each
-// segment's tail entries mark that many of its last spoken words, matched or not.
+// tail entry the text doesn't match also marks one more of the segment's last
+// spoken words, so a re-run's unmatched tail still covers its last words while a
+// matched one (whisper.cpp's separate punctuation and sub-word tokens included)
+// is measured as the original's is.
 func markFastTail(segments []transcript.Segment, offsets []int, tail []tailWord, spoken, marked []bool, wholeTail bool) {
 	for end := len(tail); end > 0; {
 		s := tail[end-1].seg
@@ -586,27 +589,26 @@ func markFastTail(segments []transcript.Segment, offsets []int, tail []tailWord,
 		for start > 0 && tail[start-1].seg == s {
 			start--
 		}
-		if wholeTail {
-			left := end - start
-			for i := offsets[s+1] - 1; i >= offsets[s] && left > 0; i-- {
-				if spoken[i] {
-					marked[i] = true
-					left--
-				}
-			}
-			end = start
-			continue
-		}
 		prefix := strings.TrimSpace(segments[s].Text)
-		for k := end - 1; k >= start; k-- {
+		k := end - 1
+		for ; k >= start; k-- {
 			before, ok := strings.CutSuffix(prefix, tail[k].word)
 			if !ok {
 				break
 			}
 			prefix = strings.TrimRightFunc(before, unicode.IsSpace)
 		}
-		for i := offsets[s] + len(strings.Fields(prefix)); i < offsets[s+1]; i++ {
+		first := offsets[s] + len(strings.Fields(prefix))
+		for i := first; i < offsets[s+1]; i++ {
 			marked[i] = true
+		}
+		if wholeTail {
+			for i, left := first-1, k-start+1; i >= offsets[s] && left > 0; i-- {
+				if spoken[i] {
+					marked[i] = true
+					left--
+				}
+			}
 		}
 		end = start
 	}

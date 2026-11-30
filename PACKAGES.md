@@ -501,8 +501,8 @@ internal/
             duplicate segments or a timed fast tail. Each word counts once, even where
             findings overlap; a field with no letter or digit ("♪", "...") is not a
             word. It leans against the re-run: the original's looped 6-grams are filler
-            in it at any count, and its fast tail covers its last words even
-            unmatched. Report.Clean()
+            in it at any count, and each fast-tail entry its text doesn't match covers
+            one more of its last words. Report.Clean()
             drives the QAClean branch; the retranscribe queue = wph outliers +
             mid-chapter loops. Loud errors on manifest/transcript divergence,
             wrong-schema files, and an empty transcript set.

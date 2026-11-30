@@ -1,6 +1,7 @@
 package repair
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -415,6 +416,33 @@ func TestReadalongRepairWithFlaggedWords(t *testing.T) {
 	// ends in a full stop its timed words lack, so no suffix matches.
 	shortTail := transcript.Transcript{Segments: []transcript.Segment{tail.Segments[0]}}
 	shortTail.Segments[0].Text = " " + strings.Join(strings.Fields(tail.Segments[0].Text)[2:], " ") + "."
+	// whisper.cpp times punctuation as its own token, so twelve timed entries cover
+	// six words. A re-run that drops a repeated line and keeps the same fast tail
+	// is measured as the original is.
+	cppSeg := func(words []string, at, step float64) transcript.Segment {
+		s := transcript.Segment{Start: at}
+		for _, w := range words {
+			s.Text += " " + w + ","
+			s.Words = append(s.Words, transcript.Word{W: " " + w, Start: at, End: at + step}, transcript.Word{W: ",", Start: at + step, End: at + step})
+			at += step
+		}
+		s.End = at
+		return s
+	}
+	var cppSegs []transcript.Segment
+	for i := range 10 {
+		var line []string
+		for j := range 10 {
+			line = append(line, "w"+itoa(i*10+j+1))
+		}
+		cppSegs = append(cppSegs, cppSeg(line, float64(i)*4, 0.4))
+	}
+	once := cppSeg([]string{"once", "again"}, 40, 0.4)
+	cppEnd := cppSeg([]string{"z1", "z2", "z3", "z4"}, 41, 0.4)
+	burst := cppSeg([]string{"z5", "z6", "z7", "z8", "z9", "z10"}, 43, 0.01)
+	cppEnd.Text, cppEnd.Words, cppEnd.End = cppEnd.Text+burst.Text, append(cppEnd.Words, burst.Words...), burst.End
+	cppRepeated := transcript.Transcript{Segments: append(slices.Clone(cppSegs), once, once, once, cppEnd)}
+	cppRepaired := transcript.Transcript{Segments: append(slices.Clone(cppSegs), once, cppEnd)}
 	for _, tc := range []struct {
 		name     string
 		original transcript.Transcript
@@ -435,6 +463,7 @@ func TestReadalongRepairWithFlaggedWords(t *testing.T) {
 		{"loop kept under the threshold covers a dropped sentence", looped, 190, fourCopies, false},
 		{"loop gone, its sentence read once", looped, 190, sentenceOnce, true},
 		{"unmatched fast tail covers dropped words", tail, 12, shortTail, false},
+		{"whisper.cpp tokens, same fast tail, repeated line removed", cppRepeated, 60, cppRepaired, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original, fresh := ReadalongStats(tc.original, tc.fresh, tc.duration)
