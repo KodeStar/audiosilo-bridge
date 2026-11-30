@@ -1,8 +1,14 @@
 package pipeline
 
 import (
+	"context"
+	"errors"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/execfile"
@@ -113,6 +119,113 @@ func TestRetranscribeAChapterWithNoLength(t *testing.T) {
 				t.Fatal(err)
 			}
 			assertRetranscribeMetrics(t, res.Metrics, map[string]int{"retranscribed": 1, "adopted": tc.adopted, "kept": 1 - tc.adopted})
+		})
+	}
+}
+
+// TestClipAChapterWithNoLength: a clip repair of a chapter with no known length is cut to
+// the end its FLAC has, or else its transcript: a tail window from an end of 0 is the
+// chapter's first seconds, spliced in place of all of it.
+func TestClipAChapterWithNoLength(t *testing.T) {
+	loop, lastEnd := tailLoopTranscript(2)
+	// A segment every six words, so the window starts inside the chapter.
+	words := loop.Segments[0].Words
+	loop.Segments = nil
+	for six := range slices.Chunk(words, 6) {
+		seg := transcript.Segment{ID: len(loop.Segments), Start: six[0].Start, End: six[5].End, Words: six}
+		for _, w := range six {
+			seg.Text += w.W
+		}
+		loop.Segments = append(loop.Segments, seg)
+	}
+	for _, tc := range []struct {
+		name  string
+		plan  qa.PlanEntry
+		probe bool // the FLAC (60 s) can be measured
+		end   float64
+	}{
+		{"tail, its FLAC's", qa.PlanEntry{Action: qa.ActionTailClip}, true, 60},
+		{"tail, its transcript's", qa.PlanEntry{Action: qa.ActionTailClip}, false, lastEnd},
+		{"middle, past its transcript's", qa.PlanEntry{Action: qa.ActionMidClip, ClipStartSec: 12, ClipEndSec: 500}, false, lastEnd},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			writeQAManifest(t, work, map[int]float64{2: 0})
+			seedNormalized(t, work, loop)
+			seedFLACs(t, work, 2)
+			tc.plan.Chapter, tc.plan.Reason = 2, "loop"
+			seedPlan(t, work, tc.plan)
+			cfg := Config{DataDir: t.TempDir(), FFprobe: filepath.Join(work, "none"), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)}
+			if tc.probe {
+				cfg.FFprobe = fakeProbe(t)
+			}
+			exe := NewExecutor(cfg)
+			cutEnd := 0.0
+			exe.clipCutter = func(_ context.Context, _, dst string, start, dur float64) error {
+				cutEnd = start + dur
+				return os.WriteFile(dst, []byte("clip"), 0o644) //nolint:gosec // test artifact
+			}
+			res, err := exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work}, state.Retranscribing, scheduler.StageReport{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRetranscribeMetrics(t, res.Metrics, map[string]int{"clips_spliced": 1})
+			// A tail is cut with 2 s to spare.
+			if cutEnd < tc.end-0.01 || cutEnd > tc.end+2.01 {
+				t.Errorf("cut to %v s, want the chapter's end, %v", cutEnd, tc.end)
+			}
+			text, err := os.ReadFile(filepath.Join(work, transcript.RepairedDir, transcript.TextName(2))) //nolint:gosec // test path
+			if err != nil || (tc.plan.Action == qa.ActionTailClip && !strings.Contains(string(text), "alpha bravo")) {
+				t.Errorf("repaired text %q (%v), want its start kept", text, err)
+			}
+		})
+	}
+}
+
+// TestStoppedWhileMeasuring: a pause or cancel while a chapter's FLAC is measured stops the
+// stage; it is never taken for a FLAC that can't be measured (a sweep or an adopt
+// decision by the transcripts' lengths, which a resume wouldn't make again).
+func TestStoppedWhileMeasuring(t *testing.T) {
+	for _, tc := range []struct {
+		at   state.State
+		plan qa.PlanEntry
+	}{
+		{state.QASweep, qa.PlanEntry{Chapter: 1, Action: qa.ActionAccept, Reason: "fine"}},
+		{state.Retranscribing, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "loop"}},
+		{state.Retranscribing, qa.PlanEntry{Chapter: 2, Action: qa.ActionTailClip, Reason: "loop"}},
+	} {
+		t.Run(string(tc.at)+" "+string(tc.plan.Action), func(t *testing.T) {
+			work := t.TempDir()
+			writeQAManifest(t, work, map[int]float64{1: 6, 2: 0})
+			loop, _ := tailLoopTranscript(2)
+			writeQATranscript(t, work, 1, cleanSegs())
+			seedNormalized(t, work, loop)
+			seedFLACs(t, work, 2)
+			seedPlan(t, work, tc.plan)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			// The probe runs until the stop ends it.
+			probe := filepath.Join(t.TempDir(), "ffprobe")
+			started := probe + ".started"
+			if err := execfile.WriteFile(probe, []byte("#!/bin/sh\n: > '"+started+"'\nexec sleep 30\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				for !fileExists(started) && ctx.Err() == nil {
+					time.Sleep(5 * time.Millisecond)
+				}
+				cancel()
+			}()
+			fake := newFakeBackend()
+			exe := NewExecutor(Config{DB: openTestDB(t), DataDir: t.TempDir(), FFprobe: probe, ASR: fakeASR(fake), Fallback: scheduler.NewStubExecutor(0, 0)})
+			exe.clipCutter = func(context.Context, string, string, float64, float64) error { return nil }
+			_, err := exe.Execute(ctx, store.Book{ID: 1, WorkDir: work}, tc.at, scheduler.StageReport{})
+			if !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want the stop", err)
+			}
+			if scheduler.SentinelExists(work, string(tc.at)) || fileExists(filepath.Join(work, qa.ReportJSONName)) || fake.count(2) != 0 {
+				t.Error("the stage went on past the stop")
+			}
 		})
 	}
 }

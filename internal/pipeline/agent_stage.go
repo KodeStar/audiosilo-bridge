@@ -2148,11 +2148,7 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 	// 6-gram locator cannot reach a short repeat, and the adjudicator's recourse is to re-queue
 	// with an explicit clip_start_sec (or a mid_clip window).
 	if len(unlocatableChapters) > 0 && r.Note != nil {
-		noun := "chapters"
-		if len(unlocatableChapters) == 1 {
-			noun = "chapter"
-		}
-		r.Note(fmt.Sprintf("tail-clip could not locate a loop in %s %s - the adjudicator must supply clip_start_sec", noun, intsCSV(unlocatableChapters)))
+		r.Note(fmt.Sprintf("tail-clip could not locate a loop in %s - the adjudicator must supply clip_start_sec", namedChapters(unlocatableChapters)))
 	}
 
 	// Visibility: name each clip entry the dispatch pre-check rejected as out of range (its
@@ -2323,6 +2319,9 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	}
 	if durationSec <= 0 {
 		durationSec = e.flacLength(ctx, book.WorkDir, chapter)
+		if err := ctx.Err(); err != nil {
+			return false, err // stopped, not a FLAC that can't be measured
+		}
 	}
 	freshDir := filepath.Join(book.WorkDir, repair.RetranscribeDir)
 	if err := os.MkdirAll(freshDir, 0o750); err != nil {
@@ -2555,6 +2554,24 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 		}
 		return os.ReadFile(filepath.Join(outDir, asr.RawOutputName(clipPath))) //nolint:gosec // path derives from the book's work dir
 	}
+	// A length the manifest hasn't is measured: a tail located from an end of 0 is cut as
+	// the first seconds of the chapter, which the splice would put in place of all of it.
+	if req.ChapterEnd <= 0 {
+		if req.ChapterEnd = e.flacLength(ctx, book.WorkDir, chapter); req.ChapterEnd <= 0 {
+			req.ChapterEnd = transcript.LastEnd(origT)
+		}
+		if err := ctx.Err(); err != nil {
+			return repair.ClipResult{Chapter: chapter}, err // stopped, not a FLAC that can't be measured
+		}
+	}
+	// Clamp an over-long agent window to the chapter end: an end past EOF would leave an
+	// empty tail (no segment starts after it) and silently turn the interior splice into a
+	// tail-to-EOF one, discarding real narration the agent meant to keep. A degenerate
+	// clamped window (end <= start) surfaces as the ClipAndSpliceWindow validation error
+	// rather than a bad splice.
+	if req.ChapterEnd > 0 {
+		req.EndOverrideSec = min(req.EndOverrideSec, req.ChapterEnd)
+	}
 	req.WorkDir = book.WorkDir
 	req.Chapter = chapter
 	req.Transcript = origT
@@ -2602,14 +2619,6 @@ func (e *Executor) tailClipChapter(ctx context.Context, r scheduler.StageReport,
 // window comes from the plan entry's clip_start_sec/clip_end_sec (Validate guarantees
 // start>0 and end>start). chapterEnd rides on the request for parity with the tail path.
 func (e *Executor) midClipChapter(ctx context.Context, r scheduler.StageReport, setup ASRSetup, cut repair.ClipCutter, book store.Book, chapterEnd float64, chapter int, startSec, endSec float64, verdicts map[int]repair.TailVerdict) (repair.ClipResult, error) {
-	// Clamp an over-long agent window to the chapter end: an endSec past EOF would leave an
-	// empty tail (no segment starts after it) and silently turn the interior splice into a
-	// tail-to-EOF one, discarding real narration the agent meant to keep. ChapterEnd > 0
-	// here (from the manifest); a degenerate clamped window (end <= start) surfaces as the
-	// ClipAndSpliceWindow validation error rather than a bad splice.
-	if chapterEnd > 0 && endSec > chapterEnd {
-		endSec = chapterEnd
-	}
 	return e.clipChapter(ctx, r, setup, cut, book, chapter, verdicts, "mid-clip",
 		repair.ClipSpliceRequest{ChapterEnd: chapterEnd, StartOverrideSec: startSec, EndOverrideSec: endSec},
 		repair.ClipAndSpliceWindow)

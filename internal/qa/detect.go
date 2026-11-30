@@ -13,8 +13,8 @@ import (
 )
 
 // wphOutliers ports qa_sweep.py's words-per-hour outlier check. It considers every
-// chapter except chapter 0, computes each chapter's wph (words / hours, 0 when the
-// duration is unknown), and flags any chapter more than 2.5 SAMPLE standard
+// chapter except chapter 0, computes each chapter's wph (words / hours, 0 when it has
+// no length at all), and flags any chapter more than 2.5 SAMPLE standard
 // deviations from the book mean. It returns the chapter count (len(rows)), the mean
 // and sample stdev, and the flagged chapters in chapter order.
 func wphOutliers(docs []chapterDoc) (chapters int, mean, sd float64, outliers []WPHOutlier) {
