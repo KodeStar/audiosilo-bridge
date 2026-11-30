@@ -2399,13 +2399,18 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 // extension isn't .json, so no reader of transcripts-json/ takes it for a chapter.
 const unreadableSuffix = ".unreadable"
 
+// linkAside is os.Link for readChapterTranscript's keep-aside (a test stands in a
+// filesystem without hard links, SMB/CIFS and some NAS or FUSE shares).
+var linkAside = os.Link
+
 // readChapterTranscript reads a chapter's normalized transcript for a stage (the
 // original a repair is judged against, the words read-along aligns), stage naming
 // it in the error and the log. found is false only when there is none (the caller
 // decides what no transcript means). One that exists but can't be read is rebuilt
 // from the chapter's immutable raw layer the way sanitize derives it, the unreadable
-// file copied aside to chNNN.json.unreadable; when the raw can't be read or
-// normalized, or is incomplete, it fails and nothing is written.
+// file kept aside as chNNN.json.unreadable (a hard link, a copy where links aren't
+// supported); when the raw can't be read or normalized, or is incomplete, it fails
+// and nothing is written.
 func (e *Executor) readChapterTranscript(stage, workDir string, chapter int) (tr transcript.Transcript, found bool, err error) {
 	jsonDir := filepath.Join(workDir, transcript.JSONDir)
 	tr, oerr := transcript.ReadNormalized(jsonDir, chapter)
@@ -2434,9 +2439,9 @@ func (e *Executor) readChapterTranscript(stage, workDir string, chapter int) (tr
 	jsonPath := filepath.Join(jsonDir, transcript.JSONName(chapter))
 	aside := jsonPath + unreadableSuffix
 	_ = os.Remove(aside)
-	if lerr := os.Link(jsonPath, aside); lerr != nil {
+	if lerr := linkAside(jsonPath, aside); lerr != nil {
 		if err := fsutil.CopyFile(jsonPath, aside, 0o644); err != nil {
-			return fail(err)
+			return fail(fmt.Errorf("keep %s aside: link: %w; copy: %w", transcript.JSONName(chapter), lerr, err))
 		}
 	}
 	if err := writeChapterLayers(workDir, tr); err != nil {

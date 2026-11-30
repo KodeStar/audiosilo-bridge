@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/asr"
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/events"
+	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
 	"github.com/kodestar/audiosilo-bridge/internal/qa"
 	"github.com/kodestar/audiosilo-bridge/internal/repair"
 	"github.com/kodestar/audiosilo-bridge/internal/scheduler"
@@ -337,6 +339,51 @@ func TestRebuiltOriginalMatchesSanitize(t *testing.T) {
 	}
 	if b, err := os.ReadFile(jsonPath + unreadableSuffix); err != nil || string(b) != "{not json" {
 		t.Errorf("unreadable original not kept aside: %q (%v)", b, err)
+	}
+}
+
+// On a filesystem without hard links (SMB/CIFS) the unreadable original is copied
+// aside instead, and the rebuild still replaces chNNN.json; with the copy refused
+// too, nothing is rebuilt and the original stays where it was.
+func TestRebuildCopiesAsideWithoutHardLinks(t *testing.T) {
+	prev := linkAside
+	t.Cleanup(func() { linkAside = prev })
+	linkAside = func(oldname, newname string) error {
+		return &os.LinkError{Op: "link", Old: oldname, New: newname, Err: fsutil.UnsupportedLinkErrors[0]}
+	}
+	work := t.TempDir()
+	seedRaw(t, work, 2, rawChapter(" ORIGINAL KEEP ME", 1))
+	jsonPath := seedUnreadableJSON(t, work, 2)
+	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: ASRSetup{}, Fallback: scheduler.NewStubExecutor(0, 0)})
+	tr, found, err := exe.readChapterTranscript("retranscribing", work, 2)
+	if err != nil || !found || !strings.Contains(transcript.PlainText(tr), "ORIGINAL KEEP ME") {
+		t.Fatalf("readChapterTranscript = %q, found %v, %v", transcript.PlainText(tr), found, err)
+	}
+	if b, err := os.ReadFile(jsonPath + unreadableSuffix); err != nil || string(b) != "{not json" {
+		t.Errorf("unreadable original not copied aside: %q (%v)", b, err)
+	}
+	if got, err := transcript.ReadNormalized(filepath.Dir(jsonPath), 2); err != nil || !strings.Contains(transcript.PlainText(got), "ORIGINAL KEEP ME") {
+		t.Errorf("chapter transcript not rebuilt: %q (%v)", transcript.PlainText(got), err)
+	}
+
+	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+		return // root reads a mode-0 file (Windows has no mode 0), so the copy can't be refused
+	}
+	jsonPath = seedUnreadableJSON(t, work, 2)
+	if err := os.Remove(jsonPath + unreadableSuffix); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(jsonPath, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := exe.readChapterTranscript("retranscribing", work, 2); err == nil || !strings.Contains(err.Error(), "aside") {
+		t.Fatalf("err = %v, want the refused keep-aside named", err)
+	}
+	if err := os.Chmod(jsonPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(jsonPath); err != nil || string(b) != "{not json" {
+		t.Errorf("original replaced without a copy kept aside: %q (%v)", b, err)
 	}
 }
 
