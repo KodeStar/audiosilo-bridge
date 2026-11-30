@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2345,34 +2346,38 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 		return false, fmt.Errorf("retranscribing: normalize fresh chapter %d: %w", chapter, err)
 	}
 
+	// Only a chapter with no transcript is judged against an empty original. One
+	// that can't be read fails the stage: judged as empty, a worse fresh run (for a
+	// read-along, even an empty one) would replace the chapter's raw.
+	origT, oerr := transcript.ReadNormalized(filepath.Join(book.WorkDir, transcript.JSONDir), chapter)
+	if oerr != nil && !errors.Is(oerr, os.ErrNotExist) {
+		return false, fmt.Errorf("retranscribing: read chapter %d transcript: %w", chapter, oerr)
+	}
 	// A read-along keeps no loop for the word count's sake (Phase 3c-1); only its
 	// rule weighs the loop words.
 	readalongRule := book.Goal == state.GoalReadalong
-	stats := func(t transcript.Transcript) repair.AdoptStats {
-		text := transcript.PlainText(t)
-		s := repair.AdoptStats{Words: len(strings.Fields(text)), DurationSec: durationSec}
-		if readalongRule {
-			s.LoopWords = qa.ReadalongNoise(t)
-		}
-		return s
-	}
-	orig := repair.AdoptStats{DurationSec: durationSec}
-	if origT, oerr := transcript.ReadNormalized(filepath.Join(book.WorkDir, transcript.JSONDir), chapter); oerr == nil {
-		orig = stats(origT)
-	}
-	fresh := stats(freshT)
 	adopt := repair.AdoptFresh
+	plain := func(t transcript.Transcript) repair.AdoptStats {
+		return repair.AdoptStats{Words: len(strings.Fields(transcript.PlainText(t))), DurationSec: durationSec}
+	}
+	orig, fresh := plain(origT), plain(freshT)
 	if readalongRule {
 		adopt = repair.AdoptFreshReadalong
+		orig, fresh = repair.ReadalongStats(origT, freshT, durationSec)
 	}
-	decision := adopt(orig, fresh)
-	if !decision.Adopt {
-		return false, nil
+	rawPath := filepath.Join(book.WorkDir, transcript.RawDir, transcript.RawName(chapter))
+	if !adopt(orig, fresh).Adopt {
+		// A resumed stage finds a re-run it already adopted in the raw layer. The
+		// read-along rule leans against a re-run, so it can keep one identical to
+		// the original: adopt it again, a no-op re-derive.
+		current, _ := os.ReadFile(rawPath) //nolint:gosec // path derives from the book's work dir
+		if !readalongRule || !bytes.Equal(current, freshRaw) {
+			return false, nil
+		}
 	}
 
 	// Adopt: replace the immutable raw, re-derive the json/text layers, drop stale
 	// repaired/corrected for this chapter.
-	rawPath := filepath.Join(book.WorkDir, transcript.RawDir, transcript.RawName(chapter))
 	_ = os.Chmod(rawPath, 0o644) //nolint:gosec // lift the immutability guard to replace a re-transcribed chapter
 	if err := fsutil.WriteFileAtomic(rawPath, freshRaw, 0o644); err != nil {
 		return false, fmt.Errorf("retranscribing: replace raw chapter %d: %w", chapter, err)

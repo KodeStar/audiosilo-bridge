@@ -78,7 +78,8 @@ func repeatedRuns(docs []chapterDoc) []RepeatedRun {
 		if d.number == 0 {
 			continue
 		}
-		repeatedSegments(d.t.Segments, func(first transcript.Segment, count int) {
+		repeatedSegments(d.t.Segments, func(run []int) {
+			first := d.t.Segments[run[0]]
 			startT := first.Start // Python `segs[run_start].get("start", 0) or 0`; Start is always set here
 			pos := 0.0
 			if d.duration != 0 {
@@ -91,7 +92,7 @@ func repeatedRuns(docs []chapterDoc) []RepeatedRun {
 			out = append(out, RepeatedRun{
 				Chapter:  d.number,
 				Kind:     kind,
-				Length:   count,
+				Length:   len(run),
 				StartSec: startT,
 				Snippet:  TruncateRunes(first.Text, snippetLen),
 			})
@@ -101,25 +102,25 @@ func repeatedRuns(docs []chapterDoc) []RepeatedRun {
 }
 
 // repeatedSegments visits each consecutive run, ignoring empty timestamp records.
-func repeatedSegments(segments []transcript.Segment, visit func(transcript.Segment, int)) {
+// The run's segment indexes are only valid during the call.
+func repeatedSegments(segments []transcript.Segment, visit func([]int)) {
 	previous := ""
-	var first transcript.Segment
-	count := 0
-	for _, seg := range segments {
+	var run []int
+	for i, seg := range segments {
 		current := normalizeUnicode(seg.Text)
 		if current == "" {
 			continue
 		}
 		if current != previous {
-			if count >= repeatRunMin {
-				visit(first, count)
+			if len(run) >= repeatRunMin {
+				visit(run)
 			}
-			first, previous, count = seg, current, 0
+			previous, run = current, run[:0]
 		}
-		count++
+		run = append(run, i)
 	}
-	if count >= repeatRunMin {
-		visit(first, count)
+	if len(run) >= repeatRunMin {
+		visit(run)
 	}
 }
 
@@ -344,26 +345,7 @@ func locateMulti(d chapterDoc, normSegs []string, phrase string, count int, src 
 func tailRateOutliers(docs []chapterDoc) []TailRateHit {
 	out := make([]TailRateHit, 0)
 	for _, d := range docs {
-		type timed struct {
-			word       string
-			start, end float64
-		}
-		var ws []timed
-		for _, seg := range d.t.Segments {
-			for _, w := range seg.Words {
-				trimmed := strings.TrimSpace(w.W)
-				if trimmed == "" {
-					continue
-				}
-				ws = append(ws, timed{word: trimmed, start: w.Start, end: w.End})
-			}
-		}
-		if len(ws) < tailWords+tailSkipSlack {
-			continue
-		}
-		tail := ws[len(ws)-tailWords:]
-		span := math.Max(tail[len(tail)-1].end-tail[0].start, tailSpanFloor)
-		wps := float64(tailWords) / span
+		tail, span, wps := chapterTail(d.t)
 		if wps > tailMaxWPS {
 			words := make([]string, len(tail))
 			for i, w := range tail {
@@ -381,6 +363,34 @@ func tailRateOutliers(docs []chapterDoc) []TailRateHit {
 	return out
 }
 
+// tailWord is one non-empty timed word and the segment it came from.
+type tailWord struct {
+	word       string
+	start, end float64
+	seg        int
+}
+
+// chapterTail returns a chapter's final tailWords timed words, their span and
+// their rate. A chapter too short to judge returns no tail and a zero rate.
+func chapterTail(t transcript.Transcript) (tail []tailWord, span, wps float64) {
+	var ws []tailWord
+	for s, seg := range t.Segments {
+		for _, w := range seg.Words {
+			trimmed := strings.TrimSpace(w.W)
+			if trimmed == "" {
+				continue
+			}
+			ws = append(ws, tailWord{word: trimmed, start: w.Start, end: w.End, seg: s})
+		}
+	}
+	if len(ws) < tailWords+tailSkipSlack {
+		return nil, 0, 0
+	}
+	tail = ws[len(ws)-tailWords:]
+	span = math.Max(tail[len(tail)-1].end-tail[0].start, tailSpanFloor)
+	return tail, span, float64(tailWords) / span
+}
+
 // --- shared tokenization + n-gram helpers ---
 
 // normalizeUnicode ports qa_sweep.py's normalize: lowercase every letter/digit,
@@ -391,7 +401,7 @@ func normalizeUnicode(s string) string {
 	var b strings.Builder
 	for _, r := range s {
 		switch {
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
+		case isWordRune(r):
 			b.WriteRune(unicode.ToLower(r))
 		case unicode.IsSpace(r):
 			b.WriteRune(r)
@@ -421,34 +431,30 @@ func normalizeASCII(s string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
-// loopWords is how many of text's words lie inside a 6-gram loop: covered by an
-// occurrence of any 6-gram (over its Unicode-normalized words) repeated at least 5
-// times, cross_segment_scan.py's "not natural prose" threshold. A read-along's
-// adoption rule weighs it (repair.AdoptFreshReadalong): a loop's words are noise.
-// It counts text's own (whitespace-separated) words, the unit AdoptStats.Words
-// counts in: normalizing splits "don't" or "well-known" into two tokens, and
-// counting tokens would make a loop of them more words than the text has,
-// shrinking the narration a fresh run is held to.
-func loopWords(text string) int {
+// markLoopWords marks the text words covered by repeated 6-grams, or by any
+// 6-gram in also, and returns the 6-grams that repeated. A contraction can supply
+// two normalized tokens but still contributes only one text word.
+func markLoopWords(words []string, marked []bool, also map[string]bool) map[string]bool {
 	var toks []string
 	var owner []int // the text word each token came from
-	for i, w := range strings.Fields(text) {
+	for i, w := range words {
 		for _, tok := range strings.Fields(normalizeUnicode(w)) {
 			toks = append(toks, tok)
 			owner = append(owner, i)
 		}
 	}
-	n, last := 0, -1
-	for k, hit := range loopCoverage(toks) {
-		if hit && owner[k] != last {
-			n++
-			last = owner[k]
+	covered, looped := loopCoverage(toks, also)
+	for k, hit := range covered {
+		if hit {
+			marked[owner[k]] = true
 		}
 	}
-	return n
+	return looped
 }
 
-func loopCoverage(toks []string) []bool {
+// loopCoverage marks the tokens covered by a 6-gram repeated crossThreshold
+// times, or by any 6-gram in also, and returns the 6-grams that repeated.
+func loopCoverage(toks []string, also map[string]bool) ([]bool, map[string]bool) {
 	keys := make([]string, max(0, len(toks)-gramSize+1))
 	counts := make(map[string]int, len(keys))
 	for i := range keys {
@@ -456,14 +462,18 @@ func loopCoverage(toks []string) []bool {
 		counts[keys[i]]++
 	}
 	covered := make([]bool, len(toks))
+	looped := map[string]bool{}
 	for i, key := range keys {
 		if counts[key] >= crossThreshold {
+			looped[key] = true
+		}
+		if looped[key] || also[key] {
 			for k := i; k < i+gramSize; k++ {
 				covered[k] = true
 			}
 		}
 	}
-	return covered
+	return covered, looped
 }
 
 // LoopSpans locates contiguous stretches of repeated words. A refrain separated by
@@ -478,7 +488,7 @@ func LoopSpans(t transcript.Transcript) [][2]float64 {
 			segments = append(segments, i)
 		}
 	}
-	covered := loopCoverage(tokens)
+	covered, _ := loopCoverage(tokens, nil)
 	var spans [][2]float64
 	for i := 0; i < len(covered); {
 		if !covered[i] {
@@ -496,20 +506,111 @@ func LoopSpans(t transcript.Transcript) [][2]float64 {
 	return spans
 }
 
-// ReadalongNoise counts suspected filler for the adoption check. Short repeated
-// segments and the final burst of a fast tail can escape the 6-gram detector.
-// Use the largest signal because the detectors can cover the same words.
-func ReadalongNoise(t transcript.Transcript) int {
-	text := transcript.PlainText(t)
-	duplicateWords := 0
-	repeatedSegments(t.Segments, func(first transcript.Segment, count int) {
-		duplicateWords += (count - 1) * len(strings.Fields(first.Text))
-	})
-	noise := max(duplicateWords, loopWords(text))
-	if len(tailRateOutliers([]chapterDoc{{t: t}})) > 0 {
-		noise = max(noise, tailWords)
+// ReadalongCounts measures a chapter in text words. Noise is the union of all
+// findings. DuplicatesAndTail counts only duplicate copies and timed tail words,
+// which can inflate the chapter's apparent narration rate.
+type ReadalongCounts struct {
+	Words, Noise, DuplicatesAndTail int
+}
+
+// CountReadalongRepair measures a chapter's original and its re-run. Where the
+// evidence can't settle a word it leans against the re-run, which must not be
+// able to pass leftover filler off as the narration it dropped: a 6-gram the
+// original looped on is filler in the re-run at any count, and a re-run's fast
+// tail covers its last words even where the timed words don't match the text.
+func CountReadalongRepair(original, fresh transcript.Transcript) (orig, rerun ReadalongCounts) {
+	orig, looped := countReadalong(original, nil, false)
+	rerun, _ = countReadalong(fresh, looped, true)
+	return orig, rerun
+}
+
+// countReadalong counts t's words and findings, treating any 6-gram in also as a
+// loop and, with wholeTail, a fast tail's unmatched timed words as its last spoken
+// words. It returns the 6-grams that repeated in t. A field with no letter or digit
+// ("♪", "...") is not a word: no detector can flag it (the repeat check even skips
+// such segments), so counting it would let a re-run's symbols stand in for
+// narration it dropped.
+func countReadalong(t transcript.Transcript, also map[string]bool, wholeTail bool) (ReadalongCounts, map[string]bool) {
+	var words []string
+	offsets := make([]int, len(t.Segments)+1)
+	for i, seg := range t.Segments {
+		words = append(words, strings.Fields(seg.Text)...)
+		offsets[i+1] = len(words)
 	}
-	return min(noise, len(strings.Fields(text)))
+	spoken := make([]bool, len(words))
+	for i, w := range words {
+		spoken[i] = strings.IndexFunc(w, isWordRune) >= 0
+	}
+	marked := make([]bool, len(words))
+	repeatedSegments(t.Segments, func(run []int) {
+		for _, s := range run[1:] {
+			for i := offsets[s]; i < offsets[s+1]; i++ {
+				marked[i] = true
+			}
+		}
+	})
+	tail, _, wps := chapterTail(t)
+	counts := ReadalongCounts{Words: countSpoken(spoken, spoken)}
+	if wps > tailMaxWPS {
+		markFastTail(t.Segments, offsets, tail, spoken, marked, wholeTail)
+	}
+	counts.DuplicatesAndTail = countSpoken(marked, spoken)
+	looped := markLoopWords(words, marked, also)
+	counts.Noise = countSpoken(marked, spoken)
+	return counts, looped
+}
+
+// isWordRune is a rune normalizeUnicode keeps: a letter or a digit.
+func isWordRune(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+
+// countSpoken counts the marked words that are words, not symbols.
+func countSpoken(marked, spoken []bool) int {
+	count := 0
+	for i, hit := range marked {
+		if hit && spoken[i] {
+			count++
+		}
+	}
+	return count
+}
+
+// markFastTail maps the timed tail to the text it covers. A backend can split a
+// word into several tokens or omit timings for a whole segment. Only a matched
+// suffix of complete text words can justify a shorter re-run. With wholeTail each
+// tail entry the text doesn't match also marks one more of the segment's last
+// spoken words, so a re-run's unmatched tail still covers its last words while a
+// matched one (whisper.cpp's separate punctuation and sub-word tokens included)
+// is measured as the original's is.
+func markFastTail(segments []transcript.Segment, offsets []int, tail []tailWord, spoken, marked []bool, wholeTail bool) {
+	for end := len(tail); end > 0; {
+		s := tail[end-1].seg
+		start := end
+		for start > 0 && tail[start-1].seg == s {
+			start--
+		}
+		prefix := strings.TrimSpace(segments[s].Text)
+		k := end - 1
+		for ; k >= start; k-- {
+			before, ok := strings.CutSuffix(prefix, tail[k].word)
+			if !ok {
+				break
+			}
+			prefix = strings.TrimRightFunc(before, unicode.IsSpace)
+		}
+		first := offsets[s] + len(strings.Fields(prefix))
+		for i := first; i < offsets[s+1]; i++ {
+			marked[i] = true
+		}
+		if wholeTail {
+			for i, left := first-1, k-start+1; i >= offsets[s] && left > 0; i-- {
+				if spoken[i] {
+					marked[i] = true
+					left--
+				}
+			}
+		}
+		end = start
+	}
 }
 
 // TopGram returns the most common 6-gram in toks and its count, breaking ties by

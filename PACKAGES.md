@@ -496,9 +496,13 @@ internal/
             Reads transcripts-json/ (+ transcripts-repaired/ for multi-loop); writes
             qa_report.json (stable enum contract for the M5 adjudicator/UI) +
             qa_report.md (byte-compatible with the Python report). LoopSpans locates
-            separate runs in a chapter for the read-along heal. ReadalongNoise counts
-            suspect words from 6-grams, short repeated segments and fast tails, in the
-            text's own words (a normalized "don't" is two tokens, one word). Report.Clean()
+            separate runs in a chapter for the read-along heal. CountReadalongRepair
+            counts an original's and its re-run's text words covered by 6-grams,
+            duplicate segments or a timed fast tail. Each word counts once, even where
+            findings overlap; a field with no letter or digit ("♪", "...") is not a
+            word. It leans against the re-run: the original's looped 6-grams are filler
+            in it at any count, and each fast-tail entry its text doesn't match covers
+            one more of its last words. Report.Clean()
             drives the QAClean branch; the retranscribe queue = wph outliers +
             mid-chapter loops. Loud errors on manifest/transcript divergence,
             wrong-schema files, and an empty transcript set.
@@ -641,10 +645,12 @@ internal/
             transcripts-repaired/ + repairs.log/tail_verdicts.json) and AdoptFresh
             (never-blindly-adopt full-chapter plausibility). AdoptFreshReadalong is goal
             readalong's rule (Phase 3c-1). It rejects a crammed fresh run, a collapse
-            from a narration-rate original, or increased filler. A clean original must
-            retain its word count. With filler it may lose no more of the words outside
-            it than the filler found, and at most 20% of them.
-            Sparse originals and unknown durations are judged by the available word counts.
+            from a narration-rate original, or increased filler (a fast tail is filler
+            like a loop, on either side). The fresh transcript must keep at least as
+            many words outside the findings as the original (ReadalongStats, both
+            measured by qa.CountReadalongRepair). Duplicate copies and timed tail words
+            are discounted when judging whether the original was sparse. With unknown
+            duration the counts decide.
             The full-chapter and clip machinery use an injected
             ClipCutter (ffmpeg) + a Transcribe func so it stays unit-testable. The
             re-transcription (full-chapter AND clip) runs NoContext (asr.Job.NoContext)

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -447,7 +448,7 @@ func TestTailRateFlagsCrammedTailOthersMiss(t *testing.T) {
 	words[len(words)-1] = wd("art", 100.15, 100.16)
 	doc := tailDoc(3, words)
 
-	if noise := ReadalongNoise(doc.t); noise < tailWords {
+	if noise := readalongCounts(doc.t).Noise; noise < tailWords {
 		t.Fatalf("fast-tail noise %d", noise)
 	}
 	tails := tailRateOutliers([]chapterDoc{doc})
@@ -682,10 +683,70 @@ func TestReadalongLoopSpans(t *testing.T) {
 	}
 }
 
-func TestReadalongNoiseShortRepeatedRun(t *testing.T) {
+// readalongCounts measures one transcript's detector evidence on its own, as
+// CountReadalongRepair measures an original.
+func readalongCounts(t transcript.Transcript) ReadalongCounts {
+	counts, _ := countReadalong(t, nil, false)
+	return counts
+}
+
+func TestReadalongCountsShortRepeatedRun(t *testing.T) {
 	tr := transcript.Transcript{Segments: []transcript.Segment{seg(0, 0, 1, "Once again"), seg(1, 1, 2, "Once again"), seg(2, 2, 3, "Once again")}}
-	if got := ReadalongNoise(tr); got != 4 {
-		t.Fatalf("noise %d", got)
+	if got := readalongCounts(tr); got != (ReadalongCounts{Words: 6, Noise: 4, DuplicatesAndTail: 4}) {
+		t.Fatalf("word counts %+v", got)
+	}
+}
+
+// A symbol is not a word: no detector can flag it, so it never counts as narration.
+func TestReadalongCountsSkipsSymbols(t *testing.T) {
+	tr := transcript.Transcript{Segments: []transcript.Segment{
+		{Text: " He ran - on ..."}, {Text: " ♪ ♪"}, {Text: " ♪ ♪"}, {Text: " ♪ ♪"},
+		{Text: " Once again"}, {Text: " Once again ♪"}, {Text: " Once again"},
+	}}
+	if got := readalongCounts(tr); got != (ReadalongCounts{Words: 9, Noise: 4, DuplicatesAndTail: 4}) {
+		t.Fatalf("word counts %+v", got)
+	}
+}
+
+func TestReadalongCountsCoverage(t *testing.T) {
+	var timed []transcript.Word
+	for i, word := range strings.Fields(distinctTokens(17)) {
+		timed = append(timed, wd(word, float64(i)/10, float64(i+1)/10))
+	}
+	tail := tailDoc(1, timed).t.Segments[0]
+	loop := slices.Clone(timed)
+	for i := 5; i < len(loop); i++ {
+		loop[i] = wd("again", 5, 5.1)
+	}
+	// The last twelve timed entries start inside the fifth text word.
+	subwords := tail
+	subwords.Text = "w0 w1 w2 w3 w4w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16"
+	unmatched := tail
+	unmatched.Text += " without timings"
+	for _, tc := range []struct {
+		name string
+		segs []transcript.Segment
+		want int
+	}{
+		{"repeat and separate fast tail", []transcript.Segment{
+			{Text: " again"}, {Text: " again"}, {Text: " again"}, tail,
+		}, 2 + tailWords},
+		{"copies with different word breaks", []transcript.Segment{
+			{Text: " far-off"}, {}, {Text: " far off"}, {Text: " far off"},
+		}, 4},
+		{"first copy has more word breaks", []transcript.Segment{
+			{Text: " far off"}, {Text: " far-off"}, {Text: " far-off"},
+		}, 2},
+		{"overlapping fast tail and six-gram", tailDoc(1, loop).t.Segments, tailWords},
+		{"tail starts inside a word", []transcript.Segment{subwords}, tailWords - 1},
+		{"untimed segment after the fast tail", []transcript.Segment{tail, {Text: " last line"}}, tailWords},
+		{"timed entries do not match the text suffix", []transcript.Segment{unmatched}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := readalongCounts(transcript.Transcript{Segments: tc.segs}).Noise; got != tc.want {
+				t.Errorf("noise = %d, want %d", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -735,9 +796,8 @@ func TestRunLoudErrors(t *testing.T) {
 	})
 }
 
-// loopWords counts the words a 6-gram repeated 5 or more times covers: a run of
-// one word, a looped phrase, none in prose, and a phrase said four times only.
-func TestLoopWordsCount(t *testing.T) {
+// A repeated 6-gram covers the text words that supplied its normalized tokens.
+func TestReadalongCountsLoops(t *testing.T) {
 	prose := "Buck did not read the newspapers, or he would have known that trouble was brewing."
 	for _, c := range []struct {
 		name string
@@ -752,7 +812,8 @@ func TestLoopWordsCount(t *testing.T) {
 		{"a phrase said four times", prose + strings.Repeat(" and the dogs ran on", 4), 0},
 		{"empty", "", 0},
 	} {
-		if got := loopWords(c.text); got != c.want {
+		tr := transcript.Transcript{Segments: []transcript.Segment{{Text: c.text}}}
+		if got := readalongCounts(tr).Noise; got != c.want {
 			t.Errorf("%s: %d, want %d", c.name, got, c.want)
 		}
 	}

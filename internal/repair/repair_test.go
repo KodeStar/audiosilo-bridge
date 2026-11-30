@@ -1,6 +1,7 @@
 package repair
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -375,13 +376,114 @@ func TestAdoptFreshReadalong(t *testing.T) {
 		{"fresh loops more", AdoptStats{Words: 3400, LoopWords: 10, DurationSec: dur}, AdoptStats{Words: 3500, LoopWords: 600, DurationSec: dur}, false},
 		{"fresh collapsed", cotw, AdoptStats{Words: 1200, DurationSec: dur}, false},
 		{"fresh dropped narration a clean original had", clean, AdoptStats{Words: 2000, DurationSec: dur}, false},
-		// A little filler allows that many words lost, never a fifth of the chapter.
+		// A small burst cannot account for a chapter losing a tenth of its words.
 		{"fast-tail original, fresh dropped a tenth", AdoptStats{Words: 3412, LoopWords: 12, DurationSec: dur}, AdoptStats{Words: 3100, DurationSec: dur}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := AdoptFreshReadalong(c.original, c.fresh)
 			if d.Adopt != c.wantAdopt || d.Reason == "" {
 				t.Errorf("Adopt = %v (%q), want %v", d.Adopt, d.Reason, c.wantAdopt)
+			}
+		})
+	}
+}
+
+func TestReadalongRepairWithFlaggedWords(t *testing.T) {
+	hyphenated := transcript.Transcript{Segments: []transcript.Segment{
+		{Text: " The chapter ends."}, {Text: " One-by-one."}, {Text: " One by one."}, {Text: " One by one."},
+	}}
+	firstReading := transcript.Transcript{Segments: hyphenated.Segments[:2]}
+	copies := loopTokens(8, []string{"again"}, 3, 3, 0.2)
+	repeated := buildTranscript(1, 1, copies)
+	oneCopy := buildTranscript(1, 9, copies[:9])
+	tail := buildTranscript(1, 17, loopTokens(17, nil, 0, 0, 0))
+	for i := 5; i < 17; i++ {
+		tail.Segments[0].Words[i].Start = 5
+		tail.Segments[0].Words[i].End = 5.1
+	}
+	unmatched := transcript.Transcript{Segments: []transcript.Segment{tail.Segments[0]}}
+	unmatched.Segments[0].Text += " last line"
+	clean := func(words int) transcript.Transcript {
+		return buildTranscript(1, words, loopTokens(words, nil, 0, 0, 0))
+	}
+	// A loop of a 6-word phrase after 324 narration words. A re-run that keeps
+	// four copies, under the loop threshold, must not count them as narration.
+	phrase := []string{"and", "the", "dogs", "ran", "on", "again"}
+	looped := buildTranscript(1, 10, loopTokens(324, phrase, 50, 100, 0.3))
+	fourCopies := buildTranscript(1, 10, loopTokens(300, phrase, 4, 100, 0.3))
+	sentenceOnce := buildTranscript(1, 10, loopTokens(324, phrase, 1, 100, 0.3))
+	// A clean reading whose final twelve timestamps are squeezed. Its tail is
+	// filler like a loop: adopted over a loop that replaced narration it read,
+	// kept against an original it adds filler to.
+	squeezed := func(toks []tok) transcript.Transcript {
+		toks = slices.Clone(toks)
+		for i := len(toks) - 12; i < len(toks); i++ {
+			at := toks[len(toks)-13].end + float64(i-len(toks)+12)*0.01
+			toks[i].start, toks[i].end = at, at+0.01
+		}
+		return buildTranscript(1, 10, toks)
+	}
+	recovered := squeezed(loopTokens(340, phrase, 1, 110, 0.3))
+	sentenceSqueezed := squeezed(loopTokens(324, phrase, 1, 100, 0.3))
+	// A re-run with the same fast tail whose text drops two narration words and
+	// ends in a full stop its timed words lack, so no suffix matches.
+	shortTail := transcript.Transcript{Segments: []transcript.Segment{tail.Segments[0]}}
+	shortTail.Segments[0].Text = " " + strings.Join(strings.Fields(tail.Segments[0].Text)[2:], " ") + "."
+	// whisper.cpp times punctuation as its own token, so twelve timed entries cover
+	// six words. A re-run that drops a repeated line and keeps the same fast tail
+	// is measured as the original is.
+	cppSeg := func(words []string, at, step float64) transcript.Segment {
+		s := transcript.Segment{Start: at}
+		for _, w := range words {
+			s.Text += " " + w + ","
+			s.Words = append(s.Words, transcript.Word{W: " " + w, Start: at, End: at + step}, transcript.Word{W: ",", Start: at + step, End: at + step})
+			at += step
+		}
+		s.End = at
+		return s
+	}
+	var cppSegs []transcript.Segment
+	for i := range 10 {
+		var line []string
+		for j := range 10 {
+			line = append(line, "w"+itoa(i*10+j+1))
+		}
+		cppSegs = append(cppSegs, cppSeg(line, float64(i)*4, 0.4))
+	}
+	once := cppSeg([]string{"once", "again"}, 40, 0.4)
+	cppEnd := cppSeg([]string{"z1", "z2", "z3", "z4"}, 41, 0.4)
+	burst := cppSeg([]string{"z5", "z6", "z7", "z8", "z9", "z10"}, 43, 0.01)
+	cppEnd.Text, cppEnd.Words, cppEnd.End = cppEnd.Text+burst.Text, append(cppEnd.Words, burst.Words...), burst.End
+	cppRepeated := transcript.Transcript{Segments: append(slices.Clone(cppSegs), once, once, once, cppEnd)}
+	cppRepaired := transcript.Transcript{Segments: append(slices.Clone(cppSegs), once, cppEnd)}
+	for _, tc := range []struct {
+		name     string
+		original transcript.Transcript
+		duration float64
+		fresh    transcript.Transcript
+		want     bool
+	}{
+		{"normalized repeats with different word breaks", hyphenated, 3, firstReading, true},
+		{"repeated segments removed", repeated, 6, oneCopy, true},
+		{"repeated segments and one narration word lost", repeated, 6, clean(8), false},
+		{"music with a repeated line", repeated, 9, oneCopy, true},
+		{"music with a fast tail", tail, 12, clean(5), true},
+		{"new fast tail with unmatched timings", repeated, 12, unmatched, false},
+		{"fast tail and one narration word lost", tail, 12, clean(4), false},
+		{"silence between words, one narration word lost", repeated, 60, clean(8), false},
+		{"unknown duration, clean repeat repair", repeated, 0, oneCopy, true},
+		{"unknown duration, one narration word lost", repeated, 0, clean(8), false},
+		{"loop kept under the threshold covers a dropped sentence", looped, 190, fourCopies, false},
+		{"loop gone, its sentence read once", looped, 190, sentenceOnce, true},
+		{"unmatched fast tail covers dropped words", tail, 12, shortTail, false},
+		{"whisper.cpp tokens, same fast tail, repeated line removed", cppRepeated, 60, cppRepaired, true},
+		{"loop gone, its narration read, final timestamps squeezed", looped, 190, recovered, true},
+		{"loop-free original, same reading with squeezed final timestamps", sentenceOnce, 190, sentenceSqueezed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original, fresh := ReadalongStats(tc.original, tc.fresh, tc.duration)
+			if d := AdoptFreshReadalong(original, fresh); d.Adopt != tc.want {
+				t.Errorf("adopt = %v (%s), want %v", d.Adopt, d.Reason, tc.want)
 			}
 		})
 	}
