@@ -926,6 +926,9 @@ func collectArtifactStatuses(book store.Book, runs []store.StageRun, validate fu
 			reason = "sentinel JSON is invalid or its stage/runs/timestamp fields do not match"
 		}
 		out = append(out, ArtifactStatus{Stage: r.Stage, StageRunID: r.ID, Path: path, Valid: valid, Reason: reason})
+		if sentinel.Result.TranscriptsLost {
+			continue // the sweep sent the book back for a lost chapter and swept nothing: no report
+		}
 		for _, rel := range requiredArtifacts[r.Stage] {
 			p := filepath.Join(book.WorkDir, rel)
 			ok, why := validate(p)

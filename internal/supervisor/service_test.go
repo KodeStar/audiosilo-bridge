@@ -14,6 +14,7 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/agent"
 	"github.com/kodestar/audiosilo-bridge/internal/config"
 	"github.com/kodestar/audiosilo-bridge/internal/pricing"
+	"github.com/kodestar/audiosilo-bridge/internal/scheduler"
 	"github.com/kodestar/audiosilo-bridge/internal/state"
 	"github.com/kodestar/audiosilo-bridge/internal/store"
 )
@@ -678,6 +679,32 @@ func TestArtifactStatusIgnoresSentinelRemovedForCurrentStageRerun(t *testing.T) 
 	statuses := artifactStatuses(store.Book{State: "auditing", WorkDir: work}, runs)
 	if len(statuses) != 0 {
 		t.Fatalf("current audit rerun reported its intentionally absent sentinel: %+v", statuses)
+	}
+}
+
+// A sweep that sent the book back for a lost chapter swept nothing, so it wrote no
+// report: with the book at asr again that is no broken artifact (a rerun of the sweep
+// would stop the transcription). A sweep that did finish still owes its report.
+func TestArtifactStatusOfASweepThatSentTheBookBack(t *testing.T) {
+	ok := true
+	for _, lost := range []bool{true, false} {
+		work := t.TempDir()
+		if err := scheduler.WriteSentinel(work, "qa_sweep", scheduler.StageResult{TranscriptsLost: lost}); err != nil {
+			t.Fatal(err)
+		}
+		runs := []store.StageRun{
+			{ID: 7, Stage: "qa_sweep", FinishedAt: "2026-07-19T09:50:07Z", Ok: &ok},
+			{ID: 9, Stage: "asr", StartedAt: "2026-07-19T09:52:25Z"},
+		}
+		invalid := 0
+		for _, s := range artifactStatuses(store.Book{State: "asr", WorkDir: work}, runs) {
+			if !s.Valid {
+				invalid++
+			}
+		}
+		if want := map[bool]int{true: 0, false: 1}[lost]; invalid != want {
+			t.Errorf("lost %v: %d invalid artifacts, want %d", lost, invalid, want)
+		}
 	}
 }
 
