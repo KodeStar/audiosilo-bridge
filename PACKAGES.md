@@ -2238,9 +2238,14 @@ internal/
             Phase 2b: Status.Setup (the setup checklist, plan D1) is sent ONLY
             after a reply's StatusReply.Accepts lists "setup" (Accepting; an older
             server would refuse an unknown field); app kicks a beat when it first
-            appears, resends once without it on a 400, then ignores accepts for an
+            appears, resends without it on a 400, then ignores accepts for it for an
             hour, and resets that on every pair or unpair.
-            The optional internet_reachable boolean follows the same negotiation.
+            The optional internet_reachable boolean follows the same negotiation,
+            each field with its own hour (bridge#170): the server's 400 doesn't name
+            the field, so with both sent the beat goes again without setup, then
+            without internet_reachable, then plain (dropOptional); a refused setup
+            block never stops the connectivity report. A non-400 on a retry turns
+            nothing off.
             Podcast and LibriVox public dials supply evidence. A failed connection
             or DNS lookup triggers an independent public TCP check on the next beat
             (connectivity.go: the configured metadata host and archive.org side by

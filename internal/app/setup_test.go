@@ -32,12 +32,14 @@ import (
 // (no accepts, and its decoder refuses the setup field it doesn't know), "new"
 // (accepts setup), "refusing" (lists setup, then refuses a beat carrying it).
 // internet adds internet_reachable to accepts; refuseInternet refuses a beat
-// carrying it (a downgrade).
+// carrying it (a downgrade). failAt answers the beat at an index (counting
+// from 0) with that status instead (a passing fault).
 type setupServer struct {
 	kind           string
 	claimPriority  bool
 	internet       bool
 	refuseInternet bool
+	failAt         map[int]int
 	mu             sync.Mutex
 	beats          []map[string]json.RawMessage
 	codes          []int
@@ -61,6 +63,9 @@ func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		code = http.StatusBadRequest
 	}
 	f.mu.Lock()
+	if c, ok := f.failAt[len(f.beats)]; ok {
+		code = c
+	}
 	f.beats = append(f.beats, body)
 	f.codes = append(f.codes, code)
 	claimPriority := f.claimPriority
@@ -657,7 +662,9 @@ func TestHeartbeatInternetReachable(t *testing.T) {
 		{"accepted", "new", true, false, []string{"", "", "true", "false", "true"}, []bool{true, true, true}},
 		{"older server", "new", false, false, []string{"", "", "", "", ""}, []bool{false, false, false}},
 		{"server with no accepts", "old", false, false, []string{"", "", "", "", ""}, []bool{false, false, false}},
-		{"downgrade", "new", true, true, []string{"", "", "true", "", "", ""}, []bool{true, false, false}},
+		// The beat refused with both goes again without setup (refused too),
+		// then without internet_reachable (taken): only that field stays off.
+		{"downgrade", "new", true, true, []string{"", "", "true", "true", "", "", ""}, []bool{true, false, false}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &setupServer{kind: tc.kind, internet: tc.accept, refuseInternet: tc.refuse}
@@ -760,5 +767,63 @@ func TestInternetCheckAddressesFollowTheMetadataSetting(t *testing.T) {
 		if got := internetCheckAddresses(in); !slices.Equal(got, want) {
 			t.Errorf("internetCheckAddresses(%q) = %v, want %v", in, got, want)
 		}
+	}
+}
+
+// bridge#170: a server that refuses the setup block but takes
+// internet_reachable gets the connectivity report on every later beat, an
+// outage's `false` too: each optional field is refused on its own.
+func TestHeartbeatRefusedSetupKeepsInternetReachable(t *testing.T) {
+	f := &setupServer{kind: "refusing", internet: true}
+	b, ctx := pairedBridge(t, f)
+	b.internet.check = func(context.Context) bool { return false }
+	b.beat(ctx) // accepts listed
+	drainKick(b)
+	b.internetDial(true)
+	drainKick(b)
+	b.beat(ctx) // setup and true: 400, then taken without setup
+	b.internetDial(false)
+	drainKick(b)
+	b.beat(ctx)
+	with, codes := f.sent()
+	f.mu.Lock()
+	var internet []string
+	for _, beat := range f.beats {
+		internet = append(internet, string(beat["internet_reachable"]))
+	}
+	f.mu.Unlock()
+	if !slices.Equal(with, []bool{false, true, false, false}) || !slices.Equal(internet, []string{"", "true", "true", "false"}) ||
+		!slices.Equal(codes, []int{200, 400, 200, 200}) {
+		t.Fatalf("setup %v, internet %v, codes %v", with, internet, codes)
+	}
+	b.mu.Lock()
+	setupAt, internetAt, accepts := b.setupRefusedAt, b.internetRefusedAt, b.acceptsInternet
+	b.mu.Unlock()
+	if setupAt.IsZero() || !internetAt.IsZero() || !accepts {
+		t.Fatalf("setup refused at %v, internet refused at %v, accepts internet %t", setupAt, internetAt, accepts)
+	}
+}
+
+// A passing fault while a refused beat goes again without one field says
+// nothing about the fields: neither is turned off, and the next beat sends
+// both again.
+func TestHeartbeatRefusalThenAFaultTurnsNothingOff(t *testing.T) {
+	f := &setupServer{kind: "refusing", internet: true, failAt: map[int]int{2: http.StatusInternalServerError}}
+	b, ctx := pairedBridge(t, f)
+	b.internet.check = func(context.Context) bool { return false }
+	b.beat(ctx) // accepts listed
+	drainKick(b)
+	b.internetDial(true)
+	drainKick(b)
+	b.beat(ctx) // setup and true: 400, then without setup: 500
+	with, codes := f.sent()
+	if !slices.Equal(with, []bool{false, true, false}) || !slices.Equal(codes, []int{200, 400, 500}) {
+		t.Fatalf("setup %v, codes %v", with, codes)
+	}
+	b.mu.Lock()
+	setupAt, internetAt, accepts, beatErr := b.setupRefusedAt, b.internetRefusedAt, b.acceptsSetup && b.acceptsInternet, b.beatErr
+	b.mu.Unlock()
+	if !setupAt.IsZero() || !internetAt.IsZero() || !accepts || beatErr == "" {
+		t.Fatalf("setup refused at %v, internet refused at %v, both accepted %t, beatErr %q", setupAt, internetAt, accepts, beatErr)
 	}
 }
