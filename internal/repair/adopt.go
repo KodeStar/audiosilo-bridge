@@ -131,21 +131,22 @@ func AdoptFresh(original, fresh AdoptStats) AdoptDecision {
 // its findings. The one filler a re-run may add is a single short repeated line, to
 // a collapsed original (recoversCollapse).
 //
-// For the low-rate check, discount what could have raised a sparse original above
+// For the low-rate check, discount what could have raised a sparse chapter above
 // the narration band without being narration: duplicate copies, the timed burst
-// and, in an original with narration besides, a loop crammed into a segment too
-// short to read it in (a chapter that is all loop keeps it, for the heal). Any other 6-gram can recur throughout a narrated chapter, or stand
+// and a loop crammed into a segment too short to read it in (an original that is
+// all loop keeps it, for the heal). Any other 6-gram can recur throughout a narrated chapter, or stand
 // where narration was read. With an unknown duration both rate checks measure
 // against the transcripts' own last end time.
 func AdoptFreshReadalong(original, fresh AdoptStats) AdoptDecision {
-	freshRate := wordRate(fresh.Words, fresh.DurationSec)
-	discount := original.duplicatesAndTail
+	freshLow := fresh.Words - fresh.duplicatesAndTail - fresh.crammedLoop
+	originalLow := original.Words - original.duplicatesAndTail
 	if original.narration() > 0 {
-		discount += original.crammedLoop
+		originalLow -= original.crammedLoop
 	}
-	originalRate := wordRate(original.Words-discount, original.DurationSec)
+	collapsed := wordRate(freshLow, fresh.DurationSec) < plausibleMinWPM &&
+		wordRate(originalLow, original.DurationSec) >= plausibleMinWPM
 	switch {
-	case freshRate > plausibleMaxWPM || (freshRate < plausibleMinWPM && originalRate >= plausibleMinWPM):
+	case collapsed || wordRate(fresh.Words, fresh.DurationSec) > plausibleMaxWPM:
 		return AdoptDecision{Adopt: false, Reason: reasonFreshImplausible}
 	case fresh.LoopWords > original.LoopWords && !recoversCollapse(original, fresh):
 		return AdoptDecision{Adopt: false, Reason: "fresh run loops over more words; keep original"}

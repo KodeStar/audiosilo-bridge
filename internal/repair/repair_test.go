@@ -552,6 +552,8 @@ func TestReadalongAdoptionEdges(t *testing.T) {
 		{"music under a crammed loop, empty re-run", tr(loop(140, 300, 20)), tr(), dur, false},
 		{"all crammed loop, one-word re-run", tr(loop(140, 300, 20)), tr(segs(line(" you", 0, 1))), dur, false},
 		{"loop over minutes that may be narration, collapsed re-run", stretched, tr(credit), dur, false},
+		{"loop over minutes that may be narration, re-run collapsed under a crammed loop", stretched, tr(credit, loop(120, 300, 20)), dur, false},
+		{"loop over minutes that may be narration, re-run collapsed under a repeated passage", stretched, tr(credit, passage, passage, passage, passage, passage), dur, false},
 
 		// An unknown duration is measured by the transcripts' own times.
 		{"unknown duration, crammed re-run", narrated, tr(prose("h", 3300, 0, 6), prose("t", 20, 560, 2)), 0, false},

@@ -652,12 +652,12 @@ internal/
             like a loop, on either side; the one exception is a single short repeated line
             in a re-run at narration rate without it, over an original under that rate:
             recoversCollapse, which needs a known duration). The fresh transcript must
-            keep at least as many words outside the findings as the original (ReadalongStats, both
-            measured by qa.CountReadalongRepair). Duplicate copies and timed tail words
-            are discounted when judging whether the original was sparse, and so is a
-            crammed loop when the original has narration besides; a loop with time to be read in
-            is not (narration may be under it). An unknown duration is measured by the
-            last end time in either transcript; without one the counts decide.
+            keep at least as many words outside the findings as the original
+            (ReadalongStats, both measured by qa.CountReadalongRepair). Duplicate copies
+            and timed tail words are discounted when judging whether either was sparse,
+            and so is a crammed loop (an original's only when it has narration besides); a loop with time to be read in is not (narration may be under it). An
+            unknown duration is measured by the last end time in either transcript;
+            without one the counts decide.
             The full-chapter and clip machinery use an injected
             ClipCutter (ffmpeg) + a Transcribe func so it stays unit-testable. The
             re-transcription (full-chapter AND clip) runs NoContext (asr.Job.NoContext)
