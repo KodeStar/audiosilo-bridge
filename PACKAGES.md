@@ -1248,7 +1248,7 @@ internal/
             kept), and writes readalong/map.json, words.json and align_report.json
             (coverage, first-pass coverage, heal windows and seconds, snap stats, ebook
             sha256, resplit). The map's generator.asr is path.Base of the model the
-            segments and windows in asr.json share ("mixed" when they differ, else its model).
+            segments in asr.json share ("mixed" when they differ, else its model).
             qa_sweep for goal readalong (readalongSweep): a dirty report writes
             qa.MechanicalPlan and goes to retranscribing once per run, using
             CountStageSuccesses. A continue from sanitizing retires that success,
@@ -1265,19 +1265,12 @@ internal/
             before any cut or decode. qa_sweep rebuilds a missing chapter before it
             sweeps, and every unreadable one when qa.Run fails (every manifest chapter
             through readChapterTranscript, then one more sweep): a continued run
-            reaches it without sanitizing. A LOST chapter (TranscriptsLost: no transcript
-            and no complete raw; a silent one has a raw) goes back from qa_sweep to
-            splitting, any goal (bridge#165): the FLACs a purge took are cut again (with
-            any gone, only while AudioCurrent, else the sweep fails naming the chapter),
-            asr transcribes the chapters with no complete raw, then sanitizing (an
-            incomplete raw is no source) and the sweep again. Only the lost ones: a
-            chapter with its transcript but no complete raw gets a raw made from it
-            first (writeRaw, remapTranscripts' too). That sweep writes no report, so the
-            supervisor asks none of it (collectArtifactStatuses). KeptContinuable is
-            TranscriptionContinuable for a book stopped on that way back (a detected
-            book too; a raw kept). A chapter the manifest has no length for is swept,
-            re-run and clipped by its FLAC's (ProbeLength; a stop while it runs stops
-            the stage), else by the transcripts' last end (qa.loadChapters,
+            reaches it without sanitizing. With a chapter LOST (TranscriptsLost: no
+            transcript and no complete raw; a silent one has a raw) it fails, naming
+            every one (bridge#165), and so does readalong_aligning; sanitizing takes no
+            incomplete raw as a source. A chapter the manifest has no length for is
+            swept, re-run and clipped by its FLAC's (ProbeLength; a stop while it runs
+            stops the stage), else by the transcripts' last end (qa.loadChapters,
             repair.adoptLength, clipChapter). inspect for goal
             readalong uses InspectWith(WindowUnusable) and fails
             ErrReadalongNoLength for a marker file it can't window.
@@ -1820,8 +1813,7 @@ internal/
             TestReadsSourcePinsLibrarySourceStages wants every SourceIO stage in the
             mechanical lane, and the ASR lane's cap of 1 serialises them anyway). The
             goal readalong path is inspecting -> splitting -> asr -> sanitizing ->
-            qa_sweep -> [retranscribing -> qa_sweep] -> readalong_aligning -> done
-            (qa_sweep -> splitting, any goal, on Outcome.TranscriptsLost):
+            qa_sweep -> [retranscribing -> qa_sweep] -> readalong_aligning -> done:
             inspect never routes it to markers_normalizing, asr never to
             chapter_detecting, qa_sweep to retranscribing on Outcome.RetranscribeNeeded
             (the mechanical round) else readalong_aligning, qa_adjudicating (a continued
@@ -2045,8 +2037,7 @@ internal/
             stage; and collectArtifactStatuses trusts an OPEN stage run over the
             stale book snapshot (the scheduler can advance the state between the
             two reads), so an intentionally absent sentinel for an in-flight rerun
-            is not reported broken. Nor is the qa_report.json of a sweep that sent the
-            book back for a lost chapter (TranscriptsLost). The tick reads only the unfinished books
+            is not reported broken. The tick reads only the unfinished books
             (ListUnfinishedBooks, StageRunsUnfinished, ListUnfinishedProgress; perf
             quick wins 2026-10): a finished book (done, no status) can raise only a
             protected artifact incident no action may apply to, and reading it cost a
@@ -4727,12 +4718,11 @@ internal/
             6, pure, table-tested) picks: a whole run past qa_adjudicating (or stopped
             at readalong_aligning) -> readalong_aligning, goal kept; a read-along done or stopped at aligning ->
             aligning; transcribed but not repaired (chapters done; stopped from
-            sanitizing to retranscribing) -> sanitizing, goal readalong; any of those
-            with a chapter lost -> qa_sweep, goal readalong; stopped at asr and
-            TranscriptionContinuable, or at splitting or asr and KeptContinuable (sent
-            back for a lost chapter) -> splitting; a finished whole run swept or
-            with other audio -> inspecting, goal readalong, its transcripts purged
-            first when another recording's, its notes kept (a read-along with a fact
+            sanitizing to retranscribing) -> sanitizing, goal readalong; stopped at asr,
+            or any of those with a chapter lost, and TranscriptionContinuable ->
+            splitting, goal readalong; a finished whole run swept, with a chapter lost or
+            with other audio -> inspecting, goal readalong, what is left of its
+            transcripts purged first, its notes kept (a read-along with a fact
             pass behind it counts as a whole run: holdsWholeRun, which createChapters'
             errChaptersKeepsRun applies too; read from the notes on disk, else any fact
             pass that ever succeeded, so a Reconcile rewind doesn't lift it); else cleared for a
@@ -4763,7 +4753,7 @@ internal/
             the book), ebook_sha256}; no cost_usd in its progress. The job's end records
             ended_at (release), the retention's clock. A generate job continues a done
             read-along run at qa_sweep with goal "" (continueReadalongRun via
-            ContinueChapters, decision 7); a chapters job clears a read-along run rather
+            ContinueChapters, decision 7; not one with a chapter lost); a chapters job clears a read-along run rather
             than refusing it as a whole run.
             v2.7.0 (bridge#24): every job end here (release) closes the Handler's end
             signal (endSignal/signalEnd), and the give-way waits (awaitChaptersGivingWay,

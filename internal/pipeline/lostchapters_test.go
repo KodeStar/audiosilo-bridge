@@ -1,18 +1,13 @@
 package pipeline
 
 import (
-	"context"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
-	"github.com/kodestar/audiosilo-bridge/internal/events"
 	"github.com/kodestar/audiosilo-bridge/internal/execfile"
 	"github.com/kodestar/audiosilo-bridge/internal/qa"
 	"github.com/kodestar/audiosilo-bridge/internal/readalong"
@@ -22,18 +17,7 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/transcript"
 )
 
-// frontHalf runs the transcription stages for real and stubs every stage after them
-// (the authoring tail, the alignment).
-type frontHalf struct{ real, stub scheduler.Executor }
-
-func (f frontHalf) Execute(ctx context.Context, b store.Book, s state.State, r scheduler.StageReport) (scheduler.StageResult, error) {
-	if state.Order(s) > state.Order(state.Retranscribing) {
-		return f.stub.Execute(ctx, b, s, r)
-	}
-	return f.real.Execute(ctx, b, s, r)
-}
-
-// lostFixture is a work dir of chapters 1..n of a book file (detected chapters), each
+// lostFixture is a work dir of chapters 1..n of a book file, each
 // FLAC there, and the raw layer (an openai document of cleanSegs' text) of the chapters
 // in raws. Its ffmpeg cuts a chapter's FLAC from nothing.
 func lostFixture(t *testing.T, n int, raws ...int) (book store.Book, ffmpeg string) {
@@ -55,7 +39,7 @@ func lostFixture(t *testing.T, n int, raws ...int) (book store.Book, ffmpeg stri
 	if err := execfile.WriteFile(ffmpeg, []byte("#!/bin/sh\nfor last do :; done\ndd if=/dev/zero of=\"$last\" bs=256 count=1 2>/dev/null\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	m := audio.Manifest{Source: book.SourcePath, Style: audio.StyleMarkers, ChapterCount: n, Detected: true}
+	m := audio.Manifest{Source: book.SourcePath, Style: audio.StyleMarkers, ChapterCount: n}
 	for ch := 1; ch <= n; ch++ {
 		m.Chapters = append(m.Chapters, audio.Chapter{Chapter: ch, End: 6, Duration: 6})
 	}
@@ -79,156 +63,87 @@ func purgeFLACs(t *testing.T, work string) {
 	}
 }
 
-// TestLostChaptersAreTranscribedAgain drives a book whose transcripts went part way
-// through the real scheduler: a chapter with neither its transcript nor a complete
-// raw sends the book back to splitting and asr, which transcribes exactly those
-// chapters, once, and it goes on from a swept transcript that holds every chapter.
-func TestLostChaptersAreTranscribedAgain(t *testing.T) {
+// TestQASweepFailsOnLostChapters: a book some of whose transcripts and raws went fails at
+// the sweep, naming every lost chapter and touching none of the others, also when
+// another stage's chapter was rebuilt first (the state the old guard let pass) and when
+// the book goes on from sanitizing.
+func TestQASweepFailsOnLostChapters(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		at   state.State
-		seed func(t *testing.T, work string)
+		name   string
+		stages []state.State
+		seed   func(t *testing.T, work string)
 	}{
-		{"its planned chapter rebuilt", state.Retranscribing, func(t *testing.T, work string) {
+		{"its planned chapter rebuilt", []state.State{state.Retranscribing, state.QASweep}, func(t *testing.T, work string) {
 			seedPlan(t, work, qa.PlanEntry{Chapter: 3, Action: qa.ActionRetranscribe, Reason: "loop"})
 		}},
-		{"no transcripts at all", state.QASweep, func(*testing.T, string) {}},
-		{"the other chapters' transcripts there, the FLACs purged", state.QASweep, func(t *testing.T, work string) {
+		{"no transcripts at all", []state.State{state.QASweep}, func(*testing.T, string) {}},
+		{"the other chapters' transcripts there", []state.State{state.QASweep}, func(t *testing.T, work string) {
 			for _, ch := range []int{1, 3, 4} {
 				writeQATranscript(t, work, ch, cleanSegs())
 			}
-			purgeFLACs(t, work)
 		}},
-		{"the other chapters' transcripts there, their raws gone or incomplete", state.QASweep, func(t *testing.T, work string) {
-			for _, ch := range []int{1, 3, 4} {
-				writeQATranscript(t, work, ch, cleanSegs())
-				if err := os.Remove(filepath.Join(work, transcript.RawDir, transcript.RawName(ch))); err != nil {
-					t.Fatal(err)
-				}
-			}
-			seedRaw(t, work, 4, []byte(`{"language":"en","segments":[{"id":0,"start":0,"end":1,"text":" SHORT","words":[]}]}`))
-		}},
-		{"a raw incomplete", state.Sanitizing, func(t *testing.T, work string) {
+		{"a raw incomplete", []state.State{state.Sanitizing, state.QASweep}, func(t *testing.T, work string) {
 			seedRaw(t, work, 2, []byte(`{"language":"en","segments":[]}`))
 		}},
 	} {
-		for _, goal := range []string{state.GoalReadalong, ""} {
-			t.Run(fmt.Sprintf("goal %q %s, %s", goal, tc.at, tc.name), func(t *testing.T) {
-				seeded, ffmpeg := lostFixture(t, 5, 1, 3, 4)
-				work := seeded.WorkDir
-				tc.seed(t, work)
-				db := openTestDB(t)
-				fake := newFakeBackend()
-				real := NewExecutor(Config{DB: db, DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(fake), Fallback: scheduler.NewStubExecutor(0, 0)})
-				sched := scheduler.New(db, events.NewHub(256), frontHalf{real, scheduler.NewStubExecutor(time.Millisecond, time.Millisecond)}, 2, filepath.Dir(work), false)
-				book, err := db.CreateBook(t.Context(), store.NewBook{SourcePath: seeded.SourcePath, WorkDir: work, Title: "Book", Goal: goal,
-					Kind: string(state.KindAudio), State: string(state.Done)})
-				if err != nil {
-					t.Fatal(err)
+		t.Run(tc.name, func(t *testing.T) {
+			book, ffmpeg := lostFixture(t, 5, 1, 3, 4)
+			work := book.WorkDir
+			tc.seed(t, work)
+			exe := NewExecutor(Config{DB: openTestDB(t), DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
+			var err error
+			for i, st := range tc.stages {
+				if _, err = exe.Execute(t.Context(), book, st, scheduler.StageReport{}); err != nil && i < len(tc.stages)-1 {
+					t.Fatalf("%s: %v", st, err)
 				}
-				if err := db.SetBookPipelineState(t.Context(), book.ID, string(tc.at)); err != nil {
-					t.Fatal(err)
+			}
+			if err == nil || !strings.Contains(err.Error(), "qa_sweep: no transcript of chapters 2, 5, and no complete raw") {
+				t.Fatalf("err = %v, want chapters 2 and 5 named", err)
+			}
+			if scheduler.SentinelExists(work, string(state.QASweep)) || fileExists(filepath.Join(work, qa.ReportJSONName)) {
+				t.Error("the sweep went on without them")
+			}
+			if !TranscriptsLost(work) {
+				t.Error("TranscriptsLost = false")
+			}
+			for _, ch := range []int{1, 3, 4} {
+				tr, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), ch)
+				if err != nil || !strings.Contains(transcript.PlainText(tr), "Hello there reader") {
+					t.Errorf("chapter %d = %q (%v), want its text", ch, transcript.PlainText(tr), err)
 				}
-				ctx, cancel := context.WithCancel(context.Background())
-				done := make(chan struct{})
-				go func() { defer close(done); _ = sched.Start(ctx) }()
-				final := waitState(t, db, book.ID, "done", 30*time.Second)
-				cancel()
-				<-done
-				if final.State != "done" {
-					t.Fatalf("book at %q (status %q, error %q), want done", final.State, final.Status, final.Error)
-				}
-				runs, err := db.ListStageRuns(context.Background(), book.ID)
-				if err != nil {
-					t.Fatal(err)
-				}
-				var stages []string
-				for _, run := range runs {
-					stages = append(stages, run.Stage)
-				}
-				want := []string{"qa_sweep", "splitting", "asr", "sanitizing", "qa_sweep"}
-				decodes := map[int]int{1: 0, 2: 1, 3: 0, 4: 0, 5: 1}
-				if tc.at != state.QASweep {
-					want = append([]string{string(tc.at)}, want...)
-				}
-				if tc.at == state.Retranscribing {
-					decodes[3] = 1
-				}
-				if len(stages) <= len(want) || !slices.Equal(stages[:len(want)], want) || slices.Contains(stages[len(want):], "asr") {
-					t.Errorf("stages run %v, want %v first", stages, want)
-				}
-				for ch, n := range decodes {
-					if got := fake.count(ch); got != n {
-						t.Errorf("chapter %d transcribed %d times, want %d", ch, got, n)
-					}
-					text := "Hello there reader"
-					if ch == 2 || ch == 5 {
-						text = fmt.Sprintf("fake chapter %d", ch)
-					}
-					tr, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), ch)
-					if err != nil || !strings.Contains(transcript.PlainText(tr), text) {
-						t.Errorf("chapter %d = %q (%v), want %q", ch, transcript.PlainText(tr), err, text)
-					}
-					if info, err := os.Stat(filepath.Join(work, transcript.RawDir, transcript.RawName(ch))); err != nil || info.Mode().Perm() != 0o444 {
-						t.Errorf("chapter %d's raw isn't frozen (%v)", ch, err)
-					}
-				}
-			})
-		}
+			}
+		})
 	}
 }
 
-// TestLostChaptersWithoutTheirAudio: with a FLAC gone, a lost chapter is cut again only
-// from the audio that was inspected; otherwise the sweep fails naming it. With every
-// FLAC there the source isn't looked at. A sweep that sends chapters back says so in
-// the book's log and writes no report.
-func TestLostChaptersWithoutTheirAudio(t *testing.T) {
-	gone := func(t *testing.T, b store.Book) {
-		if err := os.Remove(b.SourcePath); err != nil {
-			t.Fatal(err)
+// TestLostChaptersGoOnFromSplitting: what a read-along asked for again does: splitting
+// cuts the purged FLACs, asr transcribes exactly the lost chapters, and the sweep then
+// holds every chapter.
+func TestLostChaptersGoOnFromSplitting(t *testing.T) {
+	book, ffmpeg := lostFixture(t, 5, 1, 3, 4)
+	work := book.WorkDir
+	book.Goal = state.GoalReadalong
+	for _, ch := range []int{1, 3, 4} {
+		writeQATranscript(t, work, ch, cleanSegs())
+	}
+	purgeFLACs(t, work)
+	if !TranscriptsLost(work) || !TranscriptionContinuable(work, book.AudioSource()) {
+		t.Fatalf("lost %v, continuable %v, want both", TranscriptsLost(work), TranscriptionContinuable(work, book.AudioSource()))
+	}
+	fake := newFakeBackend()
+	exe := NewExecutor(Config{DB: openTestDB(t), DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(fake), Fallback: scheduler.NewStubExecutor(0, 0)})
+	for _, st := range []state.State{state.Splitting, state.ASR, state.Sanitizing, state.QASweep} {
+		if _, err := exe.Execute(t.Context(), book, st, scheduler.StageReport{}); err != nil {
+			t.Fatalf("%s: %v", st, err)
 		}
 	}
-	for _, tc := range []struct {
-		name string
-		seed func(t *testing.T, b store.Book)
-		want string // "" for sent back
-	}{
-		{"audio gone, FLACs there", gone, ""},
-		{"audio gone, FLACs purged", func(t *testing.T, b store.Book) { gone(t, b); purgeFLACs(t, b.WorkDir) }, "can't be looked at"},
-		{"audio changed, FLACs purged", func(t *testing.T, b store.Book) {
-			if err := os.WriteFile(b.SourcePath, []byte("another edition"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			purgeFLACs(t, b.WorkDir)
-		}, "the audio has changed"},
-		{"audio changed, a FLAC splitting would cut again", func(t *testing.T, b store.Book) {
-			for path, data := range map[string]string{
-				b.SourcePath: "another edition",
-				filepath.Join(b.WorkDir, audio.ChaptersDir, audio.ChapterFileName(1)): "",
-			} {
-				if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}, "the audio has changed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			book, _ := lostFixture(t, 3, 1)
-			tc.seed(t, book)
-			var notes []string
-			exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
-			res, err := exe.Execute(t.Context(), book, state.QASweep, scheduler.StageReport{Note: func(s string) { notes = append(notes, s) }})
-			if tc.want != "" {
-				if err == nil || !strings.Contains(err.Error(), "qa_sweep: chapter 2 has no transcript and no complete raw") || !strings.Contains(err.Error(), tc.want) {
-					t.Fatalf("err = %v, want the lost chapter and %q", err, tc.want)
-				}
-			} else if err != nil || !res.TranscriptsLost || len(notes) != 1 || !strings.Contains(notes[0], "chapters 2, 3") {
-				t.Fatalf("lost %v, notes %q (%v), want chapters 2 and 3 sent back", res.TranscriptsLost, notes, err)
-			}
-			if scheduler.SentinelExists(book.WorkDir, string(state.QASweep)) != (tc.want == "") || fileExists(filepath.Join(book.WorkDir, qa.ReportJSONName)) {
-				t.Error("the sweep went on without chapter 2")
-			}
-		})
+	for ch, n := range map[int]int{1: 0, 2: 1, 3: 0, 4: 0, 5: 1} {
+		if got := fake.count(ch); got != n {
+			t.Errorf("chapter %d transcribed %d times, want %d", ch, got, n)
+		}
+	}
+	if TranscriptsLost(work) {
+		t.Error("chapters still lost")
 	}
 }
 
@@ -243,8 +158,8 @@ func TestSilentChaptersAreNotLost(t *testing.T) {
 		t.Error("TranscriptsLost")
 	}
 	exe := NewExecutor(Config{DB: openTestDB(t), DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
-	if res, err := exe.Execute(t.Context(), book, state.QASweep, scheduler.StageReport{}); err != nil || res.TranscriptsLost {
-		t.Fatalf("qa_sweep: lost %v (%v)", res.TranscriptsLost, err)
+	if _, err := exe.Execute(t.Context(), book, state.QASweep, scheduler.StageReport{}); err != nil {
+		t.Fatalf("qa_sweep: %v", err)
 	}
 }
 
@@ -307,7 +222,7 @@ func TestReadalongAligningFailsOnALostChapter(t *testing.T) {
 	}
 	exe := NewExecutor(Config{DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(&healBackend{}), Fallback: scheduler.NewStubExecutor(0, 0)})
 	_, err = exe.Execute(t.Context(), book, state.ReadalongAligning, scheduler.StageReport{})
-	if err == nil || !strings.Contains(err.Error(), "readalong_aligning: chapter 1 has no transcript and no complete raw to rebuild it from") {
+	if err == nil || !strings.Contains(err.Error(), "readalong_aligning: no transcript of chapter 1, and no complete raw to rebuild it from") {
 		t.Fatalf("err = %v, want the lost chapter named", err)
 	}
 	if fileExists(filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(1))) || fileExists(filepath.Join(book.WorkDir, readalong.MapPath)) {
@@ -318,47 +233,5 @@ func TestReadalongAligningFailsOnALostChapter(t *testing.T) {
 	seedNormalized(t, book.WorkDir, silent)
 	if _, err := exe.Execute(t.Context(), book, state.ReadalongAligning, scheduler.StageReport{}); err != nil {
 		t.Fatalf("aligning with a silent chapter: %v", err)
-	}
-}
-
-// TestKeptContinuable: a book sent back for a lost chapter and stopped before asr made it
-// goes on from the raws it kept, a detected book (its windows moved aside) too, while its
-// audio is the one inspected.
-func TestKeptContinuable(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		raws []int
-		seed func(t *testing.T, b store.Book)
-		want bool
-	}{
-		{"a raw kept", []int{1}, func(*testing.T, store.Book) {}, true},
-		{"detected, the FLACs purged", []int{1}, func(t *testing.T, b store.Book) {
-			purgeFLACs(t, b.WorkDir)
-			if err := os.MkdirAll(filepath.Join(b.WorkDir, audio.WindowsDir, transcript.RawDir), 0o750); err != nil {
-				t.Fatal(err)
-			}
-			if TranscriptionContinuable(b.WorkDir, b.AudioSource()) {
-				t.Error("TranscriptionContinuable reads the windows")
-			}
-		}, true},
-		{"no raw kept", nil, func(*testing.T, store.Book) {}, false},
-		{"audio changed", []int{1}, func(t *testing.T, b store.Book) {
-			if err := os.WriteFile(b.SourcePath, []byte("another edition"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}, false},
-		{"another manifest's raws", []int{1}, func(t *testing.T, b store.Book) {
-			if err := writeASRProvenance(b.WorkDir, asrProvenance{ManifestSHA: "other"}); err != nil {
-				t.Fatal(err)
-			}
-		}, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			book, _ := lostFixture(t, 3, tc.raws...)
-			tc.seed(t, book)
-			if got := KeptContinuable(book.WorkDir, book.AudioSource()); got != tc.want {
-				t.Errorf("got %v", got)
-			}
-		})
 	}
 }

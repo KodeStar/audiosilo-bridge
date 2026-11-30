@@ -123,11 +123,11 @@ func Split(ctx context.Context, m Manifest, workDir, ffmpegPath string, report P
 	// FIRST report reflects prior work and an already-present FLAC never ticks the
 	// counter. This keeps the scheduler's EWMA unit span (first..last reported done)
 	// measuring only what THIS run actually split. The predicate matches the loop's
-	// skip test (ChapterCut). It is counted BEFORE staging so a fully-resumed split - one
+	// skip test (complete). It is counted BEFORE staging so a fully-resumed split - one
 	// with no chapter left to cut - never pays for a copy of the whole source.
 	completed := 0
 	for _, ch := range m.Chapters {
-		if ChapterCut(workDir, ch) {
+		if complete(filepath.Join(chaptersDir, ChapterFileName(ch.Chapter)), ch.Duration) {
 			completed++
 		}
 	}
@@ -160,7 +160,7 @@ func Split(ctx context.Context, m Manifest, workDir, ffmpegPath string, report P
 			return err // clean pause/cancel/shutdown; completed chapters remain
 		}
 		out := filepath.Join(chaptersDir, ChapterFileName(ch.Chapter))
-		if ChapterCut(workDir, ch) {
+		if complete(out, ch.Duration) {
 			continue // already split (counted in the baseline); do not re-tick progress
 		}
 		if err := splitChapter(ctx, m, ch, ffmpegPath, out); err != nil {
@@ -387,12 +387,6 @@ func encode(ctx context.Context, ffmpegPath string, inputArgs, tail []string, ou
 		}
 	}
 	return os.Rename(tmp, out)
-}
-
-// ChapterCut reports whether Split has nothing to cut for a chapter: its FLAC in
-// workDir is there and whole.
-func ChapterCut(workDir string, ch Chapter) bool {
-	return complete(filepath.Join(workDir, ChaptersDir, ChapterFileName(ch.Chapter)), ch.Duration)
 }
 
 // complete reports whether a chapter FLAC already exists and is plausibly whole,

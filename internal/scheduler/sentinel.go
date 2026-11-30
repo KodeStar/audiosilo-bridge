@@ -17,9 +17,7 @@ type StageResult struct {
 	MarkersContiguous  bool `json:"markers_contiguous,omitempty"`
 	QAClean            bool `json:"qa_clean,omitempty"`
 	RetranscribeNeeded bool `json:"retranscribe_needed,omitempty"`
-	// TranscriptsLost (qa_sweep): see state.Outcome.
-	TranscriptsLost bool `json:"transcripts_lost,omitempty"`
-	AuditPassed     bool `json:"audit_passed,omitempty"`
+	AuditPassed        bool `json:"audit_passed,omitempty"`
 	// ChaptersMapped (extracting): the epub's toc already yields a contiguous logical
 	// chapter universe, so chapter_mapping is skipped. Kept separate from
 	// MarkersContiguous despite the identical meaning: these values are read by a
@@ -52,7 +50,6 @@ func (r StageResult) Outcome(fixAttempts int) state.Outcome {
 		MarkersContiguous:  r.MarkersContiguous,
 		QAClean:            r.QAClean,
 		RetranscribeNeeded: r.RetranscribeNeeded,
-		TranscriptsLost:    r.TranscriptsLost,
 		AuditPassed:        r.AuditPassed,
 		ChaptersMapped:     r.ChaptersMapped,
 		Windowed:           r.Windowed,

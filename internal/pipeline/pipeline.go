@@ -880,7 +880,7 @@ func (e *Executor) asrStage(ctx context.Context, book store.Book, r scheduler.St
 		prov.Backend, prov.Model, prov.Language = setup.Backend.ID(), setup.Model, setup.Language
 	}
 	if completed == 0 {
-		prov.SettingsChanged, prov.Segments, prov.Windows, prov.EmptyChapters = false, nil, nil, nil
+		prov.SettingsChanged, prov.Segments, prov.EmptyChapters = false, nil, nil
 	}
 	prov.ManifestSHA = fp
 	if prov.Segments == nil {
@@ -1129,7 +1129,7 @@ func normalizeRaw(raw []byte, prov asrProvenance, chapter int) (transcript.Trans
 // the raw layer is the single source of truth, so a full re-derive is always
 // correct and avoids a staleness-tracking bug class for no measurable cost. An
 // incomplete raw (cut short or damaged since asr, which leaves none) is no source: its
-// chapter keeps the transcript it has, or goes back to asr from qa_sweep.
+// chapter keeps the transcript it has, or qa_sweep fails on it.
 func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.StageReport) (scheduler.StageResult, error) {
 	rawDir := filepath.Join(book.WorkDir, transcript.RawDir)
 	entries, err := os.ReadDir(rawDir)
@@ -1204,8 +1204,8 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 // rebuilt from the raw layer before the sweep, and an unreadable one after it, then
 // swept again (readChapterTranscript: a continued run reaches this stage without
 // sanitizing first). A LOST chapter (neither its transcript nor a complete raw, see
-// TranscriptsLost) sends the book back to splitting (backToASR): qa.Run would leave it
-// out and the book finish without it. The detectors are fast and fully in-memory, so
+// TranscriptsLost) fails the stage: qa.Run would leave it out and the book finish
+// without it. The detectors are fast and fully in-memory, so
 // only what comes before them (the rebuild of missing chapters, the measuring) checks ctx.
 // No scratch accounting: the two reports are tiny.
 func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.StageReport) (scheduler.StageResult, error) {
@@ -1239,7 +1239,7 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 		}
 	}
 	if len(lost) > 0 {
-		return e.backToASR(ctx, book, manifest, lost, r)
+		return scheduler.StageResult{}, lostChaptersErr("qa_sweep", lost)
 	}
 	durations := chapterDurations(manifest.Chapters)
 	for ch, d := range durations {
@@ -1314,49 +1314,6 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 	return result, nil
 }
 
-// backToASR ends qa_sweep with the lost chapters left to asr: the state machine goes back
-// to splitting, which cuts the FLACs a purge took (so the audio must still be the one
-// inspected when any is missing), and asr, sanitizing and the sweep run again. It
-// can't cycle by itself: asr fails or parks unless every chapter has a complete raw. A
-// chapter with its transcript but no complete raw gets one made from the transcript, or
-// asr would transcribe it too and sanitizing put that in place of the transcript.
-func (e *Executor) backToASR(ctx context.Context, book store.Book, manifest audio.Manifest, lost []int, r scheduler.StageReport) (scheduler.StageResult, error) {
-	if slices.ContainsFunc(manifest.Chapters, func(c audio.Chapter) bool { return !audio.ChapterCut(book.WorkDir, c) }) {
-		if ok, err := AudioCurrent(book.WorkDir, book.AudioSource()); err != nil {
-			return scheduler.StageResult{}, fmt.Errorf("%w; the audio can't be looked at: %w", lostChapterErr("qa_sweep", lost[0]), err)
-		} else if !ok {
-			return scheduler.StageResult{}, fmt.Errorf("%w; the audio has changed since", lostChapterErr("qa_sweep", lost[0]))
-		}
-	}
-	for _, c := range manifest.Chapters {
-		if err := ctx.Err(); err != nil {
-			return scheduler.StageResult{}, err
-		}
-		if !rawGone(book.WorkDir, c.Chapter) {
-			continue
-		}
-		tr, err := transcript.ReadNormalized(filepath.Join(book.WorkDir, transcript.JSONDir), c.Chapter)
-		if err != nil {
-			continue // lost, or unreadable: asr's
-		}
-		if err := e.writeRaw("qa_sweep", book.WorkDir, c.Chapter, tr); err != nil {
-			return scheduler.StageResult{}, fmt.Errorf("qa_sweep: %w", err)
-		}
-	}
-	e.log.Warn("qa_sweep: chapters with no transcript and no complete raw go back to asr", "book_id", book.ID, "chapters", lost)
-	if r.Note != nil {
-		r.Note("the transcript of " + namedChapters(lost) + " went missing; transcribing again")
-	}
-	result := scheduler.StageResult{
-		TranscriptsLost: true,
-		Metrics:         metrics(map[string]any{"chapter_count": len(manifest.Chapters), "transcripts_lost": len(lost)}),
-	}
-	if err := scheduler.WriteSentinel(book.WorkDir, string(state.QASweep), result); err != nil {
-		return scheduler.StageResult{}, err
-	}
-	return result, nil
-}
-
 // flacLength is the length of a chapter's FLAC by ffprobe, 0 when it can't be had (or
 // ctx ended).
 func (e *Executor) flacLength(ctx context.Context, workDir string, chapter int) float64 {
@@ -1371,46 +1328,24 @@ func (e *Executor) flacLength(ctx context.Context, workDir string, chapter int) 
 	return audio.ProbeLength(ctx, ffprobe, flac)
 }
 
-// lostChapterErr fails a stage on a lost chapter it can't go on without.
-func lostChapterErr(stage string, chapter int) error {
-	return fmt.Errorf("%s: chapter %d has no transcript and no complete raw to rebuild it from (asr and sanitizing must run first)", stage, chapter)
+// lostChaptersErr fails a stage on the chapters it can't go on without.
+func lostChaptersErr(stage string, lost []int) error {
+	return fmt.Errorf("%s: no transcript of %s, and no complete raw to rebuild it from (asr and sanitizing must run first)", stage, namedChapters(lost))
 }
 
 // TranscriptsLost reports whether a chapter of the book in workDir is lost: it has
 // neither a transcript nor a complete raw to rebuild it from. asr leaves every manifest
-// chapter a complete raw, a silent one included, so it went missing since.
+// chapter a complete raw, a silent one included, so it went missing since. A raw that
+// can't be read just now may be whole: its chapter isn't lost.
 func TranscriptsLost(workDir string) bool {
 	m, err := audio.ReadManifest(workDir)
 	return err == nil && slices.ContainsFunc(m.Chapters, func(c audio.Chapter) bool {
-		_, err := os.Stat(filepath.Join(workDir, transcript.JSONDir, transcript.JSONName(c.Chapter)))
-		return errors.Is(err, os.ErrNotExist) && rawGone(workDir, c.Chapter)
+		if _, err := os.Stat(filepath.Join(workDir, transcript.JSONDir, transcript.JSONName(c.Chapter))); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(c.Chapter))) //nolint:gosec // path derives from the book's work dir
+		return errors.Is(err, os.ErrNotExist) || (err == nil && !transcript.Complete(raw))
 	})
-}
-
-// rawGone reports whether a chapter has no complete raw to rebuild its transcript from:
-// none, or an incomplete one. One that can't be read just now may be whole.
-func rawGone(workDir string, chapter int) bool {
-	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
-	return errors.Is(err, os.ErrNotExist) || (err == nil && !transcript.Complete(raw))
-}
-
-// writeRaw makes a chapter's raw layer from its transcript (a detected chapter's words
-// from its windows, a raw gone since), for a stage (it names it in the log).
-func (e *Executor) writeRaw(stage, workDir string, chapter int, tr transcript.Transcript) error {
-	raw, err := transcript.EncodeOpenAI(tr)
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))
-	_ = os.Remove(path)
-	if err := fsutil.WriteFileAtomic(path, raw, 0o644); err != nil {
-		return fmt.Errorf("write chapter %d transcript: %w", chapter, err)
-	}
-	// Frozen like a real raw: durable evidence the later stages only read.
-	if err := os.Chmod(path, 0o444); err != nil { //nolint:gosec // immutability guard on a non-secret artifact
-		e.log.Warn(stage+": could not freeze a transcript", "path", path, "err", err)
-	}
-	return nil
 }
 
 // accountScratch re-walks the work dir once and records its on-disk size, so the
@@ -1488,21 +1423,20 @@ func writeASRProvenance(workDir string, p asrProvenance) error {
 }
 
 // decodedModel names the model that decoded the transcripts: the one every
-// recorded segment and window shares, "mixed" when they differ, else the configured
-// model.
+// recorded segment shares, "mixed" when they differ, else the configured model.
 func (p asrProvenance) decodedModel() string {
+	segs := p.Segments
+	if len(segs) == 0 {
+		segs = p.Windows
+	}
 	model := ""
-	// Both: a detected book's chapters come from its windows, but a lost one's (decoded
-	// again) is a segment.
-	for _, segs := range []map[int]asr.Decode{p.Segments, p.Windows} {
-		for _, seg := range segs {
-			switch {
-			case seg.Model == "" || seg.Model == model:
-			case model == "":
-				model = seg.Model
-			default:
-				return "mixed"
-			}
+	for _, seg := range segs {
+		switch {
+		case seg.Model == "" || seg.Model == model:
+		case model == "":
+			model = seg.Model
+		default:
+			return "mixed"
 		}
 	}
 	if model == "" {

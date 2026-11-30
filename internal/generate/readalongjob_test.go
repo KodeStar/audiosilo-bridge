@@ -367,17 +367,15 @@ func TestReadalongReuseTable(t *testing.T) {
 		{"whole run stopped aligning, swept", readalongEarlier{State: "readalong_aligning", Status: failed, Swept: true, Current: true}, state.Inspecting, "readalong", true},
 		{"read-along from a whole run, failed at splitting", readalongEarlier{Goal: "readalong", State: "splitting", Status: failed, Current: true, FactPass: true}, state.Inspecting, "readalong", true},
 		{"read-along from a whole run, done, swept", readalongEarlier{Goal: "readalong", State: "done", Swept: true, Current: true, FactPass: true}, state.Inspecting, "readalong", true},
-		// A chapter's transcript and raw both went: qa_sweep sends it back to asr.
-		{"read-along failed at sanitizing, a chapter lost", readalongEarlier{Goal: "readalong", State: "sanitizing", Status: failed, Current: true, Lost: true}, state.QASweep, "readalong", true},
-		{"read-along done, a chapter lost", readalongEarlier{Goal: "readalong", State: "done", Current: true, Lost: true}, state.QASweep, "readalong", true},
-		{"whole run done, a chapter lost", readalongEarlier{State: "done", Current: true, Lost: true}, state.QASweep, "readalong", true},
-		{"whole run done, a chapter lost, swept", readalongEarlier{State: "done", Swept: true, Current: true, Lost: true}, state.Inspecting, "readalong", true},
-		{"read-along sent back for a lost chapter, stopped at splitting", readalongEarlier{Goal: "readalong", State: "splitting", Status: failed, Current: true, Continuable: true}, state.Splitting, "readalong", true},
-		{"read-along from a whole run, sent back, stopped at splitting", readalongEarlier{Goal: "readalong", State: "splitting", Status: failed, Current: true, Continuable: true, FactPass: true}, state.Splitting, "readalong", true},
+		// A chapter's transcript and raw both went.
+		{"read-along failed at qa_sweep, a chapter lost", readalongEarlier{Goal: "readalong", State: "qa_sweep", Status: failed, Current: true, Lost: true, Continuable: true}, state.Splitting, "readalong", true},
+		{"read-along done, a chapter lost", readalongEarlier{Goal: "readalong", State: "done", Current: true, Lost: true, Continuable: true}, state.Splitting, "readalong", true},
+		{"whole run done, a chapter lost", readalongEarlier{State: "done", Current: true, Lost: true, Continuable: true}, state.Splitting, "readalong", true},
+		{"whole run done, a chapter lost, not continuable", readalongEarlier{State: "done", Current: true, Lost: true}, state.Inspecting, "readalong", true},
 		// Denied rows: a new book.
-		{"read-along done, a chapter lost, audio changed", readalongEarlier{Goal: "readalong", State: "done", Lost: true}, "", "", false},
+		{"read-along done, a chapter lost, not continuable", readalongEarlier{Goal: "readalong", State: "done", Current: true, Lost: true}, "", "", false},
+		{"read-along failed at qa_sweep, a chapter lost, not continuable", readalongEarlier{Goal: "readalong", State: "qa_sweep", Status: failed, Current: true, Lost: true}, "", "", false},
 		{"stopped at asr, not continuable", readalongEarlier{State: "asr", Status: failed, Current: true}, "", "", false},
-		{"stopped at splitting, nothing kept", readalongEarlier{Goal: "readalong", State: "splitting", Status: failed, Current: true}, "", "", false},
 		{"read-along done, swept", readalongEarlier{Goal: "readalong", State: "done", Swept: true, Current: true}, "", "", false},
 		{"chapters done, audio changed", readalongEarlier{Goal: "chapters", State: "done"}, "", "", false},
 		{"whole run failed at inspecting", readalongEarlier{State: "inspecting", Status: failed, Current: true}, "", "", false},
@@ -448,7 +446,7 @@ func TestReadalongReusesTheEarlierRun(t *testing.T) {
 		status      string
 		swept       bool
 		lost        bool // chapter 2's transcript (it has no raw)
-		kept        bool // chapter 1's raw, of this manifest
+		continuable bool // chapter 1's raw kept, of this manifest, and the FLACs purged
 		sameBook    bool
 		firstStage  state.State
 		goalAfter   string
@@ -460,10 +458,10 @@ func TestReadalongReusesTheEarlierRun(t *testing.T) {
 		{"chapters done", state.GoalChapters, state.Done, "", false, false, false, true, state.Sanitizing, state.GoalReadalong, false},
 		{"whole run swept", "", state.Done, "", true, false, false, true, state.Inspecting, state.GoalReadalong, true},
 		{"read-along failed at inspecting", state.GoalReadalong, state.Inspecting, string(state.StatusFailed), false, false, false, false, state.Inspecting, state.GoalReadalong, true},
-		{"whole run done, a chapter lost", "", state.Done, "", false, true, false, true, state.QASweep, state.GoalReadalong, false},
-		{"read-along stopped aligning, a chapter lost", state.GoalReadalong, state.ReadalongAligning, string(state.StatusFailed), false, true, false, true, state.QASweep, state.GoalReadalong, false},
-		{"read-along sent back for a lost chapter, stopped at splitting", state.GoalReadalong, state.Splitting, string(state.StatusFailed), false, true, true, true, state.Splitting, state.GoalReadalong, true},
-		{"read-along stopped at splitting, nothing kept", state.GoalReadalong, state.Splitting, string(state.StatusFailed), false, true, false, false, state.Inspecting, state.GoalReadalong, true},
+		{"whole run done, a chapter lost", "", state.Done, "", false, true, true, true, state.Splitting, state.GoalReadalong, true},
+		{"whole run done, a chapter lost, not continuable", "", state.Done, "", false, true, false, true, state.Inspecting, state.GoalReadalong, true},
+		{"read-along failed at qa_sweep, a chapter lost", state.GoalReadalong, state.QASweep, string(state.StatusFailed), false, true, true, true, state.Splitting, state.GoalReadalong, true},
+		{"read-along done, a chapter lost, not continuable", state.GoalReadalong, state.Done, "", false, true, false, false, state.Inspecting, state.GoalReadalong, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -475,9 +473,12 @@ func TestReadalongReusesTheEarlierRun(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if tc.kept {
+			if tc.continuable {
 				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(1)), `{"text":"","segments":[]}`)
 				mustWrite(t, filepath.Join(old.WorkDir, "asr.json"), `{}`)
+				if err := os.Remove(scheduler.SentinelPath(old.WorkDir, string(state.Splitting))); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if tc.swept {
 				if err := hr.db.PutGenerateBook(context.Background(), store.GenerateBook{ServerJobID: 99, BookID: &old.ID, LibraryID: 1, RelPath: "Author/Book"}); err != nil {
@@ -615,6 +616,25 @@ func TestGenerateContinuesAReadalongRun(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(hr.root, "Author", "Book", AttachDir, "characters.json")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Nor is one with a chapter lost (its transcript and raw both gone): the book is
+// transcribed again in a run of its own, as a swept one.
+func TestGenerateTranscribesAReadalongRunWithAChapterLostAgain(t *testing.T) {
+	t.Parallel()
+	hr := readalongHarness(t)
+	old := seedEarlier(hr, state.GoalReadalong, state.Done, "")
+	if err := os.Remove(filepath.Join(old.WorkDir, transcript.JSONDir, transcript.JSONName(2))); err != nil {
+		t.Fatal(err)
+	}
+	hr.srv.add(215, "Author/Book", `{"source":"audio"}`)
+	stop := hr.runner(hr.h, hr.h.ReadalongJob())
+	defer stop()
+	hr.waitFor("done", func() bool { s, _ := hr.srv.final(215); return s == link.StateDone })
+	b := hr.engineBook(215)
+	if b.ID == old.ID || !slices.Contains(hr.stagesRun(b.ID), string(state.ASR)) {
+		t.Fatalf("engine book %d (earlier %d) ran %v, want a new run with asr", b.ID, old.ID, hr.stagesRun(b.ID))
 	}
 }
 

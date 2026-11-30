@@ -220,6 +220,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	// The transcripts are read before any cut: a missing or unreadable one is rebuilt
 	// from the raw layer, and one that can't be fails the stage with nothing cut.
 	var loops []readalong.Window
+	var lost []int
 	words := map[int][]readalong.Word{}
 	for _, c := range manifest.Chapters {
 		if err := ctx.Err(); err != nil {
@@ -230,7 +231,8 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 			return scheduler.StageResult{}, err
 		}
 		if !found {
-			return scheduler.StageResult{}, lostChapterErr("readalong_aligning", c.Chapter)
+			lost = append(lost, c.Chapter)
+			continue
 		}
 		words[c.Chapter] = transcriptWords(tr)
 		for _, span := range qa.LoopSpans(tr) {
@@ -238,6 +240,9 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 				loops = append(loops, w)
 			}
 		}
+	}
+	if len(lost) > 0 {
+		return scheduler.StageResult{}, lostChaptersErr("readalong_aligning", lost)
 	}
 
 	// The FLACs a purge took (auto-purge at done) are cut again: the heal and the

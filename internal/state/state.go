@@ -14,9 +14,6 @@
 //	-> qa_sweep -> [qa_adjudicating] -> [retranscribing -> qa_sweep]loop
 //	-> spelling_research -> correcting -> fact_pass -> ...
 //
-// qa_sweep goes back to splitting, with any goal, when a chapter's transcript and raw
-// both went missing.
-//
 // chapter_detecting (Phase 1d) runs only for a single file with no chapter
 // markers, transcribed in windows: it finds the chapters in the narration and
 // re-maps the window transcripts onto them. A book whose goal is chapters (the
@@ -219,7 +216,7 @@ var table = map[State]Def{
 	// stats it, so it reads the source.
 	ChapterDetecting: {Lane: LaneMechanical, Next: []State{Done, Sanitizing}, SourceIO: true, order: 5},
 	Sanitizing:       {Lane: LaneMechanical, Next: []State{QASweep}, order: 6},
-	QASweep:          {Lane: LaneMechanical, Next: []State{Splitting, QAAdjudicating, Retranscribing, ReadalongAligning, SpellingResearch}, order: 7},
+	QASweep:          {Lane: LaneMechanical, Next: []State{QAAdjudicating, Retranscribing, ReadalongAligning, SpellingResearch}, order: 7},
 	QAAdjudicating:   {Lane: LaneAgent, Next: []State{Retranscribing, ReadalongAligning, SpellingResearch}, Agent: true, order: 8},
 	// retranscribing re-splits, for a goal readalong book, a chapter FLAC a purge
 	// took before it re-runs it (a whole run's kept transcript continued at
@@ -399,10 +396,6 @@ type Outcome struct {
 	// RetranscribeNeeded (qa_adjudicating): a flagged chapter must be redone. For a
 	// goal readalong book (qa_sweep): the mechanical loop-repair round runs.
 	RetranscribeNeeded bool
-	// TranscriptsLost (qa_sweep): a chapter has no transcript and no complete raw to
-	// rebuild it from, so asr transcribes it again, from a FLAC splitting cuts again if
-	// it went too.
-	TranscriptsLost bool
 	// AuditPassed (auditing): the adversarial audit passed; go to ready.
 	AuditPassed bool
 	// FixAttempts (auditing): fix passes already completed, for the cap.
@@ -474,10 +467,6 @@ func NextState(kind Kind, cur State, o Outcome) (State, Status, error) {
 			next = MarkersNormalizing
 		}
 	case QASweep:
-		if o.TranscriptsLost {
-			next = Splitting
-			break
-		}
 		if o.Goal == GoalReadalong {
 			// The mechanical loop repair: one retranscribe round, then align.
 			if o.RetranscribeNeeded {

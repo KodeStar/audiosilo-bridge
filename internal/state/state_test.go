@@ -85,7 +85,6 @@ func TestNextStateLegalPerTable(t *testing.T) {
 		{MarkersContiguous: true},
 		{QAClean: true},
 		{RetranscribeNeeded: true},
-		{TranscriptsLost: true},
 		{AuditPassed: true},
 		{FixAttempts: MaxFixAttempts},
 		{Windowed: true},
@@ -587,12 +586,6 @@ func TestReadalongGoalVisitsNoAgentState(t *testing.T) {
 	// A book continued at qa_adjudicating aligns rather than adjudicates.
 	if n, _, _ := NextState(KindAudio, QAAdjudicating, Outcome{Goal: GoalReadalong}); n != ReadalongAligning {
 		t.Fatalf("qa_adjudicating -> %q", n)
-	}
-	// A sweep that found chapters lost goes back to splitting, whatever else it says.
-	for _, goal := range []string{"", GoalReadalong} {
-		if n, _, _ := NextState(KindAudio, QASweep, Outcome{Goal: goal, TranscriptsLost: true, QAClean: true, RetranscribeNeeded: true}); n != Splitting {
-			t.Fatalf("goal %q qa_sweep with chapters lost -> %q", goal, n)
-		}
 	}
 	// The whole pipeline is unchanged.
 	if n, _, _ := NextState(KindAudio, QASweep, Outcome{}); n != QAAdjudicating {
