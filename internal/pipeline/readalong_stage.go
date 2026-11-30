@@ -39,7 +39,8 @@ import (
 // between aligned neighbours and every clip-repaired loop, aligns once more with
 // those words spliced in, moves each sentence's start to its speech onset and
 // writes readalong/map.json for the readalong.align job to save into the library.
-// The chapter FLACs a purge took are cut again first: the heal and the onset snap
+// The transcripts are read first (an unreadable one rebuilt from the raw layer),
+// then the chapter FLACs a purge took are cut again: the heal and the onset snap
 // need the 16 kHz audio.
 
 // ReadalongFile is one of the book's audio files as the server lists them: its
@@ -220,23 +221,17 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	start := time.Now()
 	rep := ReadalongReport{}
 
-	// The FLACs a purge took (auto-purge at done) are cut again: the heal and the
-	// snap read them.
-	if n, err := e.resplitMissing(ctx, book, manifest, ffmpeg, r); err != nil {
-		return scheduler.StageResult{}, err
-	} else {
-		rep.Resplit = n
-	}
-
+	// The transcripts are read before any cut: an unreadable one is rebuilt from the
+	// raw layer, and one that can't be fails the stage with nothing done.
 	var loops []readalong.Window
 	words := map[int][]readalong.Word{}
 	for _, c := range manifest.Chapters {
-		tr, err := transcript.ReadNormalized(filepath.Join(book.WorkDir, transcript.JSONDir), c.Chapter)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue // a chapter the asr stage accepted as empty
-		}
+		tr, found, err := e.readChapterTranscript("readalong_aligning", book.WorkDir, c.Chapter)
 		if err != nil {
-			return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: read chapter %d's transcript: %w", c.Chapter, err)
+			return scheduler.StageResult{}, err
+		}
+		if !found {
+			continue // a chapter the asr stage accepted as empty
 		}
 		words[c.Chapter] = transcriptWords(tr)
 		for _, span := range qa.LoopSpans(tr) {
@@ -244,6 +239,14 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 				loops = append(loops, w)
 			}
 		}
+	}
+
+	// The FLACs a purge took (auto-purge at done) are cut again: the heal and the
+	// snap read them.
+	if n, err := e.resplitMissing(ctx, book, manifest, ffmpeg, r); err != nil {
+		return scheduler.StageResult{}, err
+	} else {
+		rep.Resplit = n
 	}
 
 	epub, err := readalong.OpenEPUB(req.Ebook)

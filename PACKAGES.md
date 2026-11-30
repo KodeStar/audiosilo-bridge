@@ -1222,9 +1222,10 @@ internal/
             readalong/request.json (WriteReadalongRequest: the ebook's Bridge path, the
             server's files book-relative in its order with their durations, the Bridge
             version), composes the timeline from the manifest (files style by
-            Rel(manifest.Source, file), the single-file styles by start), cuts again
-            every chapter FLAC a purge took (splitWithRetries on the manifest), reads
-            transcripts-json/ only, opens the EPUB (its sentences as the job's
+            Rel(manifest.Source, file), the single-file styles by start), reads
+            transcripts-json/ only (readChapterTranscript, below: a missing chapter is
+            skipped, an unreadable one rebuilt), cuts again every chapter FLAC a purge
+            took (splitWithRetries on the manifest), opens the EPUB (its sentences as the job's
             refusals), aligns, heals (the windows: HealWindows' plus tail_verdicts' plus
             the stretches qa.LoopSpans finds in each normalized transcript. Each
             window is a clip cut across its chapter FLACs
@@ -1241,7 +1242,16 @@ internal/
             CountStageSuccesses. A continue from sanitizing retires that success,
             then on to aligning clean or not with a note naming the chapters left.
             retranscribeChapter cuts a missing chapter FLAC again (resplitChapter, any
-            goal). inspect for goal readalong uses InspectWith(WindowUnusable) and fails
+            goal). Its original (and clipChapter's) comes from readChapterTranscript:
+            missing is judged as empty (clipChapter fails), unreadable is rebuilt
+            through sanitize's own normalizeRawChapter + writeChapterLayers (the bad
+            file kept aside as chNNN.json.unreadable first, a hard link or else a
+            copy, never moved, so no crash leaves the chapter missing), and with the
+            raw unreadable or incomplete too the stage fails, read before any cut or
+            decode. qa_sweep does the same when qa.Run fails (every manifest chapter
+            through readChapterTranscript, then one more sweep): a continued run
+            reaches it without sanitizing. inspect for goal
+            readalong uses InspectWith(WindowUnusable) and fails
             ErrReadalongNoLength for a marker file it can't window.
             TranscriptionContinuable now covers files and markers manifests too
             (chaptersContinuable: raws of this manifest, AudioCurrent, a raw or a FLAC
