@@ -2266,11 +2266,11 @@ internal/
             bound, no code), or a 400 "invalid status" (a body the server couldn't
             read: over its byte bound, but also an unknown field, so it counts
             only for a body over 64 KiB); any other 400 leaves the list whole and
-            takes the setup path.
+            goes to the optional fields (dropOptional).
             app sends the cut list for an hour, then the whole list again, logs
             the cut once per link, and resets on every pair or unpair. Tried
-            before the setup block is dropped; a cut list that only went
-            through once the setup block went too isn't kept (the size isn't
+            before an optional field is dropped; a cut list that only went
+            through once an optional field went too isn't kept (the size isn't
             known to be why: the next beat sends the whole list).
             Phase 2c-2a mirrors PodcastRetention and CheckPodcastRetention.
             Phase 2c-2b: Heartbeat records claim_min_priority per Client;
