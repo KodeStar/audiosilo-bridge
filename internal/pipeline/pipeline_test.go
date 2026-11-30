@@ -1588,6 +1588,55 @@ func TestQASweepMissingTranscriptsErrors(t *testing.T) {
 	}
 }
 
+// TestQASweepRebuildsAnUnreadableTranscript: a chapter transcript that can't be read
+// is rebuilt from its raw layer (the bad file kept aside) and the sweep runs over it;
+// with the raw missing too, the stage fails naming both and leaves the file as it was.
+func TestQASweepRebuildsAnUnreadableTranscript(t *testing.T) {
+	for _, withRaw := range []bool{true, false} {
+		t.Run(fmt.Sprintf("raw %v", withRaw), func(t *testing.T) {
+			work := t.TempDir()
+			writeQAManifest(t, work, map[int]float64{1: 600, 2: 600, 3: 600})
+			for _, ch := range []int{1, 2, 3} {
+				writeQATranscript(t, work, ch, cleanSegs())
+			}
+			if withRaw {
+				raw, err := transcript.EncodeOpenAI(transcript.Transcript{Language: "en", Segments: cleanSegs()})
+				if err != nil {
+					t.Fatal(err)
+				}
+				seedRaw(t, work, 2, raw)
+			}
+			jsonPath := seedUnreadableJSON(t, work, 2)
+			exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: ASRSetup{}, Fallback: scheduler.NewStubExecutor(0, 0)})
+			res, err := exe.Execute(context.Background(), store.Book{ID: 1, WorkDir: work}, state.QASweep, scheduler.StageReport{})
+			if !withRaw {
+				if err == nil || !strings.Contains(err.Error(), "qa_sweep: read chapter 2 transcript") || !strings.Contains(err.Error(), "raw layer") {
+					t.Fatalf("err = %v, want the unreadable transcript and the raw named", err)
+				}
+				if b, rerr := os.ReadFile(jsonPath); rerr != nil || string(b) != "{not json" {
+					t.Errorf("unreadable transcript moved or rewritten: %q (%v)", b, rerr)
+				}
+				if fileExists(filepath.Join(work, "qa_report.json")) {
+					t.Error("qa report written without every chapter")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("qa_sweep: %v", err)
+			}
+			if !res.QAClean {
+				t.Error("QAClean = false on a clean book with a rebuilt chapter")
+			}
+			if b, err := os.ReadFile(jsonPath + unreadableSuffix); err != nil || string(b) != "{not json" {
+				t.Errorf("unreadable transcript not kept aside: %q (%v)", b, err)
+			}
+			if _, err := transcript.ReadNormalized(filepath.Dir(jsonPath), 2); err != nil {
+				t.Errorf("transcript not rebuilt: %v", err)
+			}
+		})
+	}
+}
+
 // TestQASweepMissingManifestErrors asserts qa_sweep errors (naming inspect) when the
 // manifest is absent - it needs chapter durations, which only inspect produces.
 func TestQASweepMissingManifestErrors(t *testing.T) {

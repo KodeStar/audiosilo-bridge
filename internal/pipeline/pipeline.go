@@ -1194,7 +1194,9 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 // (clean) or qa_adjudicating (dirty). It reads chapter durations from the manifest
 // (a wph outlier is words-per-hour, so the sweep needs each chapter's length); a
 // missing manifest or missing transcripts point at an out-of-order run, so they are
-// loud errors naming the stage that must precede this one. The detectors are fast and
+// loud errors naming the stage that must precede this one. An unreadable chapter
+// transcript is rebuilt from the raw layer and swept again (readChapterTranscript: a
+// continued run reaches this stage without sanitizing first). The detectors are fast and
 // fully in-memory, so a single ctx check at entry is enough - there is no long inner
 // loop to cancel. No scratch accounting: the two reports are tiny.
 func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.StageReport) (scheduler.StageResult, error) {
@@ -1213,7 +1215,19 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 		r.Progress(0, 1)
 	}
 	start := time.Now()
-	rep, err := qa.Run(qa.Input{WorkDir: book.WorkDir, Durations: durations})
+	in := qa.Input{WorkDir: book.WorkDir, Durations: durations}
+	rep, err := qa.Run(in)
+	if err != nil {
+		// A chapter transcript that can't be read is rebuilt from the raw layer
+		// (readChapterTranscript, as the repair and aligning stages do) and the sweep
+		// runs once more; one the raw can't rebuild fails naming both.
+		for _, ch := range manifest.Chapters {
+			if _, _, rerr := e.readChapterTranscript("qa_sweep", book.WorkDir, ch.Chapter); rerr != nil {
+				return scheduler.StageResult{}, rerr
+			}
+		}
+		rep, err = qa.Run(in)
+	}
 	if err != nil {
 		// The sweep reads transcripts-json/, which the sanitizing stage produces; a read
 		// failure here means sanitizing has not run (or produced no output) yet.

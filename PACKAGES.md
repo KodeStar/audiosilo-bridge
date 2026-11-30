@@ -1245,9 +1245,12 @@ internal/
             goal). Its original (and clipChapter's) comes from readChapterTranscript:
             missing is judged as empty (clipChapter fails), unreadable is rebuilt
             through sanitize's own normalizeRawChapter + writeChapterLayers (the bad
-            file copied to chNNN.json.unreadable first, never moved, so no crash
-            leaves the chapter missing), and with the raw unreadable or incomplete
-            too the stage fails, read before any cut or decode. inspect for goal
+            file kept aside as chNNN.json.unreadable first, a hard link or else a
+            copy, never moved, so no crash leaves the chapter missing), and with the
+            raw unreadable or incomplete too the stage fails, read before any cut or
+            decode. qa_sweep does the same when qa.Run fails (every manifest chapter
+            through readChapterTranscript, then one more sweep): a continued run
+            reaches it without sanitizing. inspect for goal
             readalong uses InspectWith(WindowUnusable) and fails
             ErrReadalongNoLength for a marker file it can't window.
             TranscriptionContinuable now covers files and markers manifests too
