@@ -314,6 +314,9 @@ func loadChapters(input Input) ([]chapterDoc, error) {
 		if err != nil {
 			return nil, err
 		}
+		if dur <= 0 {
+			dur = transcript.LastEnd(t) // unknown: no words an hour otherwise
+		}
 		docs = append(docs, chapterDoc{
 			number:   n,
 			t:        t,

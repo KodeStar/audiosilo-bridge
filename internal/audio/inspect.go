@@ -345,8 +345,6 @@ func inspectFiles(ctx context.Context, files []string, workDir, ffprobePath stri
 	for i, f := range files {
 		var dur float64
 		if ffprobePath != "" {
-			// A files-style book needs only each file's duration, not its chapters: they
-			// are synthesized one-per-file.
 			dur = ProbeLength(ctx, ffprobePath, f)
 		}
 		chapters = append(chapters, Chapter{
@@ -460,6 +458,7 @@ func probeFile(ctx context.Context, path, ffprobePath string, showChapters bool)
 }
 
 // ProbeLength is an audio file's length in seconds by ffprobe, 0 when it can't be had.
+// It asks for the format alone, not the chapters.
 func ProbeLength(ctx context.Context, ffprobePath, path string) float64 {
 	_, meta, err := probeFile(ctx, path, ffprobePath, false)
 	if err != nil {

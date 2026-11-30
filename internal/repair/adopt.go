@@ -47,8 +47,8 @@ type AdoptStats struct {
 	rereads bool
 }
 
-// Stats measures a chapter's original and its re-run for AdoptFresh: their words, and
-// the chapter's length (adoptLength). A missing original is the zero Transcript.
+// Stats measures a chapter's original and its re-run for AdoptFresh. A missing original
+// is the zero Transcript.
 func Stats(original, fresh transcript.Transcript, durationSec float64) (orig, rerun AdoptStats) {
 	durationSec = adoptLength(original, fresh, durationSec)
 	stats := func(t transcript.Transcript) AdoptStats {
@@ -57,18 +57,19 @@ func Stats(original, fresh transcript.Transcript, durationSec float64) (orig, re
 	return stats(original), stats(fresh)
 }
 
-// adoptLength is the length both rules measure a chapter's rates by: its duration, or
-// where that is unknown the last end time in either transcript.
+// adoptLength is the length the rates are measured by: the chapter's duration, or where
+// that is unknown the last end time in either transcript.
 func adoptLength(original, fresh transcript.Transcript, durationSec float64) float64 {
 	if durationSec > 0 {
 		return durationSec
 	}
-	return max(LastEnd(original), LastEnd(fresh))
+	return max(transcript.LastEnd(original), transcript.LastEnd(fresh))
 }
 
-// ReadalongStats is Stats for AdoptFreshReadalong, with the QA signals
-// (qa.CountReadalongRepair). The rate checks may keep an original by an unknown
-// duration's stand-in (adoptLength) but never adopt a re-run by it (oneRepeat).
+// ReadalongStats measures the QA signals on a chapter's original and its re-run
+// (qa.CountReadalongRepair). A missing original is the zero Transcript. An unknown
+// duration becomes the last end time in either transcript, which the rate checks
+// may keep an original by but never adopt one over (oneRepeat).
 func ReadalongStats(original, fresh transcript.Transcript, durationSec float64) (orig, rerun AdoptStats) {
 	o, f := qa.CountReadalongRepair(original, fresh)
 	known := durationSec > 0
@@ -81,15 +82,6 @@ func ReadalongStats(original, fresh transcript.Transcript, durationSec float64) 
 		}
 	}
 	return stats(o), stats(f)
-}
-
-// LastEnd is the last end time any of t's segments has.
-func LastEnd(t transcript.Transcript) float64 {
-	end := 0.0
-	for _, s := range t.Segments {
-		end = max(end, s.End)
-	}
-	return end
 }
 
 // narration is the words outside the findings.

@@ -11,12 +11,11 @@
 //
 //	queued -> inspecting -> [markers_normalizing] -> splitting -> asr
 //	-> [chapter_detecting] -> sanitizing
-//	-> qa_sweep -> [asr -> sanitizing -> qa_sweep] -> [qa_adjudicating]
-//	-> [retranscribing -> qa_sweep]loop -> spelling_research -> correcting
-//	-> fact_pass -> ...
+//	-> qa_sweep -> [qa_adjudicating] -> [retranscribing -> qa_sweep]loop
+//	-> spelling_research -> correcting -> fact_pass -> ...
 //
-// qa_sweep goes back to asr for the chapters whose transcript and raw both went
-// missing (asr transcribes only those).
+// qa_sweep goes back to splitting, with any goal, when a chapter's transcript and raw
+// both went missing.
 //
 // chapter_detecting (Phase 1d) runs only for a single file with no chapter
 // markers, transcribed in windows: it finds the chapters in the narration and
@@ -27,7 +26,7 @@
 // 3c) runs no agent stage at all:
 //
 //	queued -> inspecting -> splitting -> asr -> sanitizing -> qa_sweep
-//	-> [asr -> sanitizing -> qa_sweep] -> [retranscribing -> qa_sweep](one round) -> readalong_aligning -> done
+//	-> [retranscribing -> qa_sweep](one round) -> readalong_aligning -> done
 //
 // Ebook mirrors EXTRACTION.md, whose whole point is that exact text needs none of
 // the machinery that reconstructs it from audio:
@@ -220,7 +219,7 @@ var table = map[State]Def{
 	// stats it, so it reads the source.
 	ChapterDetecting: {Lane: LaneMechanical, Next: []State{Done, Sanitizing}, SourceIO: true, order: 5},
 	Sanitizing:       {Lane: LaneMechanical, Next: []State{QASweep}, order: 6},
-	QASweep:          {Lane: LaneMechanical, Next: []State{ASR, QAAdjudicating, Retranscribing, ReadalongAligning, SpellingResearch}, order: 7},
+	QASweep:          {Lane: LaneMechanical, Next: []State{Splitting, QAAdjudicating, Retranscribing, ReadalongAligning, SpellingResearch}, order: 7},
 	QAAdjudicating:   {Lane: LaneAgent, Next: []State{Retranscribing, ReadalongAligning, SpellingResearch}, Agent: true, order: 8},
 	// retranscribing re-splits, for a goal readalong book, a chapter FLAC a purge
 	// took before it re-runs it (a whole run's kept transcript continued at
@@ -401,7 +400,8 @@ type Outcome struct {
 	// goal readalong book (qa_sweep): the mechanical loop-repair round runs.
 	RetranscribeNeeded bool
 	// TranscriptsLost (qa_sweep): a chapter has no transcript and no complete raw to
-	// rebuild it from, so asr transcribes it again (any goal).
+	// rebuild it from, so asr transcribes it again, from a FLAC splitting cuts again if
+	// it went too.
 	TranscriptsLost bool
 	// AuditPassed (auditing): the adversarial audit passed; go to ready.
 	AuditPassed bool
@@ -475,7 +475,7 @@ func NextState(kind Kind, cur State, o Outcome) (State, Status, error) {
 		}
 	case QASweep:
 		if o.TranscriptsLost {
-			next = ASR // before anything reads the transcript
+			next = Splitting
 			break
 		}
 		if o.Goal == GoalReadalong {

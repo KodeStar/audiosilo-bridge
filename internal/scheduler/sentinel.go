@@ -17,8 +17,7 @@ type StageResult struct {
 	MarkersContiguous  bool `json:"markers_contiguous,omitempty"`
 	QAClean            bool `json:"qa_clean,omitempty"`
 	RetranscribeNeeded bool `json:"retranscribe_needed,omitempty"`
-	// TranscriptsLost (qa_sweep): asr transcribes the chapters that have neither a
-	// transcript nor a complete raw.
+	// TranscriptsLost (qa_sweep): see state.Outcome.
 	TranscriptsLost bool `json:"transcripts_lost,omitempty"`
 	AuditPassed     bool `json:"audit_passed,omitempty"`
 	// ChaptersMapped (extracting): the epub's toc already yields a contiguous logical
