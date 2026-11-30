@@ -496,9 +496,13 @@ internal/
             Reads transcripts-json/ (+ transcripts-repaired/ for multi-loop); writes
             qa_report.json (stable enum contract for the M5 adjudicator/UI) +
             qa_report.md (byte-compatible with the Python report). LoopSpans locates
-            separate runs in a chapter for the read-along heal. ReadalongNoise counts
-            suspect words from 6-grams, short repeated segments and fast tails, in the
-            text's own words (a normalized "don't" is two tokens, one word). Report.Clean()
+            separate runs in a chapter for the read-along heal. CountReadalongRepair
+            counts an original's and its re-run's text words covered by 6-grams,
+            duplicate segments or a timed fast tail. Each word counts once, even where
+            findings overlap; a field with no letter or digit ("♪", "...") is not a
+            word. It leans against the re-run: the original's looped 6-grams are filler
+            in it at any count, and each fast-tail entry its text doesn't match covers
+            one more of its last words. Report.Clean()
             drives the QAClean branch; the retranscribe queue = wph outliers +
             mid-chapter loops. Loud errors on manifest/transcript divergence,
             wrong-schema files, and an empty transcript set.
@@ -641,10 +645,12 @@ internal/
             transcripts-repaired/ + repairs.log/tail_verdicts.json) and AdoptFresh
             (never-blindly-adopt full-chapter plausibility). AdoptFreshReadalong is goal
             readalong's rule (Phase 3c-1). It rejects a crammed fresh run, a collapse
-            from a narration-rate original, or increased filler. A clean original must
-            retain its word count. With filler it may lose no more of the words outside
-            it than the filler found, and at most 20% of them.
-            Sparse originals and unknown durations are judged by the available word counts.
+            from a narration-rate original, or increased filler (a fast tail is filler
+            like a loop, on either side). The fresh transcript must keep at least as
+            many words outside the findings as the original (ReadalongStats, both
+            measured by qa.CountReadalongRepair). Duplicate copies and timed tail words
+            are discounted when judging whether the original was sparse. With unknown
+            duration the counts decide.
             The full-chapter and clip machinery use an injected
             ClipCutter (ffmpeg) + a Transcribe func so it stays unit-testable. The
             re-transcription (full-chapter AND clip) runs NoContext (asr.Job.NoContext)
@@ -1216,9 +1222,10 @@ internal/
             readalong/request.json (WriteReadalongRequest: the ebook's Bridge path, the
             server's files book-relative in its order with their durations, the Bridge
             version), composes the timeline from the manifest (files style by
-            Rel(manifest.Source, file), the single-file styles by start), cuts again
-            every chapter FLAC a purge took (splitWithRetries on the manifest), reads
-            transcripts-json/ only, opens the EPUB (its sentences as the job's
+            Rel(manifest.Source, file), the single-file styles by start), reads
+            transcripts-json/ only (readChapterTranscript, below: a missing chapter is
+            skipped, an unreadable one rebuilt), cuts again every chapter FLAC a purge
+            took (splitWithRetries on the manifest), opens the EPUB (its sentences as the job's
             refusals), aligns, heals (the windows: HealWindows' plus tail_verdicts' plus
             the stretches qa.LoopSpans finds in each normalized transcript. Each
             window is a clip cut across its chapter FLACs
@@ -1235,7 +1242,16 @@ internal/
             CountStageSuccesses. A continue from sanitizing retires that success,
             then on to aligning clean or not with a note naming the chapters left.
             retranscribeChapter cuts a missing chapter FLAC again (resplitChapter, any
-            goal). inspect for goal readalong uses InspectWith(WindowUnusable) and fails
+            goal). Its original (and clipChapter's) comes from readChapterTranscript:
+            missing is judged as empty (clipChapter fails), unreadable is rebuilt
+            through sanitize's own normalizeRawChapter + writeChapterLayers (the bad
+            file kept aside as chNNN.json.unreadable first, a hard link or else a
+            copy, never moved, so no crash leaves the chapter missing), and with the
+            raw unreadable or incomplete too the stage fails, read before any cut or
+            decode. qa_sweep does the same when qa.Run fails (every manifest chapter
+            through readChapterTranscript, then one more sweep): a continued run
+            reaches it without sanitizing. inspect for goal
+            readalong uses InspectWith(WindowUnusable) and fails
             ErrReadalongNoLength for a marker file it can't window.
             TranscriptionContinuable now covers files and markers manifests too
             (chaptersContinuable: raws of this manifest, AudioCurrent, a raw or a FLAC

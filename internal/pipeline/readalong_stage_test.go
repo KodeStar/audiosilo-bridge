@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -307,6 +308,96 @@ func TestReadalongAligningRefusesTheEbook(t *testing.T) {
 	}
 	if _, err := exe.Execute(context.Background(), book, state.ReadalongAligning, scheduler.StageReport{}); err == nil || !strings.Contains(err.Error(), "isn't one of the server's files") {
 		t.Fatalf("files: %v", err)
+	}
+}
+
+// TestReadalongAligningRebuildsAnUnreadableTranscript: a chapter transcript that
+// can't be read is rebuilt from its raw layer (the bad file kept aside) and the
+// stage aligns every sentence with the rebuilt words.
+func TestReadalongAligningRebuildsAnUnreadableTranscript(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	book, _ := raFixture(t, ffmpeg)
+	raw, err := transcript.EncodeOpenAI(raChapterTranscript(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRaw(t, book.WorkDir, 1, raw)
+	jsonPath := seedUnreadableJSON(t, book.WorkDir, 1)
+	exe := NewExecutor(Config{DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(&healBackend{}), Fallback: scheduler.NewStubExecutor(0, 0)})
+	if _, err := exe.Execute(context.Background(), book, state.ReadalongAligning, scheduler.StageReport{}); err != nil {
+		t.Fatalf("aligning: %v", err)
+	}
+	if b, err := os.ReadFile(jsonPath + unreadableSuffix); err != nil || string(b) != "{not json" {
+		t.Errorf("unreadable transcript not kept aside: %q (%v)", b, err)
+	}
+	got, err := transcript.ReadNormalized(filepath.Dir(jsonPath), 1)
+	if err != nil || transcript.PlainText(got) != transcript.PlainText(raChapterTranscript(0)) {
+		t.Errorf("transcript not rebuilt from the raw: %q (%v)", transcript.PlainText(got), err)
+	}
+	raw2, m, err := ReadalongMap(book.WorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Spans() != 2*raSentences || m.Coverage.Text != 1 {
+		t.Fatalf("%d spans, coverage %+v, want every sentence (%d) aligned: %s", m.Spans(), m.Coverage, 2*raSentences, raw2)
+	}
+}
+
+// TestReadalongAligningFailsOnAnUnrebuildableTranscript: with the raw layer missing,
+// unreadable or incomplete too, the stage fails naming both, before any FLAC is
+// cut, and leaves the transcript, the raw and the map as they were.
+func TestReadalongAligningFailsOnAnUnrebuildableTranscript(t *testing.T) {
+	ffmpeg, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	for _, rawCase := range []struct {
+		name string
+		raw  []byte // nil: no raw file
+	}{
+		{"raw missing", nil},
+		{"raw unreadable", []byte("{bad raw")},
+		// Normalizes, but has no "text": the asr stage would transcribe it again.
+		{"raw incomplete", []byte(`{"language":"en","segments":[{"id":0,"start":0,"end":1,"text":" KEEP","words":[]}]}`)},
+	} {
+		t.Run(rawCase.name, func(t *testing.T) {
+			book, _ := raFixture(t, ffmpeg)
+			jsonPath := seedUnreadableJSON(t, book.WorkDir, 1)
+			rawPath := filepath.Join(book.WorkDir, transcript.RawDir, transcript.RawName(1))
+			if rawCase.raw != nil {
+				seedRaw(t, book.WorkDir, 1, rawCase.raw)
+			}
+			hb := &healBackend{}
+			exe := NewExecutor(Config{DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(hb), Fallback: scheduler.NewStubExecutor(0, 0)})
+			_, err := exe.Execute(context.Background(), book, state.ReadalongAligning, scheduler.StageReport{})
+			if err == nil || !strings.Contains(err.Error(), "readalong_aligning: read chapter 1 transcript") || !strings.Contains(err.Error(), "raw layer") {
+				t.Fatalf("err = %v, want the unreadable transcript and the raw named", err)
+			}
+			if b, err := os.ReadFile(jsonPath); err != nil || string(b) != "{not json" {
+				t.Errorf("unreadable transcript moved or rewritten: %q (%v)", b, err)
+			}
+			if _, err := os.Stat(jsonPath + unreadableSuffix); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("unreadable transcript set aside without a rebuild: %v", err)
+			}
+			got, rerr := os.ReadFile(rawPath)
+			switch {
+			case rawCase.raw == nil && !errors.Is(rerr, os.ErrNotExist):
+				t.Errorf("raw written for an unreadable transcript: %v", rerr)
+			case rawCase.raw != nil && string(got) != string(rawCase.raw):
+				t.Errorf("raw = %q, want it untouched", got)
+			}
+			for ch := 1; ch <= 2; ch++ {
+				if fileExists(filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(ch))) {
+					t.Errorf("chapter %d's FLAC cut before the transcripts were read", ch)
+				}
+			}
+			if len(hb.jobs) != 0 || fileExists(filepath.Join(book.WorkDir, readalong.MapPath)) || scheduler.SentinelExists(book.WorkDir, string(state.ReadalongAligning)) {
+				t.Errorf("the stage went on: %d heal jobs, map or sentinel written", len(hb.jobs))
+			}
+		})
 	}
 }
 

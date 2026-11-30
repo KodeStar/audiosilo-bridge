@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -2297,6 +2298,13 @@ func ensureRetranscribeDecodeParams(workDir, tag string) error {
 // repaired/corrected files (correcting re-runs fully). On keep it leaves everything.
 // It returns whether the fresh run was adopted.
 func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageReport, setup ASRSetup, book store.Book, durationSec float64, chapter int) (bool, error) {
+	// Only a chapter with no transcript is judged against an empty original (see
+	// readChapterTranscript). Read first: one that can't be rebuilt fails the stage
+	// before a cut or a full-chapter decode.
+	origT, _, err := e.readChapterTranscript("retranscribing", book.WorkDir, chapter)
+	if err != nil {
+		return false, err
+	}
 	flac := filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(chapter))
 	if !fsutil.IsFile(flac) {
 		// A purge took it (a read-along continues a finished run from its
@@ -2348,31 +2356,28 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	// A read-along keeps no loop for the word count's sake (Phase 3c-1); only its
 	// rule weighs the loop words.
 	readalongRule := book.Goal == state.GoalReadalong
-	stats := func(t transcript.Transcript) repair.AdoptStats {
-		text := transcript.PlainText(t)
-		s := repair.AdoptStats{Words: len(strings.Fields(text)), DurationSec: durationSec}
-		if readalongRule {
-			s.LoopWords = qa.ReadalongNoise(t)
-		}
-		return s
-	}
-	orig := repair.AdoptStats{DurationSec: durationSec}
-	if origT, oerr := transcript.ReadNormalized(filepath.Join(book.WorkDir, transcript.JSONDir), chapter); oerr == nil {
-		orig = stats(origT)
-	}
-	fresh := stats(freshT)
 	adopt := repair.AdoptFresh
+	plain := func(t transcript.Transcript) repair.AdoptStats {
+		return repair.AdoptStats{Words: len(strings.Fields(transcript.PlainText(t))), DurationSec: durationSec}
+	}
+	orig, fresh := plain(origT), plain(freshT)
 	if readalongRule {
 		adopt = repair.AdoptFreshReadalong
+		orig, fresh = repair.ReadalongStats(origT, freshT, durationSec)
 	}
-	decision := adopt(orig, fresh)
-	if !decision.Adopt {
-		return false, nil
+	rawPath := filepath.Join(book.WorkDir, transcript.RawDir, transcript.RawName(chapter))
+	if !adopt(orig, fresh).Adopt {
+		// A resumed stage finds a re-run it already adopted in the raw layer. The
+		// read-along rule leans against a re-run, so it can keep one identical to
+		// the original: adopt it again, a no-op re-derive.
+		current, _ := os.ReadFile(rawPath) //nolint:gosec // path derives from the book's work dir
+		if !readalongRule || !bytes.Equal(current, freshRaw) {
+			return false, nil
+		}
 	}
 
 	// Adopt: replace the immutable raw, re-derive the json/text layers, drop stale
 	// repaired/corrected for this chapter.
-	rawPath := filepath.Join(book.WorkDir, transcript.RawDir, transcript.RawName(chapter))
 	_ = os.Chmod(rawPath, 0o644) //nolint:gosec // lift the immutability guard to replace a re-transcribed chapter
 	if err := fsutil.WriteFileAtomic(rawPath, freshRaw, 0o644); err != nil {
 		return false, fmt.Errorf("retranscribing: replace raw chapter %d: %w", chapter, err)
@@ -2380,13 +2385,70 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	if err := os.Chmod(rawPath, 0o444); err != nil { //nolint:gosec // re-freeze the raw layer
 		e.log.Warn("retranscribing: could not re-freeze raw", "path", rawPath, "err", err)
 	}
-	// Re-derive the json/text layers through the shared helper (from freshRaw, identical
-	// to freshT) so this path cannot drift from sanitize's derivation.
-	if err := deriveChapterLayers(book.WorkDir, freshRaw, meta); err != nil {
+	// Re-derive the json/text layers from freshT (freshRaw normalized) through the
+	// shared writer, so this path cannot drift from sanitize's derivation.
+	if err := writeChapterLayers(book.WorkDir, freshT); err != nil {
 		return false, fmt.Errorf("retranscribing: %w", err)
 	}
 	removeChapterDerived(book.WorkDir, chapter)
 	return true, nil
+}
+
+// unreadableSuffix names the copy of a normalized transcript that couldn't be read,
+// kept aside when readChapterTranscript rebuilds it from the raw layer. Its
+// extension isn't .json, so no reader of transcripts-json/ takes it for a chapter.
+const unreadableSuffix = ".unreadable"
+
+// linkAside is os.Link for readChapterTranscript's keep-aside (a test stands in a
+// filesystem without hard links, SMB/CIFS and some NAS or FUSE shares).
+var linkAside = os.Link
+
+// readChapterTranscript reads a chapter's normalized transcript for a stage (the
+// original a repair is judged against, the words read-along aligns), stage naming
+// it in the error and the log. found is false only when there is none (the caller
+// decides what no transcript means). One that exists but can't be read is rebuilt
+// from the chapter's immutable raw layer the way sanitize derives it, the unreadable
+// file kept aside as chNNN.json.unreadable (a hard link, a copy where links aren't
+// supported); when the raw can't be read or normalized, or is incomplete, it fails
+// and nothing is written.
+func (e *Executor) readChapterTranscript(stage, workDir string, chapter int) (tr transcript.Transcript, found bool, err error) {
+	jsonDir := filepath.Join(workDir, transcript.JSONDir)
+	tr, oerr := transcript.ReadNormalized(jsonDir, chapter)
+	if oerr == nil {
+		return tr, true, nil
+	}
+	if errors.Is(oerr, os.ErrNotExist) {
+		return transcript.Transcript{}, false, nil
+	}
+	fail := func(err error) (transcript.Transcript, bool, error) {
+		return transcript.Transcript{}, true, fmt.Errorf("%s: read chapter %d transcript: %w; rebuild it from the raw layer: %w", stage, chapter, oerr, err)
+	}
+	tr, err = normalizeRawChapter(workDir, readASRProvenance(workDir), chapter)
+	if err != nil {
+		return fail(err)
+	}
+	// A raw the asr stage would transcribe again can normalize to a short or empty
+	// original, which a worse fresh run would beat.
+	if !rawComplete(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) {
+		return fail(fmt.Errorf("chapter %d raw is incomplete", chapter))
+	}
+	// Kept aside by a hard link (a copy where links aren't supported), never moved:
+	// writeChapterLayers replaces chNNN.json atomically, so no crash or failed write
+	// leaves the chapter with no transcript, which the next attempt would judge as
+	// empty. The link needs no read, so a file the OS won't read is kept too.
+	jsonPath := filepath.Join(jsonDir, transcript.JSONName(chapter))
+	aside := jsonPath + unreadableSuffix
+	_ = os.Remove(aside)
+	if lerr := linkAside(jsonPath, aside); lerr != nil {
+		if err := fsutil.CopyFile(jsonPath, aside, 0o644); err != nil {
+			return fail(fmt.Errorf("keep %s aside: link: %w; copy: %w", transcript.JSONName(chapter), lerr, err))
+		}
+	}
+	if err := writeChapterLayers(workDir, tr); err != nil {
+		return fail(err)
+	}
+	e.log.Warn(stage+": rebuilt an unreadable chapter transcript from the raw layer", "chapter", chapter, "unreadable", aside, "err", oerr)
+	return tr, true, nil
 }
 
 // resplitChapter cuts one chapter's FLAC again from the source (one a purge took).
@@ -2444,9 +2506,12 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 	if versionCurrent && tailClipAlreadyDone(book.WorkDir, chapter, verdicts) {
 		return repair.ClipResult{Chapter: chapter, Spliced: true}, nil // a prior run already spliced this chapter
 	}
-	origT, err := transcript.ReadNormalized(filepath.Join(book.WorkDir, transcript.JSONDir), chapter)
+	origT, found, err := e.readChapterTranscript("retranscribing", book.WorkDir, chapter)
+	if err == nil && !found {
+		err = fmt.Errorf("retranscribing: read chapter %d transcript: %s: %w", chapter, transcript.JSONName(chapter), os.ErrNotExist)
+	}
 	if err != nil {
-		return repair.ClipResult{Chapter: chapter}, fmt.Errorf("retranscribing: read chapter %d transcript: %w", chapter, err)
+		return repair.ClipResult{Chapter: chapter}, err
 	}
 	if cut == nil {
 		return repair.ClipResult{Chapter: chapter}, scheduler.ParkWithCode(state.ParkMediaToolsUnavailable, MediaToolsUnavailableMsg)
