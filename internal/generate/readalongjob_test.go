@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -367,7 +368,18 @@ func TestReadalongReuseTable(t *testing.T) {
 		{"whole run stopped aligning, swept", readalongEarlier{State: "readalong_aligning", Status: failed, Swept: true, Current: true}, state.Inspecting, "readalong", true},
 		{"read-along from a whole run, failed at splitting", readalongEarlier{Goal: "readalong", State: "splitting", Status: failed, Current: true, FactPass: true}, state.Inspecting, "readalong", true},
 		{"read-along from a whole run, done, swept", readalongEarlier{Goal: "readalong", State: "done", Swept: true, Current: true, FactPass: true}, state.Inspecting, "readalong", true},
+		// A chapter's transcript and raw both went: asr makes it again.
+		{"read-along failed at qa_sweep, a chapter lost", readalongEarlier{Goal: "readalong", State: "qa_sweep", Status: failed, Current: true, Lost: true, Continuable: true}, state.Splitting, "readalong", true},
+		{"read-along failed aligning, a chapter lost", readalongEarlier{Goal: "readalong", State: "readalong_aligning", Status: failed, Current: true, Lost: true, Continuable: true}, state.Splitting, "readalong", true},
+		{"read-along done, a chapter lost", readalongEarlier{Goal: "readalong", State: "done", Current: true, Lost: true, Continuable: true}, state.Splitting, "readalong", true},
+		{"whole run done, a chapter lost", readalongEarlier{State: "done", Current: true, Lost: true, Continuable: true}, state.Splitting, "readalong", true},
+		{"chapters done, a chapter lost", readalongEarlier{Goal: "chapters", State: "done", Current: true, Lost: true, Continuable: true}, state.Splitting, "readalong", true},
+		{"whole run done, a chapter lost, not continuable", readalongEarlier{State: "done", Current: true, Lost: true}, state.Inspecting, "readalong", true},
+		{"stopped at asr, its chapters still to come", readalongEarlier{State: "asr", Status: failed, Current: true, Lost: true, Continuable: true}, state.Splitting, "readalong", true},
 		// Denied rows: a new book.
+		{"read-along failed at qa_sweep, a chapter lost, not continuable", readalongEarlier{Goal: "readalong", State: "qa_sweep", Status: failed, Current: true, Lost: true}, "", "", false},
+		{"read-along done, a chapter lost, audio changed", readalongEarlier{Goal: "readalong", State: "done", Lost: true, Continuable: true}, "", "", false},
+		{"read-along done, a chapter lost, swept", readalongEarlier{Goal: "readalong", State: "done", Swept: true, Current: true, Lost: true, Continuable: true}, "", "", false},
 		{"stopped at asr, not continuable", readalongEarlier{State: "asr", Status: failed, Current: true}, "", "", false},
 		{"read-along done, swept", readalongEarlier{Goal: "readalong", State: "done", Swept: true, Current: true}, "", "", false},
 		{"chapters done, audio changed", readalongEarlier{Goal: "chapters", State: "done"}, "", "", false},
@@ -412,7 +424,7 @@ func seedEarlierAt(hr *harness, key, goal string, st state.State, status string)
 		hr.t.Fatal(err)
 	}
 	inspected(hr, b.WorkDir)
-	mustWrite(hr.t, filepath.Join(b.WorkDir, "transcripts-json", "ch001.json"), "{}")
+	sanitized(hr, b.WorkDir)
 	mustWrite(hr.t, filepath.Join(b.WorkDir, "asr.json"), `{"manifest_sha":"the-earlier-manifest"}`)
 	for _, s := range readalongPath {
 		if state.Order(s) < state.Order(st) || st == state.Done {
@@ -548,6 +560,96 @@ func TestReadalongKeepsAWholeRunsNotesAfterARewind(t *testing.T) {
 	}
 }
 
+// loseChapter leaves the earlier book without chapter 2's transcript (and no raw), its
+// asr.json naming no other manifest.
+func loseChapter(hr *harness, b store.Book) {
+	hr.t.Helper()
+	if err := os.Remove(filepath.Join(b.WorkDir, transcript.JSONDir, transcript.JSONName(2))); err != nil {
+		hr.t.Fatal(err)
+	}
+	mustWrite(hr.t, filepath.Join(b.WorkDir, "asr.json"), `{}`)
+}
+
+// Asking again for the read-along of a run that lost a chapter (its transcript and its
+// raw) goes through asr in the same engine book, never past it: a run stopped by the
+// sweep's guard, a finished one, and a finished whole run. The work files' purge took
+// the FLACs and splitting's sentinel of the finished ones.
+func TestReadalongTranscribesALostChapter(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		goal   string
+		st     state.State
+		status string
+		first  state.State
+	}{
+		{state.GoalReadalong, state.QASweep, string(state.StatusFailed), state.Splitting},
+		{state.GoalReadalong, state.Done, "", state.Splitting},
+		{"", state.Done, "", state.Splitting},
+	} {
+		t.Run(tc.goal+" "+string(tc.st), func(t *testing.T) {
+			t.Parallel()
+			hr := readalongHarness(t)
+			old := seedEarlier(hr, tc.goal, tc.st, tc.status)
+			loseChapter(hr, old)
+			if err := os.Remove(scheduler.SentinelPath(old.WorkDir, string(state.Splitting))); err != nil {
+				t.Fatal(err)
+			}
+			before := len(hr.stagesRun(old.ID))
+			hr.srv.addKind(221, ReadalongKind, "Author/Book", `{}`)
+			stop := hr.runner(hr.h, hr.h.ReadalongJob())
+			defer stop()
+			hr.waitFor("done", func() bool { s, _ := hr.srv.final(221); return s == link.StateDone })
+			if b := hr.engineBook(221); b.ID != old.ID || b.Goal != state.GoalReadalong {
+				t.Fatalf("engine book %d (earlier %d), goal %q", b.ID, old.ID, b.Goal)
+			}
+			stages := hr.stagesRun(old.ID)[before:]
+			if len(stages) == 0 || stages[0] != string(tc.first) || !slices.Contains(stages, string(state.ASR)) {
+				t.Fatalf("stages run %v, want from %s through asr", stages, tc.first)
+			}
+		})
+	}
+}
+
+// A generate job that takes over a done read-along run with a lost chapter goes
+// through asr too, in the same engine book; where asr couldn't go on from what the
+// run kept (another manifest's), it transcribes the book in a run of its own.
+func TestGenerateTranscribesAReadalongRunsLostChapter(t *testing.T) {
+	t.Parallel()
+	for _, continuable := range []bool{true, false} {
+		t.Run(fmt.Sprintf("continuable %v", continuable), func(t *testing.T) {
+			t.Parallel()
+			hr := readalongHarness(t)
+			old := seedEarlier(hr, state.GoalReadalong, state.Done, "")
+			loseChapter(hr, old)
+			if err := os.Remove(scheduler.SentinelPath(old.WorkDir, string(state.Splitting))); err != nil {
+				t.Fatal(err)
+			}
+			if !continuable {
+				mustWrite(t, filepath.Join(old.WorkDir, "asr.json"), `{"manifest_sha":"another"}`)
+			}
+			before := len(hr.stagesRun(old.ID))
+			hr.srv.add(222, "Author/Book", `{"source":"audio"}`)
+			stop := hr.runner(hr.h, hr.h.ReadalongJob())
+			defer stop()
+			hr.waitFor("done", func() bool { s, _ := hr.srv.final(222); return s == link.StateDone })
+			b := hr.engineBook(222)
+			if (b.ID == old.ID) != continuable || b.Goal != "" {
+				t.Fatalf("engine book %d (earlier %d), goal %q, continuable %v", b.ID, old.ID, b.Goal, continuable)
+			}
+			stages := hr.stagesRun(b.ID)
+			if continuable {
+				stages = stages[before:]
+				if stages[0] != string(state.Splitting) {
+					t.Fatalf("stages run %v, want from splitting", stages)
+				}
+			}
+			if !slices.Contains(stages, string(state.ASR)) {
+				t.Fatalf("stages run %v, want asr", stages)
+			}
+		})
+	}
+}
+
 // A book a generate job is working on refuses the read-along (it would share the
 // engine book); the generate job goes on.
 func TestReadalongRefusedWhileGenerating(t *testing.T) {
@@ -633,6 +735,14 @@ func inspected(hr *harness, workDir string) {
 	mustWrite(hr.t, filepath.Join(workDir, audio.ProbeName), `{"format":{"duration":"5400"}}`)
 }
 
+// sanitized leaves in workDir a transcript for each of inspected's chapters.
+func sanitized(hr *harness, workDir string) {
+	hr.t.Helper()
+	for ch := 1; ch <= 2; ch++ {
+		mustWrite(hr.t, filepath.Join(workDir, transcript.JSONDir, transcript.JSONName(ch)), "{}")
+	}
+}
+
 // seedEbookRun puts a finished ebook run of the folder book in the engine: its
 // own manifest (the ebook's chapters) and notes.
 func seedEbookRun(hr *harness) store.Book {
@@ -694,7 +804,8 @@ func TestReadalongRunsBesideAnEbookRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	ebookRunIntact(hr, ebook)
-	inspected(hr, beside.WorkDir) // as the real inspect leaves it (the test executor doesn't)
+	inspected(hr, beside.WorkDir) // as the real stages leave it (the test executor doesn't)
+	sanitized(hr, beside.WorkDir)
 
 	// The description reads the ebook run's notes, ebook-sourced.
 	hr.srv.addDescribe(231, "Author/Book")

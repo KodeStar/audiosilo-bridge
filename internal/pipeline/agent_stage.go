@@ -1925,6 +1925,14 @@ func intsCSV(ns []int) string {
 	return strings.Join(parts, ", ")
 }
 
+// namedChapters names chapters in a note: "chapter 2", "chapters 2, 5".
+func namedChapters(ns []int) string {
+	if len(ns) == 1 {
+		return "chapter " + intsCSV(ns)
+	}
+	return "chapters " + intsCSV(ns)
+}
+
 // stageIfPresent copies src (relative to workDir) into the staged dir at rel only when
 // it exists, so optional inputs are skipped cleanly.
 func (e *Executor) stageIfPresent(st *agent.Staging, workDir, srcRel, dstRel string) error {

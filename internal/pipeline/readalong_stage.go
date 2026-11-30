@@ -123,11 +123,7 @@ func (e *Executor) readalongSweep(ctx context.Context, book store.Book, rep *qa.
 	}
 	if r.Note != nil {
 		if left := qa.FlaggedChapters(rep); len(left) > 0 {
-			noun := "chapters "
-			if len(left) == 1 {
-				noun = "chapter "
-			}
-			r.Note("read-along: " + noun + intsCSV(left) + " still flagged by the transcript check; the alignment heals what it can")
+			r.Note("read-along: " + namedChapters(left) + " still flagged by the transcript check; the alignment heals what it can")
 		}
 	}
 	return false, nil
@@ -222,8 +218,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	rep := ReadalongReport{}
 
 	// The transcripts are read before any cut: a missing or unreadable one is rebuilt
-	// from the raw layer, and one that can't be fails the stage with nothing cut (one
-	// with no transcript and no complete raw is left out).
+	// from the raw layer, and one that can't be fails the stage with nothing cut.
 	var loops []readalong.Window
 	words := map[int][]readalong.Word{}
 	for _, c := range manifest.Chapters {
@@ -235,7 +230,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 			return scheduler.StageResult{}, err
 		}
 		if !found {
-			continue
+			return scheduler.StageResult{}, lostChapterErr("readalong_aligning", c.Chapter)
 		}
 		words[c.Chapter] = transcriptWords(tr)
 		for _, span := range qa.LoopSpans(tr) {

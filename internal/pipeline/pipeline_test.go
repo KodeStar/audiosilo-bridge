@@ -1639,7 +1639,8 @@ func TestQASweepRebuildsAnUnreadableTranscript(t *testing.T) {
 
 // TestQASweepRebuildsMissingTranscripts: a chapter whose transcript is gone is rebuilt
 // from a complete raw and swept (not left out of the report), one chapter or the whole
-// layer; with no complete raw it is left out, and a raw that can't be read fails.
+// layer; with no complete raw (nor the chapter's FLAC to transcribe again) the stage
+// fails, as it does on a raw that can't be read.
 func TestQASweepRebuildsMissingTranscripts(t *testing.T) {
 	looped := append(cleanSegs(), transcript.Segment{ID: 3, Start: 6, End: 8, Text: " Run"},
 		transcript.Segment{ID: 4, Start: 8, End: 10, Text: " Run"}, transcript.Segment{ID: 5, Start: 10, End: 12, Text: " Run"})
@@ -1663,14 +1664,14 @@ func TestQASweepRebuildsMissingTranscripts(t *testing.T) {
 		}, true, ""},
 		{"the whole layer, one raw gone", func(t *testing.T, work string) {
 			seedRaw(t, work, 2, raw)
-		}, false, "qa_sweep: no transcripts in transcripts-json, and chapter 1 has no complete raw"},
+		}, false, "qa_sweep: chapter 1 has no transcript and no complete raw"},
 		{"no raw", func(t *testing.T, work string) {
 			writeQATranscript(t, work, 1, cleanSegs())
-		}, false, ""},
+		}, false, "qa_sweep: chapter 2 has no transcript and no complete raw"},
 		{"incomplete raw", func(t *testing.T, work string) {
 			writeQATranscript(t, work, 1, cleanSegs())
 			seedRaw(t, work, 2, []byte(`{"language":"en","segments":[]}`))
-		}, false, ""},
+		}, false, "qa_sweep: chapter 2 has no transcript and no complete raw"},
 		{"raw that can't be read", func(t *testing.T, work string) {
 			writeQATranscript(t, work, 1, cleanSegs())
 			if err := os.MkdirAll(filepath.Join(work, transcript.RawDir, transcript.RawName(2)), 0o750); err != nil {

@@ -660,8 +660,9 @@ internal/
             and timed tail words are discounted when judging whether either was sparse,
             and so is a crammed loop (an original's only when the re-run rereads the rest
             of its text); a loop with time to be read in is not (narration may be under it). An
-            unknown duration is measured by the last end time in either transcript;
-            without one the counts decide.
+            unknown duration is measured by the last end time in either transcript, for
+            both rules (adoptLength, through Stats and ReadalongStats); without one the
+            counts decide (AdoptFresh keeps the original).
             The full-chapter and clip machinery use an injected
             ClipCutter (ffmpeg) + a Transcribe func so it stays unit-testable. The
             re-transcription (full-chapter AND clip) runs NoContext (asr.Job.NoContext)
@@ -1260,12 +1261,27 @@ internal/
             stopped between them runs again; an unreadable file kept aside as
             chNNN.json.unreadable first, a hard link or else a copy, never moved, so
             no crash leaves the chapter missing). Missing with no complete raw is
-            judged as empty (clipChapter fails, readalong_aligning skips the chapter);
-            otherwise a raw that is unreadable or incomplete fails the stage, read
+            judged as empty (clipChapter and readalong_aligning fail); otherwise a raw
+            that is unreadable or incomplete fails the stage, read
             before any cut or decode. qa_sweep rebuilds a missing chapter before it
-            sweeps (none left at all: only when every chapter has a complete raw), and every unreadable one when qa.Run fails (every manifest chapter
+            sweeps, and every unreadable one when qa.Run fails (every manifest chapter
             through readChapterTranscript, then one more sweep): a continued run
-            reaches it without sanitizing. inspect for goal
+            reaches it without sanitizing.
+            A LOST chapter (chapterLost: no transcript and no complete raw) never
+            vanishes from a finished book (bridge#165), any goal: asr leaves every
+            manifest chapter a complete raw, a silent one included, so no chapter is
+            absent by rights. qa_sweep ends with StageResult.TranscriptsLost and
+            advance goes back to asr, which transcribes the chapters with neither a
+            complete raw nor a readable transcript (transcribed: one whose raw alone
+            went keeps its transcript), then sanitizing (it leaves an incomplete raw
+            alone rather than making a short transcript of it) and the sweep again. Where
+            asr couldn't (asrCanMake: a FLAC it needs purged, another manifest's asr.json)
+            the sweep fails (lostChapterErr), as readalong_aligning always does; asking
+            again goes through asr (TranscriptsLost in the reuse table and
+            continueReadalongRun).
+            Chapter lengths (chapterDurations): the manifest's, else ffprobe's of the
+            chapter's FLAC, else 0; sweepLengths goes on to the transcript's last end
+            for the sweep only. inspect for goal
             readalong uses InspectWith(WindowUnusable) and fails
             ErrReadalongNoLength for a marker file it can't window.
             TranscriptionContinuable now covers files and markers manifests too
@@ -1807,7 +1823,8 @@ internal/
             TestReadsSourcePinsLibrarySourceStages wants every SourceIO stage in the
             mechanical lane, and the ASR lane's cap of 1 serialises them anyway). The
             goal readalong path is inspecting -> splitting -> asr -> sanitizing ->
-            qa_sweep -> [retranscribing -> qa_sweep] -> readalong_aligning -> done:
+            qa_sweep -> [retranscribing -> qa_sweep] -> readalong_aligning -> done
+            (qa_sweep -> asr, any goal, on Outcome.TranscriptsLost):
             inspect never routes it to markers_normalizing, asr never to
             chapter_detecting, qa_sweep to retranscribing on Outcome.RetranscribeNeeded
             (the mechanical round) else readalong_aligning, qa_adjudicating (a continued
@@ -4713,7 +4730,11 @@ internal/
             at readalong_aligning) -> readalong_aligning, goal kept; a read-along done or stopped at aligning ->
             aligning; transcribed but not repaired (chapters done; stopped from
             sanitizing to retranscribing) -> sanitizing, goal readalong; stopped at asr
-            and TranscriptionContinuable -> splitting; a finished whole run swept or
+            and TranscriptionContinuable -> splitting; one of the first three with
+            a chapter lost (pipeline.TranscriptsLost) -> splitting, goal readalong, when
+            TranscriptionContinuable (a detected manifest's isn't), else as if its
+            transcripts were not kept;
+            a finished whole run swept or
             with other audio -> inspecting, goal readalong, its transcripts purged
             first when another recording's, its notes kept (a read-along with a fact
             pass behind it counts as a whole run: holdsWholeRun, which createChapters'
@@ -4746,7 +4767,8 @@ internal/
             the book), ebook_sha256}; no cost_usd in its progress. The job's end records
             ended_at (release), the retention's clock. A generate job continues a done
             read-along run at qa_sweep with goal "" (continueReadalongRun via
-            ContinueChapters, decision 7); a chapters job clears a read-along run rather
+            ContinueChapters, decision 7; at splitting with a chapter lost, a new run
+            when that isn't continuable); a chapters job clears a read-along run rather
             than refusing it as a whole run.
             v2.7.0 (bridge#24): every job end here (release) closes the Handler's end
             signal (endSignal/signalEnd), and the give-way waits (awaitChaptersGivingWay,
