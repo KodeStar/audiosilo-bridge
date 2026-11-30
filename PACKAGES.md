@@ -1252,7 +1252,8 @@ internal/
             retranscribeChapter cuts a missing chapter FLAC again (resplitChapter, any
             goal). Its original (and clipChapter's) comes from readChapterTranscript:
             missing or unreadable is rebuilt from the raw through sanitize's own
-            normalizeRaw + writeChapterLayers (an unreadable file kept aside as
+            normalizeRaw + writeChapterLayers (the text, then the JSON, so a rebuild
+            stopped between them runs again; an unreadable file kept aside as
             chNNN.json.unreadable first, a hard link or else a copy, never moved, so
             no crash leaves the chapter missing). Missing with no complete raw is
             judged as empty (clipChapter fails, readalong_aligning skips the chapter);

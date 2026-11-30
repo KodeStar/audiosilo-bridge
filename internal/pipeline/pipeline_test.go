@@ -1700,6 +1700,43 @@ func TestQASweepRebuildsMissingTranscripts(t *testing.T) {
 	}
 }
 
+// TestRebuildFinishesBothLayersOnRetry: a rebuild stopped between a chapter's two
+// layers leaves the chapter missing, so the next attempt writes both.
+func TestRebuildFinishesBothLayersOnRetry(t *testing.T) {
+	work := t.TempDir()
+	writeQAManifest(t, work, map[int]float64{1: 600})
+	raw, err := transcript.EncodeOpenAI(transcript.Transcript{Language: "en", Segments: cleanSegs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRaw(t, work, 1, raw)
+	// A directory in the text's place: its write fails.
+	textPath := filepath.Join(work, transcript.TextDir, transcript.TextName(1))
+	if err := os.MkdirAll(textPath, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: ASRSetup{}, Fallback: scheduler.NewStubExecutor(0, 0)})
+	sweep := func() error {
+		_, err := exe.Execute(context.Background(), store.Book{ID: 1, WorkDir: work}, state.QASweep, scheduler.StageReport{})
+		return err
+	}
+	if err := sweep(); err == nil {
+		t.Fatal("qa_sweep passed with the text layer unwritten")
+	}
+	if err := os.Remove(textPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := sweep(); err != nil {
+		t.Fatalf("qa_sweep again: %v", err)
+	}
+	if b, err := os.ReadFile(textPath); err != nil || !strings.Contains(string(b), "Hello there reader") {
+		t.Errorf("text layer = %q (%v), want it written on the retry", b, err)
+	}
+	if _, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), 1); err != nil {
+		t.Errorf("transcript not rebuilt: %v", err)
+	}
+}
+
 // TestQASweepMissingManifestErrors asserts qa_sweep errors (naming inspect) when the
 // manifest is absent - it needs chapter durations, which only inspect produces.
 func TestQASweepMissingManifestErrors(t *testing.T) {

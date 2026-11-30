@@ -1095,13 +1095,14 @@ func (e *Executor) transcribeChapter(ctx context.Context, r scheduler.StageRepor
 // source). With normalizeRawChapter it is sanitize's whole per-chapter derivation,
 // shared by every writer of those layers so none can drift from sanitize's output
 // (the retranscribe adopt path differs only in its stamp: the re-run's own backend
-// and model).
+// and model). The JSON goes last: readChapterTranscript takes one it can read as the
+// chapter's layers written, so a failure between the two is made good on a retry.
 func writeChapterLayers(workDir string, tr transcript.Transcript) error {
-	if err := transcript.WriteNormalized(filepath.Join(workDir, transcript.JSONDir), tr); err != nil {
-		return fmt.Errorf("write normalized chapter %d: %w", tr.Chapter, err)
-	}
 	if err := transcript.WriteText(filepath.Join(workDir, transcript.TextDir), tr.Chapter, transcript.PlainText(tr)); err != nil {
 		return fmt.Errorf("write text chapter %d: %w", tr.Chapter, err)
+	}
+	if err := transcript.WriteNormalized(filepath.Join(workDir, transcript.JSONDir), tr); err != nil {
+		return fmt.Errorf("write normalized chapter %d: %w", tr.Chapter, err)
 	}
 	return nil
 }
