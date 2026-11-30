@@ -1440,13 +1440,46 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 }
 
 // chapterDurations folds a chapter list into a chapter -> duration (seconds) map, the
-// bound each clip window is validated against ((*qa.Plan).Validate). It is shared by the
-// three sites that build one (the whole manifest, a partition's bounded subset, and the
-// retranscribe pass).
-func chapterDurations(chs []audio.Chapter) map[int]float64 {
+// bound each clip window is validated against ((*qa.Plan).Validate) and the length a
+// re-run is judged by. A chapter the manifest has no length for (ffprobe missing or
+// failing when a file per chapter was inspected) takes its FLAC's; 0 where that isn't
+// known either. It is shared by every site that builds one (the sweep, through
+// sweepLengths; the whole manifest; a partition's bounded subset; the retranscribe pass).
+func (e *Executor) chapterDurations(ctx context.Context, workDir string, chs []audio.Chapter) map[int]float64 {
 	durations := make(map[int]float64, len(chs))
 	for _, ch := range chs {
-		durations[ch.Chapter] = ch.Duration
+		d := ch.Duration
+		if d <= 0 {
+			d = e.flacLength(ctx, workDir, ch.Chapter)
+		}
+		durations[ch.Chapter] = d
+	}
+	return durations
+}
+
+// flacLength is the length of a chapter's FLAC by ffprobe, 0 when it can't be had.
+func (e *Executor) flacLength(ctx context.Context, workDir string, chapter int) float64 {
+	flac := filepath.Join(workDir, audio.ChaptersDir, audio.ChapterFileName(chapter))
+	_, ffprobe := e.ensureTools()
+	if ffprobe == "" || !fsutil.IsFile(flac) {
+		return 0
+	}
+	return audio.ProbeLength(ctx, ffprobe, flac)
+}
+
+// sweepLengths is chapterDurations for the sweep's statistics and positions: a chapter
+// of no known length is as long as its transcript's last end. Only there: a clip window
+// may lie past it, and a re-run is measured by the later end of the two transcripts
+// (repair.Stats, repair.ReadalongStats).
+func (e *Executor) sweepLengths(ctx context.Context, workDir string, chs []audio.Chapter) map[int]float64 {
+	durations := e.chapterDurations(ctx, workDir, chs)
+	for ch, d := range durations {
+		if d > 0 {
+			continue
+		}
+		if tr, err := transcript.ReadNormalized(filepath.Join(workDir, transcript.JSONDir), ch); err == nil {
+			durations[ch] = repair.LastEnd(tr)
+		}
 	}
 	return durations
 }
@@ -1455,12 +1488,12 @@ func chapterDurations(chs []audio.Chapter) map[int]float64 {
 // map for bounding clip windows in plan validation. An unreadable/absent manifest degrades
 // to nil, which (*qa.Plan).Validate treats as "no bound check" - defensive, never fatal
 // here (the stages that truly need the manifest fail loudly on their own read).
-func manifestDurations(workDir string) map[int]float64 {
+func (e *Executor) manifestDurations(ctx context.Context, workDir string) map[int]float64 {
 	manifest, err := audio.ReadManifest(workDir)
 	if err != nil {
 		return nil
 	}
-	return chapterDurations(manifest.Chapters)
+	return e.chapterDurations(ctx, workDir, manifest.Chapters)
 }
 
 // runQAAdjudicateAgent stages the report + flagged transcripts, runs the agent, and
@@ -1527,7 +1560,7 @@ func (e *Executor) runQAAdjudicateAgent(ctx context.Context, book store.Book, r 
 	sort.Slice(merged.Entries, func(i, j int) bool { return merged.Entries[i].Chapter < merged.Entries[j].Chapter })
 	// Bound each clip window against its chapter's own duration; a nil map (unreadable
 	// manifest) skips the bound check, and the partition below hard-errors if it is absent.
-	durations := manifestDurations(book.WorkDir)
+	durations := e.manifestDurations(ctx, book.WorkDir)
 	if err := merged.Validate(rep, durations); err != nil {
 		return nil, total, fmt.Errorf("qa_adjudicating: validate merged plan: %w", err)
 	}
@@ -1575,7 +1608,7 @@ func (e *Executor) runQAAdjudicatePartition(ctx context.Context, book store.Book
 	// validation (a clip_start_sec/clip_end_sec must stay under its chapter's length). The
 	// bounded set covers exactly the chapters this worker may disposition, so it is complete
 	// for the entries the closure below validates.
-	durations := chapterDurations(manifest.Chapters)
+	durations := e.chapterDurations(ctx, book.WorkDir, manifest.Chapters)
 	manifestData, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return nil, agentUsage{}, err
@@ -1923,7 +1956,7 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 	if err != nil {
 		return scheduler.StageResult{}, fmt.Errorf("retranscribing: read manifest: %w", err)
 	}
-	durations := chapterDurations(manifest.Chapters)
+	durations := e.chapterDurations(ctx, book.WorkDir, manifest.Chapters)
 
 	setup, err := e.readyASR(ctx)
 	if err != nil {
@@ -2312,6 +2345,9 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 		if err := e.resplitChapter(ctx, r, book, chapter); err != nil {
 			return false, err
 		}
+		if durationSec <= 0 {
+			durationSec = e.flacLength(ctx, book.WorkDir, chapter) // not there to measure before
+		}
 	}
 	freshDir := filepath.Join(book.WorkDir, repair.RetranscribeDir)
 	if err := os.MkdirAll(freshDir, 0o750); err != nil {
@@ -2356,15 +2392,11 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	// A read-along keeps no loop for the word count's sake (Phase 3c-1); only its
 	// rule weighs the loop words.
 	readalongRule := book.Goal == state.GoalReadalong
-	adopt := repair.AdoptFresh
-	plain := func(t transcript.Transcript) repair.AdoptStats {
-		return repair.AdoptStats{Words: len(strings.Fields(transcript.PlainText(t))), DurationSec: durationSec}
-	}
-	orig, fresh := plain(origT), plain(freshT)
+	adopt, stats := repair.AdoptFresh, repair.Stats
 	if readalongRule {
-		adopt = repair.AdoptFreshReadalong
-		orig, fresh = repair.ReadalongStats(origT, freshT, durationSec)
+		adopt, stats = repair.AdoptFreshReadalong, repair.ReadalongStats
 	}
+	orig, fresh := stats(origT, freshT, durationSec)
 	rawPath := filepath.Join(book.WorkDir, transcript.RawDir, transcript.RawName(chapter))
 	if !adopt(orig, fresh).Adopt {
 		// A resumed stage finds a re-run it already adopted in the raw layer. The

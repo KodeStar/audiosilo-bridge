@@ -1198,7 +1198,8 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 // transcripts the sanitize stage wrote, writes qa_report.json + qa_report.md into the
 // work dir, and reports QAClean so the state machine branches to spelling_research
 // (clean) or qa_adjudicating (dirty). It reads chapter durations from the manifest
-// (a wph outlier is words-per-hour, so the sweep needs each chapter's length); a
+// (a wph outlier is words-per-hour, so the sweep needs each chapter's length:
+// sweepLengths where the manifest has none); a
 // missing manifest or no transcripts at all (with no whole raw layer to rebuild them from)
 // point at an out-of-order run, so they are loud errors naming the stage that must
 // precede this one. A missing chapter transcript is rebuilt from the raw layer before
@@ -1213,10 +1214,6 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 	manifest, err := audio.ReadManifest(book.WorkDir)
 	if err != nil {
 		return scheduler.StageResult{}, fmt.Errorf("qa_sweep: read manifest (inspect must run first): %w", err)
-	}
-	durations := make(map[int]float64, len(manifest.Chapters))
-	for _, ch := range manifest.Chapters {
-		durations[ch.Chapter] = ch.Duration
 	}
 	if r.Progress != nil {
 		r.Progress(0, 1)
@@ -1251,7 +1248,10 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 			return scheduler.StageResult{}, err
 		}
 	}
-	in := qa.Input{WorkDir: book.WorkDir, Durations: durations}
+	in := qa.Input{WorkDir: book.WorkDir, Durations: e.sweepLengths(ctx, book.WorkDir, manifest.Chapters)}
+	if err := ctx.Err(); err != nil {
+		return scheduler.StageResult{}, err
+	}
 	rep, err := qa.Run(in)
 	if err != nil {
 		// A chapter transcript that can't be read is rebuilt from the raw layer
