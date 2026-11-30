@@ -412,6 +412,19 @@ func TestReadalongRepairWithFlaggedWords(t *testing.T) {
 	looped := buildTranscript(1, 10, loopTokens(324, phrase, 50, 100, 0.3))
 	fourCopies := buildTranscript(1, 10, loopTokens(300, phrase, 4, 100, 0.3))
 	sentenceOnce := buildTranscript(1, 10, loopTokens(324, phrase, 1, 100, 0.3))
+	// A clean reading whose final twelve timestamps are squeezed. Its tail is
+	// filler like a loop: adopted over a loop that replaced narration it read,
+	// kept against an original it adds filler to.
+	squeezed := func(toks []tok) transcript.Transcript {
+		toks = slices.Clone(toks)
+		for i := len(toks) - 12; i < len(toks); i++ {
+			at := toks[len(toks)-13].end + float64(i-len(toks)+12)*0.01
+			toks[i].start, toks[i].end = at, at+0.01
+		}
+		return buildTranscript(1, 10, toks)
+	}
+	recovered := squeezed(loopTokens(340, phrase, 1, 110, 0.3))
+	sentenceSqueezed := squeezed(loopTokens(324, phrase, 1, 100, 0.3))
 	// A re-run with the same fast tail whose text drops two narration words and
 	// ends in a full stop its timed words lack, so no suffix matches.
 	shortTail := transcript.Transcript{Segments: []transcript.Segment{tail.Segments[0]}}
@@ -464,6 +477,8 @@ func TestReadalongRepairWithFlaggedWords(t *testing.T) {
 		{"loop gone, its sentence read once", looped, 190, sentenceOnce, true},
 		{"unmatched fast tail covers dropped words", tail, 12, shortTail, false},
 		{"whisper.cpp tokens, same fast tail, repeated line removed", cppRepeated, 60, cppRepaired, true},
+		{"loop gone, its narration read, final timestamps squeezed", looped, 190, recovered, true},
+		{"loop-free original, same reading with squeezed final timestamps", sentenceOnce, 190, sentenceSqueezed, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original, fresh := ReadalongStats(tc.original, tc.fresh, tc.duration)

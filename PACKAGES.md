@@ -644,12 +644,13 @@ internal/
             adjudicate FABRICATED/BENIGN/CLIP-REDEGENERATED, splice into
             transcripts-repaired/ + repairs.log/tail_verdicts.json) and AdoptFresh
             (never-blindly-adopt full-chapter plausibility). AdoptFreshReadalong is goal
-            readalong's rule (Phase 3c-1). It rejects a crammed fresh run, a new fast
-            tail, a collapse from a narration-rate original, or increased filler. The fresh transcript
-            must keep at least as many words outside the findings as the original
-            (ReadalongStats, both measured by qa.CountReadalongRepair).
-            Duplicate copies and timed tail words are discounted when judging whether
-            the original was sparse. With unknown duration the counts and tail flag decide.
+            readalong's rule (Phase 3c-1). It rejects a crammed fresh run, a collapse
+            from a narration-rate original, or increased filler (a fast tail is filler
+            like a loop, on either side). The fresh transcript must keep at least as
+            many words outside the findings as the original (ReadalongStats, both
+            measured by qa.CountReadalongRepair). Duplicate copies and timed tail words
+            are discounted when judging whether the original was sparse. With unknown
+            duration the counts decide.
             The full-chapter and clip machinery use an injected
             ClipCutter (ffmpeg) + a Transcribe func so it stays unit-testable. The
             re-transcription (full-chapter AND clip) runs NoContext (asr.Job.NoContext)

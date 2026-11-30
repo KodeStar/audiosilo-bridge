@@ -36,7 +36,6 @@ type AdoptStats struct {
 	LoopWords int
 	// Words in duplicate copies or the timed burst can inflate a sparse chapter's rate.
 	duplicatesAndTail int
-	fastTail          bool
 }
 
 // ReadalongStats measures the QA signals on a chapter's original and its re-run
@@ -49,7 +48,7 @@ func ReadalongStats(original, fresh transcript.Transcript, durationSec float64) 
 func readalongStats(c qa.ReadalongCounts, durationSec float64) AdoptStats {
 	return AdoptStats{
 		Words: c.Words, DurationSec: durationSec, LoopWords: c.Noise,
-		duplicatesAndTail: c.DuplicatesAndTail, fastTail: c.FastTail,
+		duplicatesAndTail: c.DuplicatesAndTail,
 	}
 }
 
@@ -103,9 +102,12 @@ func AdoptFresh(original, fresh AdoptStats) AdoptDecision {
 }
 
 // AdoptFreshReadalong accepts a re-run that retains the original's unflagged
-// word count and has no more filler. For the low-rate check, discount duplicate
-// copies and the timed burst that could have raised a sparse original above
-// the narration band. A 6-gram alone can recur throughout a narrated chapter.
+// word count and has no more filler. A fast tail is filler like a loop: a
+// re-run's squeezed final words count against it, so it is adopted over a
+// loopier original only when it also kept every word the original had outside
+// its findings. For the low-rate check, discount duplicate copies and the timed
+// burst that could have raised a sparse original above the narration band. A
+// 6-gram alone can recur throughout a narrated chapter.
 func AdoptFreshReadalong(original, fresh AdoptStats) AdoptDecision {
 	freshRate := wordRate(fresh.Words, fresh.DurationSec)
 	originalRate := wordRate(original.Words-original.duplicatesAndTail, original.DurationSec)
@@ -113,8 +115,6 @@ func AdoptFreshReadalong(original, fresh AdoptStats) AdoptDecision {
 	case freshRate > plausibleMaxWPM ||
 		(fresh.DurationSec > 0 && freshRate < plausibleMinWPM && originalRate >= plausibleMinWPM):
 		return AdoptDecision{Adopt: false, Reason: reasonFreshImplausible}
-	case fresh.fastTail && !original.fastTail:
-		return AdoptDecision{Adopt: false, Reason: "fresh run introduced a fast tail; keep original"}
 	case fresh.LoopWords > original.LoopWords:
 		return AdoptDecision{Adopt: false, Reason: "fresh run loops over more words; keep original"}
 	case fresh.Words-fresh.LoopWords < original.Words-original.LoopWords:

@@ -511,7 +511,6 @@ func LoopSpans(t transcript.Transcript) [][2]float64 {
 // which can inflate the chapter's apparent narration rate.
 type ReadalongCounts struct {
 	Words, Noise, DuplicatesAndTail int
-	FastTail                        bool
 }
 
 // CountReadalongRepair measures a chapter's original and its re-run. Where the
@@ -551,8 +550,8 @@ func countReadalong(t transcript.Transcript, also map[string]bool, wholeTail boo
 		}
 	})
 	tail, _, wps := chapterTail(t)
-	counts := ReadalongCounts{Words: countSpoken(spoken, spoken), FastTail: wps > tailMaxWPS}
-	if counts.FastTail {
+	counts := ReadalongCounts{Words: countSpoken(spoken, spoken)}
+	if wps > tailMaxWPS {
 		markFastTail(t.Segments, offsets, tail, spoken, marked, wholeTail)
 	}
 	counts.DuplicatesAndTail = countSpoken(marked, spoken)
