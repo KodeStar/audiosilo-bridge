@@ -435,15 +435,8 @@ func normalizeASCII(s string) string {
 // 6-gram in also, and returns the 6-grams that repeated. A contraction can supply
 // two normalized tokens but still contributes only one text word.
 func markLoopWords(words []string, marked []bool, also map[string]bool) map[string]bool {
-	var toks []string
-	var owner []int // the text word each token came from
-	for i, w := range words {
-		for _, tok := range strings.Fields(normalizeUnicode(w)) {
-			toks = append(toks, tok)
-			owner = append(owner, i)
-		}
-	}
-	covered, looped := loopCoverage(toks, also)
+	toks, owner := textTokens(words)
+	covered, looped := loopCoverage(toks, crossThreshold, also)
 	for k, hit := range covered {
 		if hit {
 			marked[owner[k]] = true
@@ -452,9 +445,21 @@ func markLoopWords(words []string, marked []bool, also map[string]bool) map[stri
 	return looped
 }
 
-// loopCoverage marks the tokens covered by a 6-gram repeated crossThreshold
-// times, or by any 6-gram in also, and returns the 6-grams that repeated.
-func loopCoverage(toks []string, also map[string]bool) ([]bool, map[string]bool) {
+// textTokens normalizes text words to tokens, with the index of the word each
+// token came from.
+func textTokens(words []string) (toks []string, owner []int) {
+	for i, w := range words {
+		for _, tok := range strings.Fields(normalizeUnicode(w)) {
+			toks = append(toks, tok)
+			owner = append(owner, i)
+		}
+	}
+	return toks, owner
+}
+
+// loopCoverage marks the tokens covered by a 6-gram repeated threshold times, or
+// by any 6-gram in also, and returns the 6-grams that repeated.
+func loopCoverage(toks []string, threshold int, also map[string]bool) ([]bool, map[string]bool) {
 	keys := make([]string, max(0, len(toks)-gramSize+1))
 	counts := make(map[string]int, len(keys))
 	for i := range keys {
@@ -464,7 +469,7 @@ func loopCoverage(toks []string, also map[string]bool) ([]bool, map[string]bool)
 	covered := make([]bool, len(toks))
 	looped := map[string]bool{}
 	for i, key := range keys {
-		if counts[key] >= crossThreshold {
+		if counts[key] >= threshold {
 			looped[key] = true
 		}
 		if looped[key] || also[key] {
@@ -488,7 +493,7 @@ func LoopSpans(t transcript.Transcript) [][2]float64 {
 			segments = append(segments, i)
 		}
 	}
-	covered, _ := loopCoverage(tokens, nil)
+	covered, _ := loopCoverage(tokens, crossThreshold, nil)
 	var spans [][2]float64
 	for i := 0; i < len(covered); {
 		if !covered[i] {
@@ -508,9 +513,12 @@ func LoopSpans(t transcript.Transcript) [][2]float64 {
 
 // ReadalongCounts measures a chapter in text words. Noise is the union of all
 // findings. DuplicatesAndTail counts only duplicate copies and timed tail words,
-// which can inflate the chapter's apparent narration rate.
+// which can inflate the chapter's apparent narration rate. CrammedLoop counts the
+// other words that can't be narration either (see crammedLoopWords). OneRepeat says
+// the only finding is a single repeated line, short of a 6-gram loop.
 type ReadalongCounts struct {
-	Words, Noise, DuplicatesAndTail int
+	Words, Noise, DuplicatesAndTail, CrammedLoop int
+	OneRepeat                                    bool
 }
 
 // CountReadalongRepair measures a chapter's original and its re-run. Where the
@@ -542,7 +550,9 @@ func countReadalong(t transcript.Transcript, also map[string]bool, wholeTail boo
 		spoken[i] = strings.IndexFunc(w, isWordRune) >= 0
 	}
 	marked := make([]bool, len(words))
+	repeats := 0
 	repeatedSegments(t.Segments, func(run []int) {
+		repeats++
 		for _, s := range run[1:] {
 			for i := offsets[s]; i < offsets[s+1]; i++ {
 				marked[i] = true
@@ -555,9 +565,39 @@ func countReadalong(t transcript.Transcript, also map[string]bool, wholeTail boo
 		markFastTail(t.Segments, offsets, tail, spoken, marked, wholeTail)
 	}
 	counts.DuplicatesAndTail = countSpoken(marked, spoken)
+	for i, seg := range t.Segments {
+		from, to := offsets[i], offsets[i+1]
+		counts.CrammedLoop += crammedLoopWords(seg, words[from:to], spoken[from:to], marked[from:to])
+	}
 	looped := markLoopWords(words, marked, also)
 	counts.Noise = countSpoken(marked, spoken)
+	counts.OneRepeat = repeats == 1 && wps <= tailMaxWPS && counts.Noise == counts.DuplicatesAndTail
 	return counts, looped
+}
+
+// crammedLoopWords counts the words of a within-segment loop (withinSegmentLoops'
+// thresholds) that can't be narration because the segment is too short for them:
+// those past the fast tail's rate, marked words aside. A loop with time enough to
+// be read counts none, since narration may have been read under it. Nor does one
+// whose segment has no length to measure.
+func crammedLoopWords(seg transcript.Segment, words []string, spoken, marked []bool) int {
+	total := countSpoken(spoken, spoken) - countSpoken(marked, spoken)
+	fits := (seg.End - seg.Start) * tailMaxWPS
+	if fits <= 0 || float64(total) <= fits {
+		return 0
+	}
+	toks, owner := textTokens(words)
+	if len(toks) < withinMinTokens {
+		return 0
+	}
+	covered, _ := loopCoverage(toks, withinThreshold, nil)
+	looped := make([]bool, len(words))
+	for k, hit := range covered {
+		if i := owner[k]; hit && !marked[i] {
+			looped[i] = true
+		}
+	}
+	return min(countSpoken(looped, spoken), total-int(math.Ceil(fits)))
 }
 
 // isWordRune is a rune normalizeUnicode keeps: a letter or a digit.

@@ -502,7 +502,10 @@ internal/
             findings overlap; a field with no letter or digit ("♪", "...") is not a
             word. It leans against the re-run: the original's looped 6-grams are filler
             in it at any count, and each fast-tail entry its text doesn't match covers
-            one more of its last words. Report.Clean()
+            one more of its last words. CrammedLoop is a within-segment loop's words
+            (withinSegmentLoops' thresholds) past what the segment's length could hold
+            at the fast tail's rate; OneRepeat, a chapter whose only finding is one
+            repeated line short of a 6-gram loop. Report.Clean()
             drives the QAClean branch; the retranscribe queue = wph outliers +
             mid-chapter loops. Loud errors on manifest/transcript divergence,
             wrong-schema files, and an empty transcript set.
@@ -646,11 +649,15 @@ internal/
             (never-blindly-adopt full-chapter plausibility). AdoptFreshReadalong is goal
             readalong's rule (Phase 3c-1). It rejects a crammed fresh run, a collapse
             from a narration-rate original, or increased filler (a fast tail is filler
-            like a loop, on either side). The fresh transcript must keep at least as
-            many words outside the findings as the original (ReadalongStats, both
+            like a loop, on either side; the one exception is a single repeated line
+            in a re-run at narration rate without it, over an original under that rate:
+            recoversCollapse, which needs a known duration). The fresh transcript must
+            keep at least as many words outside the findings as the original (ReadalongStats, both
             measured by qa.CountReadalongRepair). Duplicate copies and timed tail words
-            are discounted when judging whether the original was sparse. With unknown
-            duration the counts decide.
+            are discounted when judging whether the original was sparse, and so is a
+            crammed loop unless the re-run read nothing; a loop with time to be read in
+            is not (narration may be under it). An unknown duration is measured by the
+            last end time in either transcript; without one the counts decide.
             The full-chapter and clip machinery use an injected
             ClipCutter (ffmpeg) + a Transcribe func so it stays unit-testable. The
             re-transcription (full-chapter AND clip) runs NoContext (asr.Job.NoContext)
@@ -1243,7 +1250,9 @@ internal/
             then on to aligning clean or not with a note naming the chapters left.
             retranscribeChapter cuts a missing chapter FLAC again (resplitChapter, any
             goal). Its original (and clipChapter's) comes from readChapterTranscript:
-            missing is judged as empty (clipChapter fails), unreadable is rebuilt
+            missing is restored from a complete raw (restoreChapterTranscript; with no
+            complete raw it is judged as empty, a raw that can't be read fails;
+            clipChapter fails on missing), unreadable is rebuilt
             through sanitize's own normalizeRawChapter + writeChapterLayers (the bad
             file kept aside as chNNN.json.unreadable first, a hard link or else a
             copy, never moved, so no crash leaves the chapter missing), and with the
