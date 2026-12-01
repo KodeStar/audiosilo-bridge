@@ -199,7 +199,9 @@ type TailVerdict struct {
 	// the chapter end. It bounds the residual auto-accept window [clip_start, clip_end]
 	// (a tail window is unbounded above) and, with clip_start, keys the known-failed skip
 	// for a mid window.
-	ClipEnd  float64 `json:"clip_end,omitempty"`
+	ClipEnd float64 `json:"clip_end,omitempty"`
+	// ClipSecs is the window's length: clip_start + clip_secs is the chapter end a TAIL
+	// window ran to, which its known-failed skip checks.
 	ClipSecs float64 `json:"clip_secs"`
 	Unit     string  `json:"unit"`
 	Period   int     `json:"period"`

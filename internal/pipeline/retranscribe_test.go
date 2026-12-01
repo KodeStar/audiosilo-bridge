@@ -985,7 +985,7 @@ func TestRetranscribeTailClipKnownFailedSkipped(t *testing.T) {
 	// start. Seed the verdict at the effective boundary the repair persists.
 	const requestedWindow = 10.0
 	const effectiveWindow = 0.0
-	if err := repair.MergeTailVerdict(work, repair.TailVerdict{Chapter: 2, ClipStart: effectiveWindow, Verdict: repair.VerdictClipRedegenerated, DecodeTag: tailClipDecodeTag}); err != nil {
+	if err := repair.MergeTailVerdict(work, repair.TailVerdict{Chapter: 2, ClipStart: effectiveWindow, ClipSecs: dur - effectiveWindow, Verdict: repair.VerdictClipRedegenerated, DecodeTag: tailClipDecodeTag}); err != nil {
 		t.Fatal(err)
 	}
 	// The agent re-queues the SAME window via clip_start_sec.
@@ -1429,8 +1429,15 @@ func TestReadalongAdoptsShortRepeatedRun(t *testing.T) {
 // A resumed read-along stage finds the re-run it already adopted in the raw
 // layer. Its fast tail's timed words don't match the text, so the rule, which
 // leans against a re-run, would keep it against an identical original; the stage
-// adopts it again instead of recording a kept chapter that was adopted.
+// adopts it again instead of recording a kept chapter that was adopted. Generate
+// keeps its chapter: the replay is read-along's alone.
 func TestReadalongResumeAdoptsAnAdoptedRerunAgain(t *testing.T) {
+	t.Run("readalong", func(t *testing.T) { testResumeAfterAdoption(t, state.GoalReadalong, 1) })
+	t.Run("generate", func(t *testing.T) { testResumeAfterAdoption(t, "", 0) })
+}
+
+func testResumeAfterAdoption(t *testing.T, goal string, wantAdopted int) {
+	t.Helper()
 	work := t.TempDir()
 	const dur = 12.0
 	writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: dur, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: dur, Duration: dur}}})
@@ -1472,14 +1479,14 @@ func TestReadalongResumeAdoptsAnAdoptedRerunAgain(t *testing.T) {
 	seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "fast tail"})
 	fake := newFakeBackend()
 	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(fake), Fallback: scheduler.NewStubExecutor(0, 0)})
-	res, err := exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work, Goal: state.GoalReadalong}, state.Retranscribing, scheduler.StageReport{})
+	res, err := exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work, Goal: goal}, state.Retranscribing, scheduler.StageReport{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if fake.count(2) != 0 {
 		t.Errorf("chapter 2 transcribed %d times, want the fresh raw reused", fake.count(2))
 	}
-	assertRetranscribeMetrics(t, res.Metrics, map[string]int{"retranscribed": 1, "adopted": 1})
+	assertRetranscribeMetrics(t, res.Metrics, map[string]int{"retranscribed": 1, "adopted": wantAdopted, "kept": 1 - wantAdopted})
 }
 
 // A read-along book adopts the fresh NoContext re-run of a looped chapter that

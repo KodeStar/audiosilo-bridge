@@ -676,11 +676,11 @@ internal/
             depth - the located path IGNORES an out-of-range override (keeps the derived
             start), the directed and MID paths no-op. This closed the live incident where
             an absolute source-file timestamp cut a negative-length clip and hard-failed
-            the book forever. The cut clip file is keyed on
-            chapter+effective window start (t%03d-<start>.flac), so a relocated window
-            forces a fresh cut instead of reusing the prior window's audio. A window whose
-            clip_start already carries a CLIP-REDEGENERATED verdict (within ~1s) UNDER THE
-            SAME decode params is SKIPPED without cutting/re-transcribing
+            the book forever. The cut clip file is keyed on chapter+effective
+            window start+decode start+chapter end (tailClipPath), so a relocated window or
+            another end forces a fresh cut. A window whose clip_start and end already carry
+            a CLIP-REDEGENERATED verdict (each within ~1s, the end clip_start+clip_secs)
+            UNDER THE SAME decode params is SKIPPED without cutting/re-transcribing
             (SkippedKnownFailed), so a re-queued identical tail_clip is free instead of
             minutes of ASR - the verdict records a DecodeTag, so a legacy verdict written
             under different (context-conditioned) params never blocks the chapter's one
