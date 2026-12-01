@@ -119,8 +119,8 @@ func TestRetranscribeAChapterWithNoLength(t *testing.T) {
 }
 
 // TestClipAChapterWithNoLength: a clip repair of a chapter with no known length is cut to
-// the end its FLAC has, or else its transcript: a tail window from an end of 0 is the
-// chapter's first seconds, spliced in place of all of it.
+// the end its FLAC has, or else for a tail its transcript (a window from an end of 0 is the
+// chapter's first seconds, spliced in place of all of it) and for a mid clip as given.
 func TestClipAChapterWithNoLength(t *testing.T) {
 	loop, lastEnd := tailLoopTranscript(2)
 	// A segment every six words, so the window starts inside the chapter.
@@ -141,7 +141,9 @@ func TestClipAChapterWithNoLength(t *testing.T) {
 	}{
 		{"tail, its FLAC's", qa.PlanEntry{Action: qa.ActionTailClip}, true, 60},
 		{"tail, its transcript's", qa.PlanEntry{Action: qa.ActionTailClip}, false, lastEnd},
-		{"middle, past its transcript's", qa.PlanEntry{Action: qa.ActionMidClip, ClipStartSec: 12, ClipEndSec: 500}, false, lastEnd},
+		{"middle, past its FLAC's", qa.PlanEntry{Action: qa.ActionMidClip, ClipStartSec: 12, ClipEndSec: 500}, true, 60},
+		{"middle, past its transcript's", qa.PlanEntry{Action: qa.ActionMidClip, ClipStartSec: 12, ClipEndSec: 500}, false, 500},
+		{"middle, all past its transcript's", qa.PlanEntry{Action: qa.ActionMidClip, ClipStartSec: lastEnd + 1, ClipEndSec: 500}, false, 500},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()

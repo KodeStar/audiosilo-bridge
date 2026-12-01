@@ -2083,7 +2083,7 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 		// clipChapter would cost the chapter its derived layers and be no cut.
 		clip := entry.Action == qa.ActionTailClip || entry.Action == qa.ActionMidClip
 		if clip && !wasDone && durations[entry.Chapter] <= 0 {
-			if durations[entry.Chapter], err = e.clipEnd(ctx, r, book, entry.Chapter); err != nil {
+			if durations[entry.Chapter], err = e.clipEnd(ctx, r, book, entry); err != nil {
 				return scheduler.StageResult{}, err
 			}
 		}
@@ -2597,10 +2597,13 @@ func (e *Executor) clipSource(ctx context.Context, r scheduler.StageReport, book
 }
 
 // clipEnd is the end of a chapter the manifest has no length for, as a clip repair needs
-// it: its FLAC's length, else its transcript's last end. A tail located from an end of 0
-// is cut as the chapter's first seconds, which the splice would put in place of all of it.
-// It is 0 for a lost chapter, which clipChapter fails on.
-func (e *Executor) clipEnd(ctx context.Context, r scheduler.StageReport, book store.Book, chapter int) (float64, error) {
+// it: its FLAC's length, else for a tail clip its transcript's last end. A tail located
+// from an end of 0 is cut as the chapter's first seconds, which the splice would put in
+// place of all of it. A mid clip names its own end, and the audio can run past where the
+// transcript stopped: with no FLAC length its window stays as given. It is 0 for a lost
+// chapter, which clipChapter fails on.
+func (e *Executor) clipEnd(ctx context.Context, r scheduler.StageReport, book store.Book, entry qa.PlanEntry) (float64, error) {
+	chapter := entry.Chapter
 	origT, found, err := e.readChapterTranscript("retranscribing", book.WorkDir, chapter)
 	if err != nil || !found {
 		return 0, err
@@ -2613,7 +2616,7 @@ func (e *Executor) clipEnd(ctx context.Context, r scheduler.StageReport, book st
 		e.log.Warn("retranscribing: could not cut a chapter again to measure it", "book_id", book.ID, "chapter", chapter, "err", err)
 	}
 	end, err := e.flacLength(ctx, book.WorkDir, chapter)
-	if err == nil && end <= 0 {
+	if err == nil && end <= 0 && entry.Action == qa.ActionTailClip {
 		end = transcript.LastEnd(origT)
 	}
 	return end, err

@@ -1270,7 +1270,7 @@ internal/
             transcript its chapter has (sanitizedChapter). A chapter the manifest has no
             length for is swept, re-run and clipped by its FLAC's (flacLength; a stop while
             it runs stops the stage), else by the transcripts' last end (qa.loadChapters,
-            repair.adoptLength, clipEnd). A clip's is measured before the dispatch
+            repair.adoptLength, clipEnd for a tail). A clip's is measured before the dispatch
             pre-check, and it and a re-run cut a purged FLAC again first. inspectFiles
             stopped while it measures fails with the stop. inspect for goal readalong uses
             InspectWith(WindowUnusable) and fails ErrReadalongNoLength for a marker file it
