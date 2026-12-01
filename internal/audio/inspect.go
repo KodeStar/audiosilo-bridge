@@ -343,14 +343,9 @@ func inspectFiles(ctx context.Context, files []string, workDir, ffprobePath stri
 		summary  = fileProbeSummary{Style: StyleFiles}
 	)
 	for i, f := range files {
-		var dur float64
-		if ffprobePath != "" {
-			// A files-style book needs only each file's duration (format), not its
-			// chapters - the chapters are synthesized one-per-file - so skip the
-			// -show_chapters output.
-			if _, meta, err := probeFile(ctx, f, ffprobePath, false); err == nil {
-				dur = parseFloat(meta.Format.Duration)
-			}
+		dur, err := ProbeLength(ctx, ffprobePath, f)
+		if err != nil {
+			return Manifest{}, MarkerStats{}, err
 		}
 		chapters = append(chapters, Chapter{
 			Chapter: i + 1, MarkerTitle: filepath.Base(f),
@@ -460,6 +455,20 @@ func probeFile(ctx context.Context, path, ffprobePath string, showChapters bool)
 		return nil, probeMeta{}, fmt.Errorf("parse ffprobe json: %w", err)
 	}
 	return out, meta, nil
+}
+
+// ProbeLength is an audio file's length in seconds by ffprobe, 0 when it can't be had
+// (no ffprobe too). Its only error is ctx's: a stop while it measures is never a file
+// with no length.
+func ProbeLength(ctx context.Context, ffprobePath, path string) (float64, error) {
+	if ffprobePath == "" {
+		return 0, ctx.Err()
+	}
+	_, meta, err := probeFile(ctx, path, ffprobePath, false)
+	if err != nil {
+		return 0, ctx.Err()
+	}
+	return parseFloat(meta.Format.Duration), ctx.Err()
 }
 
 // parseFloat parses an ffprobe numeric string, yielding 0 on failure.

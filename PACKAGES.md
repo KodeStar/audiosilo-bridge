@@ -1263,11 +1263,18 @@ internal/
             judged as empty (clipChapter fails, readalong_aligning skips the chapter);
             otherwise a raw that is unreadable or incomplete fails the stage, read
             before any cut or decode. qa_sweep rebuilds a missing chapter before it
-            sweeps (none left at all: only when every chapter has a complete raw), and every unreadable one when qa.Run fails (every manifest chapter
-            through readChapterTranscript, then one more sweep): a continued run
-            reaches it without sanitizing. inspect for goal
-            readalong uses InspectWith(WindowUnusable) and fails
-            ErrReadalongNoLength for a marker file it can't window.
+            sweeps (none left at all: only when every chapter has a complete raw), and
+            every unreadable one when qa.Run fails (every manifest chapter through
+            readChapterTranscript, then one more sweep): a continued run reaches it
+            without sanitizing. A raw that isn't complete never replaces the
+            transcript its chapter has (sanitizedChapter). A chapter the manifest has no
+            length for is swept, re-run and clipped by its FLAC's (flacLength; a stop while
+            it runs stops the stage), else by the transcripts' last end (qa.loadChapters,
+            repair.adoptLength, clipEnd for a tail). A clip's is measured before the dispatch
+            pre-check, and it and a re-run cut a purged FLAC again first. inspectFiles
+            stopped while it measures fails with the stop. inspect for goal readalong uses
+            InspectWith(WindowUnusable) and fails ErrReadalongNoLength for a marker file it
+            can't window.
             TranscriptionContinuable now covers files and markers manifests too
             (chaptersContinuable: raws of this manifest, AudioCurrent, a raw or a FLAC
             per chapter once splitting's sentinel is there). AudioCurrent(workDir,

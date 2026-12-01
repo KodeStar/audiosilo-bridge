@@ -382,6 +382,15 @@ func PlainText(t Transcript) string {
 	return strings.TrimSpace(b.String())
 }
 
+// LastEnd is the last end time any of t's segments has.
+func LastEnd(t Transcript) float64 {
+	end := 0.0
+	for _, s := range t.Segments {
+		end = max(end, s.End)
+	}
+	return end
+}
+
 // WriteNormalized writes t to jsonDir/chNNN.json (indented, trailing newline)
 // atomically. jsonDir is created if absent. It refuses to write into the immutable
 // raw layer (see guardNotRaw).

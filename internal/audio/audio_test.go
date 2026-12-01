@@ -1134,6 +1134,25 @@ func TestInspectMultiFileStyle(t *testing.T) {
 	}
 }
 
+// A stop while the files are measured ends the inspect: it never leaves a manifest whose
+// chapters have no length.
+func TestInspectMultiFileStyleStopped(t *testing.T) {
+	bookDir, work := t.TempDir(), t.TempDir()
+	for _, name := range []string{"01.mp3", "02.mp3"} {
+		if err := os.WriteFile(filepath.Join(bookDir, name), []byte("audio"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := Inspect(ctx, bookDir, work, "ffprobe", ""); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Inspect: %v, want the stop", err)
+	}
+	if _, err := os.Stat(filepath.Join(work, ManifestName)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("manifest: %v, want none", err)
+	}
+}
+
 func TestInspectNonContiguousWritesDraftManifest(t *testing.T) {
 	ffmpeg, ffprobe := requireFFmpeg(t)
 	dir := t.TempDir()

@@ -120,12 +120,12 @@ const (
 
 // Input is the caller-supplied context for a sweep: the book's work dir (holding
 // transcripts-json/ and optionally transcripts-repaired/) and each chapter's
-// duration in seconds. Every chapter present in transcripts-json/ must have a
-// Durations entry - a missing one means the manifest and the transcript set have
-// diverged (a re-inspect changed the chapter layout, or a stray file appeared),
-// and silently defaulting it to 0 would corrupt the words-per-hour statistics
-// for the whole book, so Run errors loudly instead (the Python original raised
-// a KeyError on the same divergence).
+// duration in seconds (0 for unknown: the transcript's last end then). Every chapter
+// present in transcripts-json/ must have a Durations entry - a missing one means the
+// manifest and the transcript set have diverged (a re-inspect changed the chapter
+// layout, or a stray file appeared), and silently defaulting it to 0 would corrupt the
+// words-per-hour statistics for the whole book, so Run errors loudly instead (the Python
+// original raised a KeyError on the same divergence).
 type Input struct {
 	WorkDir   string
 	Durations map[int]float64
@@ -313,6 +313,9 @@ func loadChapters(input Input) ([]chapterDoc, error) {
 		t, err := readTranscript(filepath.Join(jsonDir, e.Name()))
 		if err != nil {
 			return nil, err
+		}
+		if dur <= 0 {
+			dur = transcript.LastEnd(t)
 		}
 		docs = append(docs, chapterDoc{
 			number:   n,

@@ -1,6 +1,8 @@
 package repair
 
 import (
+	"strings"
+
 	"github.com/kodestar/audiosilo-bridge/internal/qa"
 	"github.com/kodestar/audiosilo-bridge/internal/transcript"
 )
@@ -45,6 +47,25 @@ type AdoptStats struct {
 	rereads bool
 }
 
+// Stats measures a chapter's original and its re-run for AdoptFresh. A missing original
+// is the zero Transcript.
+func Stats(original, fresh transcript.Transcript, durationSec float64) (orig, rerun AdoptStats) {
+	durationSec = adoptLength(original, fresh, durationSec)
+	stats := func(t transcript.Transcript) AdoptStats {
+		return AdoptStats{Words: len(strings.Fields(transcript.PlainText(t))), DurationSec: durationSec}
+	}
+	return stats(original), stats(fresh)
+}
+
+// adoptLength is the length the rates are measured by: the chapter's duration, or where
+// that is unknown the last end time in either transcript.
+func adoptLength(original, fresh transcript.Transcript, durationSec float64) float64 {
+	if durationSec > 0 {
+		return durationSec
+	}
+	return max(transcript.LastEnd(original), transcript.LastEnd(fresh))
+}
+
 // ReadalongStats measures the QA signals on a chapter's original and its re-run
 // (qa.CountReadalongRepair). A missing original is the zero Transcript. An unknown
 // duration becomes the last end time in either transcript, which the rate checks
@@ -52,9 +73,7 @@ type AdoptStats struct {
 func ReadalongStats(original, fresh transcript.Transcript, durationSec float64) (orig, rerun AdoptStats) {
 	o, f := qa.CountReadalongRepair(original, fresh)
 	known := durationSec > 0
-	if !known {
-		durationSec = max(lastEnd(original), lastEnd(fresh))
-	}
+	durationSec = adoptLength(original, fresh, durationSec)
 	stats := func(c qa.ReadalongCounts) AdoptStats {
 		return AdoptStats{
 			Words: c.Words, DurationSec: durationSec, LoopWords: c.Noise,
@@ -63,15 +82,6 @@ func ReadalongStats(original, fresh transcript.Transcript, durationSec float64) 
 		}
 	}
 	return stats(o), stats(f)
-}
-
-// lastEnd is the last end time any of t's segments has.
-func lastEnd(t transcript.Transcript) float64 {
-	end := 0.0
-	for _, s := range t.Segments {
-		end = max(end, s.End)
-	}
-	return end
 }
 
 // narration is the words outside the findings.

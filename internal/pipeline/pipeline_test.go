@@ -1663,7 +1663,7 @@ func TestQASweepRebuildsMissingTranscripts(t *testing.T) {
 		}, true, ""},
 		{"the whole layer, one raw gone", func(t *testing.T, work string) {
 			seedRaw(t, work, 2, raw)
-		}, false, "qa_sweep: no transcripts in transcripts-json, and chapter 1 has no complete raw"},
+		}, false, "qa_sweep: no transcripts in transcripts-json, and no complete raw to rebuild chapter 1 from"},
 		{"no raw", func(t *testing.T, work string) {
 			writeQATranscript(t, work, 1, cleanSegs())
 		}, false, ""},
