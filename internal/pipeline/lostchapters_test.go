@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -103,8 +104,8 @@ func TestQASweepFailsOnLostChapters(t *testing.T) {
 			if scheduler.SentinelExists(work, string(state.QASweep)) || fileExists(filepath.Join(work, qa.ReportJSONName)) {
 				t.Error("the sweep went on without them")
 			}
-			if !TranscriptsLost(work) {
-				t.Error("TranscriptsLost = false")
+			if got := LostChapters(work); !slices.Equal(got, []int{2, 5}) {
+				t.Errorf("LostChapters = %v", got)
 			}
 			for _, ch := range []int{1, 3, 4} {
 				tr, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), ch)
@@ -116,37 +117,6 @@ func TestQASweepFailsOnLostChapters(t *testing.T) {
 	}
 }
 
-// TestLostChaptersGoOnFromSplitting: what a read-along asked for again does: splitting
-// cuts the purged FLACs, asr transcribes exactly the lost chapters, and the sweep then
-// holds every chapter.
-func TestLostChaptersGoOnFromSplitting(t *testing.T) {
-	book, ffmpeg := lostFixture(t, 5, 1, 3, 4)
-	work := book.WorkDir
-	book.Goal = state.GoalReadalong
-	for _, ch := range []int{1, 3, 4} {
-		writeQATranscript(t, work, ch, cleanSegs())
-	}
-	purgeFLACs(t, work)
-	if !TranscriptsLost(work) || !TranscriptionContinuable(work, book.AudioSource()) {
-		t.Fatalf("lost %v, continuable %v, want both", TranscriptsLost(work), TranscriptionContinuable(work, book.AudioSource()))
-	}
-	fake := newFakeBackend()
-	exe := NewExecutor(Config{DB: openTestDB(t), DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(fake), Fallback: scheduler.NewStubExecutor(0, 0)})
-	for _, st := range []state.State{state.Splitting, state.ASR, state.Sanitizing, state.QASweep} {
-		if _, err := exe.Execute(t.Context(), book, st, scheduler.StageReport{}); err != nil {
-			t.Fatalf("%s: %v", st, err)
-		}
-	}
-	for ch, n := range map[int]int{1: 0, 2: 1, 3: 0, 4: 0, 5: 1} {
-		if got := fake.count(ch); got != n {
-			t.Errorf("chapter %d transcribed %d times, want %d", ch, got, n)
-		}
-	}
-	if TranscriptsLost(work) {
-		t.Error("chapters still lost")
-	}
-}
-
 // TestSilentChaptersAreNotLost: a chapter whose narration came out empty (a complete
 // raw with no segments, its transcript there or rebuilt from it) is a chapter with no
 // words, not a lost one.
@@ -154,8 +124,8 @@ func TestSilentChaptersAreNotLost(t *testing.T) {
 	book, _ := lostFixture(t, 3, 1)
 	seedRaw(t, book.WorkDir, 2, []byte(`{"text":"","language":"en","segments":[]}`))
 	writeQATranscript(t, book.WorkDir, 3, nil)
-	if TranscriptsLost(book.WorkDir) {
-		t.Error("TranscriptsLost")
+	if got := LostChapters(book.WorkDir); got != nil {
+		t.Errorf("LostChapters = %v", got)
 	}
 	exe := NewExecutor(Config{DB: openTestDB(t), DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
 	if _, err := exe.Execute(t.Context(), book, state.QASweep, scheduler.StageReport{}); err != nil {
@@ -171,8 +141,8 @@ func TestAnUnreadableRawIsNotLost(t *testing.T) {
 	if err := os.Symlink(t.TempDir(), raw); err != nil {
 		t.Fatal(err)
 	}
-	if TranscriptsLost(book.WorkDir) {
-		t.Error("TranscriptsLost")
+	if got := LostChapters(book.WorkDir); got != nil {
+		t.Errorf("LostChapters = %v", got)
 	}
 	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
 	for _, at := range []state.State{state.Sanitizing, state.QASweep} {
@@ -195,8 +165,8 @@ func TestSanitizeLeavesAnIncompleteRaw(t *testing.T) {
 	if _, err := exe.Execute(t.Context(), book, state.Sanitizing, scheduler.StageReport{}); err != nil {
 		t.Fatalf("sanitizing: %v", err)
 	}
-	if !TranscriptsLost(work) {
-		t.Error("chapter 2 is lost")
+	if got := LostChapters(work); !slices.Equal(got, []int{2}) {
+		t.Errorf("LostChapters = %v, want chapter 2", got)
 	}
 	if fileExists(filepath.Join(work, transcript.JSONDir, transcript.JSONName(2))) || fileExists(filepath.Join(work, transcript.TextDir, transcript.TextName(2))) {
 		t.Error("chapter 2's transcript was written from an incomplete raw")

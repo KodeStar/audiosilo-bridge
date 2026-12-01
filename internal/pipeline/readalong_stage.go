@@ -123,7 +123,7 @@ func (e *Executor) readalongSweep(ctx context.Context, book store.Book, rep *qa.
 	}
 	if r.Note != nil {
 		if left := qa.FlaggedChapters(rep); len(left) > 0 {
-			r.Note("read-along: " + namedChapters(left) + " still flagged by the transcript check; the alignment heals what it can")
+			r.Note("read-along: " + NamedChapters(left) + " still flagged by the transcript check; the alignment heals what it can")
 		}
 	}
 	return false, nil

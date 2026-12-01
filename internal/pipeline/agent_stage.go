@@ -1892,8 +1892,8 @@ func intsCSV(ns []int) string {
 	return strings.Join(parts, ", ")
 }
 
-// namedChapters names chapters in a note: "chapter 2", "chapters 2, 5".
-func namedChapters(ns []int) string {
+// NamedChapters names chapters in a note: "chapter 2", "chapters 2, 5".
+func NamedChapters(ns []int) string {
 	if len(ns) == 1 {
 		return "chapter " + intsCSV(ns)
 	}
@@ -2156,7 +2156,7 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 	// 6-gram locator cannot reach a short repeat, and the adjudicator's recourse is to re-queue
 	// with an explicit clip_start_sec (or a mid_clip window).
 	if len(unlocatableChapters) > 0 && r.Note != nil {
-		r.Note(fmt.Sprintf("tail-clip could not locate a loop in %s - the adjudicator must supply clip_start_sec", namedChapters(unlocatableChapters)))
+		r.Note(fmt.Sprintf("tail-clip could not locate a loop in %s - the adjudicator must supply clip_start_sec", NamedChapters(unlocatableChapters)))
 	}
 
 	// Visibility: name each clip entry the dispatch pre-check rejected as out of range (its

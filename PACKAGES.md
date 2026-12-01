@@ -1265,7 +1265,7 @@ internal/
             before any cut or decode. qa_sweep rebuilds a missing chapter before it
             sweeps, and every unreadable one when qa.Run fails (every manifest chapter
             through readChapterTranscript, then one more sweep): a continued run
-            reaches it without sanitizing. With a chapter LOST (TranscriptsLost: no
+            reaches it without sanitizing. With a chapter LOST (LostChapters: no
             transcript and no complete raw; a silent one has a raw) it fails, naming
             every one (bridge#165), and so does readalong_aligning; sanitizing takes no
             incomplete raw as a source. A chapter the manifest has no length for is
@@ -4721,12 +4721,10 @@ internal/
             6, pure, table-tested) picks: a whole run past qa_adjudicating (or stopped
             at readalong_aligning) -> readalong_aligning, goal kept; a read-along done or stopped at aligning ->
             aligning; transcribed but not repaired (chapters done; stopped from
-            sanitizing to retranscribing) -> sanitizing, goal readalong; stopped at asr,
-            at splitting on its way back there (pipeline.RawKept), or any of those with
-            a chapter lost, and TranscriptionContinuable ->
-            splitting, goal readalong; a finished whole run swept, with a chapter lost or
-            with other audio -> inspecting, goal readalong, what is left of its
-            transcripts purged first, its notes kept (a read-along with a fact
+            sanitizing to retranscribing) -> sanitizing, goal readalong; stopped at asr
+            and TranscriptionContinuable -> splitting; a finished whole run swept or
+            with other audio -> inspecting, goal readalong, its transcripts purged
+            first when another recording's, its notes kept (a read-along with a fact
             pass behind it counts as a whole run: holdsWholeRun, which createChapters'
             errChaptersKeepsRun applies too; read from the notes on disk, else any fact
             pass that ever succeeded, so a Reconcile rewind doesn't lift it); else cleared for a
@@ -4757,13 +4755,18 @@ internal/
             the book), ebook_sha256}; no cost_usd in its progress. The job's end records
             ended_at (release), the retention's clock. A generate job continues a done
             read-along run at qa_sweep with goal "" (continueReadalongRun via
-            ContinueChapters, decision 7; not one with a chapter lost); a chapters job clears a read-along run rather
+            ContinueChapters, decision 7); a chapters job clears a read-along run rather
             than refusing it as a whole run.
             v2.7.0 (bridge#24): every job end here (release) closes the Handler's end
             signal (endSignal/signalEnd), and the give-way waits (awaitChaptersGivingWay,
             awaitOpenJobEnd) wake on it, their bounds now time (giveWayTries-1 polls,
             openJobWait) rather than a count of wake-ups; a waiter takes the signal before
             it reads what it waits on, so an end in between still wakes it.
+            A job that would go on from an earlier run's kept transcript with a chapter lost
+            (pipeline.LostChapters: aligning, sanitizing, a generate job's continue), or
+            clear a run that failed on one (generate over a read-along, chapters over a
+            whole run), is refused naming it (lostTranscript, bridge#165): the run stays
+            as it is until the retention sweeps it.
             BRIDGE-09 (bridge#35, the owner's call): a chapters job whose book's chapters
             run was cancelled at asr or chapter_detecting (cancelledChapters: goal
             chapters, scheduler.IsCancelled, and a single file by markersFile, whose

@@ -1204,7 +1204,7 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 // rebuilt from the raw layer before the sweep, and an unreadable one after it, then
 // swept again (readChapterTranscript: a continued run reaches this stage without
 // sanitizing first). A LOST chapter (neither its transcript nor a complete raw, see
-// TranscriptsLost) fails the stage: qa.Run would leave it out and the book finish
+// LostChapters) fails the stage: qa.Run would leave it out and the book finish
 // without it. The detectors are fast and fully in-memory, so only what comes before them
 // (the rebuild of missing chapters, the measuring) checks ctx. No scratch accounting: the
 // two reports are tiny.
@@ -1329,21 +1329,28 @@ func (e *Executor) flacLength(ctx context.Context, workDir string, chapter int) 
 
 // lostChaptersErr fails a stage on the chapters it can't go on without.
 func lostChaptersErr(stage string, lost []int) error {
-	return fmt.Errorf("%s: no transcript of %s, and no complete raw to rebuild it from (asr and sanitizing must run first)", stage, namedChapters(lost))
+	return fmt.Errorf("%s: no transcript of %s, and no complete raw to rebuild it from (asr and sanitizing must run first)", stage, NamedChapters(lost))
 }
 
-// TranscriptsLost reports whether a chapter of the book in workDir is lost: it has
-// neither a transcript nor a complete raw to rebuild it from. asr leaves every manifest
-// chapter a complete raw, a silent one included, so it went missing since. A raw that
-// can't be read just now may be whole: its chapter isn't lost.
-func TranscriptsLost(workDir string) bool {
+// LostChapters are the lost chapters of the book in workDir: those with neither a
+// transcript nor a complete raw to rebuild it from. asr leaves every manifest chapter a
+// complete raw, a silent one included, so they went missing since. A raw that can't be
+// read just now may be whole: its chapter isn't lost.
+func LostChapters(workDir string) []int {
 	m, err := audio.ReadManifest(workDir)
-	return err == nil && slices.ContainsFunc(m.Chapters, func(c audio.Chapter) bool {
+	if err != nil {
+		return nil
+	}
+	var lost []int
+	for _, c := range m.Chapters {
 		if _, err := os.Stat(filepath.Join(workDir, transcript.JSONDir, transcript.JSONName(c.Chapter))); !errors.Is(err, os.ErrNotExist) {
-			return false
+			continue
 		}
-		return rawLost(os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(c.Chapter)))) //nolint:gosec // path derives from the book's work dir
-	})
+		if rawLost(os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(c.Chapter)))) { //nolint:gosec // path derives from the book's work dir
+			lost = append(lost, c.Chapter)
+		}
+	}
+	return lost
 }
 
 // rawLost reports whether a raw as read (raw, err) is gone or incomplete, no source for
