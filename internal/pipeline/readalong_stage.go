@@ -123,7 +123,11 @@ func (e *Executor) readalongSweep(ctx context.Context, book store.Book, rep *qa.
 	}
 	if r.Note != nil {
 		if left := qa.FlaggedChapters(rep); len(left) > 0 {
-			r.Note("read-along: " + NamedChapters(left) + " still flagged by the transcript check; the alignment heals what it can")
+			noun := "chapters "
+			if len(left) == 1 {
+				noun = "chapter "
+			}
+			r.Note("read-along: " + noun + intsCSV(left) + " still flagged by the transcript check; the alignment heals what it can")
 		}
 	}
 	return false, nil
@@ -218,9 +222,9 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	rep := ReadalongReport{}
 
 	// The transcripts are read before any cut: a missing or unreadable one is rebuilt
-	// from the raw layer, and one that can't be fails the stage with nothing cut.
+	// from the raw layer, and one that can't be fails the stage with nothing cut (one
+	// with no transcript and no complete raw is left out).
 	var loops []readalong.Window
-	var lost []int
 	words := map[int][]readalong.Word{}
 	for _, c := range manifest.Chapters {
 		if err := ctx.Err(); err != nil {
@@ -231,7 +235,6 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 			return scheduler.StageResult{}, err
 		}
 		if !found {
-			lost = append(lost, c.Chapter)
 			continue
 		}
 		words[c.Chapter] = transcriptWords(tr)
@@ -240,9 +243,6 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 				loops = append(loops, w)
 			}
 		}
-	}
-	if len(lost) > 0 {
-		return scheduler.StageResult{}, lostChaptersErr("readalong_aligning", lost)
 	}
 
 	// The FLACs a purge took (auto-purge at done) are cut again: the heal and the

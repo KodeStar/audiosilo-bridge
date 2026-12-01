@@ -1235,7 +1235,7 @@ internal/
             version), composes the timeline from the manifest (files style by
             Rel(manifest.Source, file), the single-file styles by start), reads
             transcripts-json/ only (readChapterTranscript, below: a missing or unreadable
-            chapter is rebuilt from the raw; a missing one with no complete raw fails it),
+            chapter is rebuilt from the raw; a missing one with no complete raw is skipped),
             cuts again every chapter FLAC a purge took (splitWithRetries on the manifest),
             opens the EPUB (its sentences as the job's
             refusals), aligns, heals (the windows: HealWindows' plus tail_verdicts' plus
@@ -1260,17 +1260,15 @@ internal/
             stopped between them runs again; an unreadable file kept aside as
             chNNN.json.unreadable first, a hard link or else a copy, never moved, so
             no crash leaves the chapter missing). Missing with no complete raw is
-            judged as empty (clipChapter and readalong_aligning fail);
+            judged as empty (clipChapter fails, readalong_aligning skips the chapter);
             otherwise a raw that is unreadable or incomplete fails the stage, read
             before any cut or decode. qa_sweep rebuilds a missing chapter before it
-            sweeps, and every unreadable one when qa.Run fails (every manifest chapter
+            sweeps (none left at all: only when every chapter has a complete raw), and every unreadable one when qa.Run fails (every manifest chapter
             through readChapterTranscript, then one more sweep): a continued run
-            reaches it without sanitizing. With a chapter LOST (LostChapters: no
-            transcript and no complete raw; a silent one has a raw) it fails, naming
-            every one (bridge#165), and so does readalong_aligning; sanitizing takes no
-            incomplete raw as a source. A chapter the manifest has no length for is
-            swept, re-run and clipped by its FLAC's (flacLength; a stop while it runs
-            stops the stage), else by the transcripts' last end (qa.loadChapters,
+            reaches it without sanitizing. A raw that isn't complete never replaces the
+            transcript its chapter has (sanitizedChapter). A chapter the manifest has no
+            length for is swept, re-run and clipped by its FLAC's (flacLength; a stop while
+            it runs stops the stage), else by the transcripts' last end (qa.loadChapters,
             repair.adoptLength, clipEnd). A clip's is measured before the dispatch
             pre-check, and it and a re-run cut a purged FLAC again first. inspectFiles
             stopped while it measures fails with the stop (it left every file after it
@@ -4762,11 +4760,6 @@ internal/
             awaitOpenJobEnd) wake on it, their bounds now time (giveWayTries-1 polls,
             openJobWait) rather than a count of wake-ups; a waiter takes the signal before
             it reads what it waits on, so an end in between still wakes it.
-            A job that would go on from an earlier run's kept transcript with a chapter lost
-            (pipeline.LostChapters: aligning, sanitizing, a generate job's continue), or
-            clear a run that failed on one (generate over a read-along, chapters over a
-            whole run), is refused naming it (lostTranscript, bridge#165): the run stays
-            as it is until the retention sweeps it.
             BRIDGE-09 (bridge#35, the owner's call): a chapters job whose book's chapters
             run was cancelled at asr or chapter_detecting (cancelledChapters: goal
             chapters, scheduler.IsCancelled, and a single file by markersFile, whose

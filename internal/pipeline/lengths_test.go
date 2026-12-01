@@ -208,6 +208,22 @@ func TestClipOfAPurgedChapterWithNoLength(t *testing.T) {
 	}
 }
 
+// TestClipOfAChapterThatCantBeCutAgain: measuring a chapter whose FLAC can't be cut again
+// fails nothing: a window past its transcript's end is refused without a cut.
+func TestClipOfAChapterThatCantBeCutAgain(t *testing.T) {
+	work := t.TempDir()
+	writeQAManifest(t, work, map[int]float64{2: 0})
+	loop, _ := tailLoopTranscript(2)
+	seedNormalized(t, work, loop)
+	seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionTailClip, Reason: "loop", ClipStartSec: 500})
+	exe := NewExecutor(Config{DataDir: t.TempDir(), FFmpeg: filepath.Join(work, "none"), FFprobe: fakeProbe(t), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
+	res, err := exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work, SourcePath: filepath.Join(work, "gone.m4b")}, state.Retranscribing, scheduler.StageReport{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRetranscribeMetrics(t, res.Metrics, map[string]int{"clips_unlocatable": 1})
+}
+
 // TestClipWindowPastAMeasuredEnd: a window past the end a chapter was measured to is
 // refused as one past the manifest's is, naming the action and before the chapter's
 // repaired and corrected text is dropped for a retry that cuts nothing.

@@ -435,11 +435,6 @@ func (h *Handler) reuseForReadalong(ctx context.Context, eng Engine, r *run, old
 	if !ok {
 		return false, nil
 	}
-	if to == state.Sanitizing || to == state.ReadalongAligning {
-		if err := h.lostTranscript(ctx, old); err != nil {
-			return false, err
-		}
-	}
 	if to == state.Inspecting && !swept {
 		// Another audio now: the earlier transcripts are another recording's.
 		if err := scratch.PurgeTranscripts(h.o.WorkRoot, old.WorkDir, state.ParseKind(old.Kind)); err != nil {
@@ -462,25 +457,6 @@ func (h *Handler) reuseForReadalong(ctx context.Context, eng Engine, r *run, old
 	return true, nil
 }
 
-// lostTranscript refuses a job that would go on from, or clear, engine book b's kept
-// transcript when chapters of it are lost (pipeline.LostChapters): nil for none, for a
-// run that isn't transcribed yet, and for one the retention swept. The run stays as it
-// is, what it still has with it, until the retention sweeps it.
-func (h *Handler) lostTranscript(ctx context.Context, b store.Book) error {
-	if state.Order(state.State(b.State)) < state.Order(state.Sanitizing) {
-		return nil
-	}
-	lost := pipeline.LostChapters(b.WorkDir)
-	if len(lost) == 0 {
-		return nil
-	}
-	if swept, err := h.o.DB.GenerateBookSwept(ctx, b.ID); err != nil || swept {
-		return err
-	}
-	return fmt.Errorf("the transcript of %s is missing from the book's earlier run on the Bridge, with no complete raw transcript to rebuild it from; "+
-		"the run is kept as it is", pipeline.NamedChapters(lost))
-}
-
 // continueReadalongRun takes over a done read-along run of the same book for a new
 // generate job reading the audio (decision 7): on at qa_sweep with goal "", the
 // agent review then runs on the transcript the read-along already repaired, which
@@ -488,18 +464,10 @@ func (h *Handler) lostTranscript(ctx context.Context, b store.Book) error {
 // the book's, and never a run transcribed in windows (a chapterless file, or a
 // marker table it couldn't use): the whole pipeline would write characters and
 // recaps by window, its chapters never found; held throughout, as
-// continueChapters does. One with a chapter lost, done or failed on it, refuses the
-// job (lostTranscript): the job would fail on it too, and clearing the run would take
-// the rest of its transcript. It reports whether it continued it.
+// continueChapters does. It reports whether it continued it.
 func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, old store.Book, ebookRun int64) (bool, error) {
-	if r.source != SourceAudio || old.Goal != state.GoalReadalong {
+	if r.source != SourceAudio || old.Goal != state.GoalReadalong || state.State(old.State) != state.Done {
 		return false, nil
-	}
-	was := state.State(old.State)
-	if was != state.Done {
-		if err := h.lostTranscript(ctx, old); err == nil {
-			return false, nil
-		}
 	}
 	release, err := h.holdBook(ctx, old.ID)
 	if errors.Is(err, errBookBusy) {
@@ -512,7 +480,7 @@ func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, 
 		return false, nil
 	} else if err != nil {
 		return false, err
-	} else if old.Goal != state.GoalReadalong || state.State(old.State) != was {
+	} else if old.Goal != state.GoalReadalong || state.State(old.State) != state.Done {
 		return false, nil
 	}
 	if m, err := audio.ReadManifest(old.WorkDir); err != nil || m.Style == audio.StyleWindows {
@@ -528,12 +496,6 @@ func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, 
 		}
 	}
 	if !current {
-		return false, nil
-	}
-	if err := h.lostTranscript(ctx, old); err != nil {
-		return false, err
-	}
-	if was != state.Done {
 		return false, nil
 	}
 	if err := h.clearEbookRun(ctx, eng, r, ebookRun); err != nil {

@@ -870,12 +870,6 @@ func (h *Handler) createChapters(ctx context.Context, eng Engine, r *run) error 
 		} else if keeps {
 			return errChaptersKeepsRun
 		}
-		// A whole run that failed on a lost chapter is kept too.
-		if old.Goal == "" {
-			if err := h.lostTranscript(ctx, old); err != nil {
-				return err
-			}
-		}
 		if old.Goal == state.GoalReadalong {
 			if ok, err := h.fromKeptTranscript(ctx, eng, r, old, nb); ok || err != nil {
 				return err

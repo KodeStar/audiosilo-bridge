@@ -1892,8 +1892,8 @@ func intsCSV(ns []int) string {
 	return strings.Join(parts, ", ")
 }
 
-// NamedChapters names chapters in a note: "chapter 2", "chapters 2, 5".
-func NamedChapters(ns []int) string {
+// namedChapters names chapters in a note: "chapter 2", "chapters 2, 5".
+func namedChapters(ns []int) string {
 	if len(ns) == 1 {
 		return "chapter " + intsCSV(ns)
 	}
@@ -2156,7 +2156,7 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 	// 6-gram locator cannot reach a short repeat, and the adjudicator's recourse is to re-queue
 	// with an explicit clip_start_sec (or a mid_clip window).
 	if len(unlocatableChapters) > 0 && r.Note != nil {
-		r.Note(fmt.Sprintf("tail-clip could not locate a loop in %s - the adjudicator must supply clip_start_sec", NamedChapters(unlocatableChapters)))
+		r.Note(fmt.Sprintf("tail-clip could not locate a loop in %s - the adjudicator must supply clip_start_sec", namedChapters(unlocatableChapters)))
 	}
 
 	// Visibility: name each clip entry the dispatch pre-check rejected as out of range (its
@@ -2436,8 +2436,8 @@ func (e *Executor) readChapterTranscript(stage, workDir string, chapter int) (tr
 	}
 	missing := errors.Is(oerr, os.ErrNotExist)
 	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
-	lost := rawLost(raw, err)
-	if missing && lost {
+	complete := err == nil && transcript.Complete(raw)
+	if missing && !complete && (err == nil || errors.Is(err, os.ErrNotExist)) {
 		return transcript.Transcript{}, false, nil
 	}
 	fail := func(err error) (transcript.Transcript, bool, error) {
@@ -2452,7 +2452,7 @@ func (e *Executor) readChapterTranscript(stage, workDir string, chapter int) (tr
 	}
 	// A raw the asr stage would transcribe again can normalize to a short or empty
 	// original, which a worse fresh run would beat.
-	if lost {
+	if !complete {
 		return fail(fmt.Errorf("chapter %d raw is incomplete", chapter))
 	}
 	if missing {
@@ -2607,8 +2607,12 @@ func (e *Executor) clipEnd(ctx context.Context, r scheduler.StageReport, book st
 	if err != nil || !found {
 		return 0, err
 	}
-	if err := e.clipSource(ctx, r, book, chapter); err != nil {
-		return 0, err
+	if err := e.clipSource(ctx, r, book, chapter); ctx.Err() != nil {
+		return 0, ctx.Err()
+	} else if err != nil {
+		// The clip may need none (no loop located, a window known to fail); one that does
+		// fails on it.
+		e.log.Warn("retranscribing: could not cut a chapter again to measure it", "book_id", book.ID, "chapter", chapter, "err", err)
 	}
 	end, err := e.flacLength(ctx, book.WorkDir, chapter)
 	if err == nil && end <= 0 {

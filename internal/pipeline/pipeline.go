@@ -1092,7 +1092,7 @@ func (e *Executor) transcribeChapter(ctx context.Context, r scheduler.StageRepor
 
 // writeChapterLayers writes a normalized chapter's JSON + plain-text layers; tr.Chapter
 // selects the file names and the raw layer is never touched (it is the immutable
-// source). With normalizeRaw it is sanitize's whole per-chapter derivation,
+// source). With normalizeRawChapter it is sanitize's whole per-chapter derivation,
 // shared by every writer of those layers so none can drift from sanitize's output
 // (the retranscribe adopt path differs only in its stamp: the re-run's own backend
 // and model). The JSON goes last: readChapterTranscript takes one it can read as the
@@ -1107,8 +1107,29 @@ func writeChapterLayers(workDir string, tr transcript.Transcript) error {
 	return nil
 }
 
-// normalizeRaw normalizes a chapter's raw layer the way sanitize does: under the book's
-// ASR provenance, with the chapter's own decode where a segment run recorded one.
+// normalizeRawChapter reads a chapter's raw layer and normalizes it the way sanitize
+// does: under the book's ASR provenance, with the chapter's own decode where a
+// segment run recorded one.
+func normalizeRawChapter(workDir string, prov asrProvenance, chapter int) (transcript.Transcript, error) {
+	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
+	if err != nil {
+		return transcript.Transcript{}, fmt.Errorf("read chapter %d: %w", chapter, err)
+	}
+	return normalizeRaw(raw, prov, chapter)
+}
+
+// sanitizedChapter is the transcript sanitize gives a chapter: its raw's, or the one it
+// has where the raw isn't complete.
+func sanitizedChapter(workDir string, prov asrProvenance, chapter int) (transcript.Transcript, error) {
+	if !rawComplete(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) {
+		if tr, err := transcript.ReadNormalized(filepath.Join(workDir, transcript.JSONDir), chapter); err == nil {
+			return tr, nil
+		}
+	}
+	return normalizeRawChapter(workDir, prov, chapter)
+}
+
+// normalizeRaw is normalizeRawChapter for a raw layer already read.
 func normalizeRaw(raw []byte, prov asrProvenance, chapter int) (transcript.Transcript, error) {
 	meta := transcript.Meta{Chapter: chapter, Backend: prov.Backend, Model: prov.Model, Language: prov.Language}
 	if segment, ok := prov.Segments[chapter]; ok {
@@ -1127,9 +1148,9 @@ func normalizeRaw(raw []byte, prov asrProvenance, chapter int) (transcript.Trans
 // transcripts-raw/. It deliberately re-derives EVERY chapter on each run (the
 // derivation is cheap and idempotent) rather than tracking per-chapter freshness -
 // the raw layer is the single source of truth, so a full re-derive is always
-// correct and avoids a staleness-tracking bug class for no measurable cost. An
-// incomplete raw (cut short or damaged since asr, which leaves none) is no source: its
-// chapter keeps the transcript it has, or qa_sweep fails on it.
+// correct and avoids a staleness-tracking bug class for no measurable cost. A raw that
+// isn't complete (cut short or damaged since asr, which leaves none) never replaces the
+// transcript its chapter has.
 func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.StageReport) (scheduler.StageResult, error) {
 	rawDir := filepath.Join(book.WorkDir, transcript.RawDir)
 	entries, err := os.ReadDir(rawDir)
@@ -1162,20 +1183,12 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		raw, err := os.ReadFile(filepath.Join(rawDir, transcript.RawName(chNum))) //nolint:gosec // path derives from the book's work dir
+		tr, err := sanitizedChapter(book.WorkDir, prov, chNum)
 		if err != nil {
-			return scheduler.StageResult{}, fmt.Errorf("sanitize: read chapter %d: %w", chNum, err)
+			return scheduler.StageResult{}, fmt.Errorf("sanitize: %w", err)
 		}
-		if transcript.Complete(raw) {
-			tr, err := normalizeRaw(raw, prov, chNum)
-			if err != nil {
-				return scheduler.StageResult{}, fmt.Errorf("sanitize: %w", err)
-			}
-			if err := writeChapterLayers(book.WorkDir, tr); err != nil {
-				return scheduler.StageResult{}, fmt.Errorf("sanitize: %w", err)
-			}
-		} else {
-			e.log.Warn("sanitizing: left out an incomplete raw", "book_id", book.ID, "chapter", chNum)
+		if err := writeChapterLayers(book.WorkDir, tr); err != nil {
+			return scheduler.StageResult{}, fmt.Errorf("sanitize: %w", err)
 		}
 		if r.Progress != nil {
 			r.Progress(i+1, total)
@@ -1199,15 +1212,13 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 // work dir, and reports QAClean so the state machine branches to spelling_research
 // (clean) or qa_adjudicating (dirty). It reads chapter durations from the manifest
 // (a wph outlier is words-per-hour, so the sweep needs each chapter's length: its FLAC's
-// where the manifest has none); a missing manifest points at an out-of-order run, a loud
-// error naming the stage that must precede this one. A missing chapter transcript is
-// rebuilt from the raw layer before the sweep, and an unreadable one after it, then
-// swept again (readChapterTranscript: a continued run reaches this stage without
-// sanitizing first). A LOST chapter (neither its transcript nor a complete raw, see
-// LostChapters) fails the stage: qa.Run would leave it out and the book finish
-// without it. The detectors are fast and fully in-memory, so only what comes before them
-// (the rebuild of missing chapters, the measuring) checks ctx. No scratch accounting: the
-// two reports are tiny.
+// where the manifest has none); a missing manifest or no transcripts at all (with no
+// whole raw layer to rebuild them from) point at an out-of-order run, so they are loud
+// errors naming the stage that must precede this one. A missing chapter transcript is rebuilt from the raw layer before
+// the sweep, and an unreadable one after it, then swept again (readChapterTranscript:
+// a continued run reaches this stage without sanitizing first). The detectors are fast
+// and fully in-memory, so only the rebuild of missing chapters checks ctx as it goes.
+// No scratch accounting: the two reports are tiny.
 func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.StageReport) (scheduler.StageResult, error) {
 	if err := ctx.Err(); err != nil {
 		return scheduler.StageResult{}, err
@@ -1222,24 +1233,36 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 	start := time.Now()
 	// qa.Run sweeps the chapters transcripts-json/ holds, so a missing one would go on
 	// unswept (readalong_aligning would then rebuild and align it).
-	var lost []int
+	var missing []int
 	for _, ch := range manifest.Chapters {
-		if fsutil.IsFile(filepath.Join(book.WorkDir, transcript.JSONDir, transcript.JSONName(ch.Chapter))) {
-			continue
+		if !fsutil.IsFile(filepath.Join(book.WorkDir, transcript.JSONDir, transcript.JSONName(ch.Chapter))) {
+			missing = append(missing, ch.Chapter)
 		}
+	}
+	// With none left the raw layer rebuilds the book or nothing: what a half-done
+	// purge left of it is no book to go on with. (asr leaves every chapter a complete
+	// raw, an empty one included.)
+	if len(missing) == len(manifest.Chapters) {
+		var lost []int
+		for _, ch := range missing {
+			if err := ctx.Err(); err != nil {
+				return scheduler.StageResult{}, err
+			}
+			if !rawComplete(filepath.Join(book.WorkDir, transcript.RawDir, transcript.RawName(ch))) {
+				lost = append(lost, ch)
+			}
+		}
+		if len(lost) > 0 {
+			return scheduler.StageResult{}, fmt.Errorf("qa_sweep: no transcripts in %s, and no complete raw to rebuild %s from (asr and sanitizing must run first)", transcript.JSONDir, namedChapters(lost))
+		}
+	}
+	for _, ch := range missing {
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		_, found, err := e.readChapterTranscript("qa_sweep", book.WorkDir, ch.Chapter)
-		if err != nil {
+		if _, _, err := e.readChapterTranscript("qa_sweep", book.WorkDir, ch); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		if !found {
-			lost = append(lost, ch.Chapter)
-		}
-	}
-	if len(lost) > 0 {
-		return scheduler.StageResult{}, lostChaptersErr("qa_sweep", lost)
 	}
 	durations := chapterDurations(manifest.Chapters)
 	for ch, d := range durations {
@@ -1325,38 +1348,6 @@ func (e *Executor) flacLength(ctx context.Context, workDir string, chapter int) 
 		return 0, nil
 	}
 	return audio.ProbeLength(ctx, ffprobe, flac), ctx.Err()
-}
-
-// lostChaptersErr fails a stage on the chapters it can't go on without.
-func lostChaptersErr(stage string, lost []int) error {
-	return fmt.Errorf("%s: no transcript of %s, and no complete raw to rebuild it from (asr and sanitizing must run first)", stage, NamedChapters(lost))
-}
-
-// LostChapters are the lost chapters of the book in workDir: those with neither a
-// transcript nor a complete raw to rebuild it from. asr leaves every manifest chapter a
-// complete raw, a silent one included, so they went missing since. A raw that can't be
-// read just now may be whole: its chapter isn't lost.
-func LostChapters(workDir string) []int {
-	m, err := audio.ReadManifest(workDir)
-	if err != nil {
-		return nil
-	}
-	var lost []int
-	for _, c := range m.Chapters {
-		if _, err := os.Stat(filepath.Join(workDir, transcript.JSONDir, transcript.JSONName(c.Chapter))); !errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if rawLost(os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(c.Chapter)))) { //nolint:gosec // path derives from the book's work dir
-			lost = append(lost, c.Chapter)
-		}
-	}
-	return lost
-}
-
-// rawLost reports whether a raw as read (raw, err) is gone or incomplete, no source for
-// its chapter's transcript. One that can't be read just now may be whole.
-func rawLost(raw []byte, err error) bool {
-	return errors.Is(err, os.ErrNotExist) || (err == nil && !transcript.Complete(raw))
 }
 
 // accountScratch re-walks the work dir once and records its on-disk size, so the

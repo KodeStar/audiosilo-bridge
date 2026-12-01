@@ -412,7 +412,7 @@ func seedEarlierAt(hr *harness, key, goal string, st state.State, status string)
 		hr.t.Fatal(err)
 	}
 	inspected(hr, b.WorkDir)
-	sanitized(hr, b.WorkDir)
+	mustWrite(hr.t, filepath.Join(b.WorkDir, "transcripts-json", "ch001.json"), "{}")
 	mustWrite(hr.t, filepath.Join(b.WorkDir, "asr.json"), `{"manifest_sha":"the-earlier-manifest"}`)
 	for _, s := range readalongPath {
 		if state.Order(s) < state.Order(st) || st == state.Done {
@@ -594,90 +594,6 @@ func TestGenerateContinuesAReadalongRun(t *testing.T) {
 	}
 }
 
-// A job that would go on from a run with a chapter lost (its transcript and raw both
-// gone), or clear one that failed on it, is refused naming it: the run stays as it is,
-// with every transcript it still has and nothing decoded again.
-func TestALostChapterRefusesTheJobAndKeepsTheRun(t *testing.T) {
-	t.Parallel()
-	failed := string(state.StatusFailed)
-	for _, tc := range []struct {
-		name, kind, goal string
-		st               state.State
-		status           string
-		raw              bool // chapter 1's raw is kept (TranscriptionContinuable)
-	}{
-		{"read-along, read-along done", ReadalongKind, state.GoalReadalong, state.Done, "", false},
-		{"read-along, read-along done, continuable", ReadalongKind, state.GoalReadalong, state.Done, "", true},
-		{"read-along, read-along failed at qa_sweep", ReadalongKind, state.GoalReadalong, state.QASweep, failed, true},
-		{"read-along, read-along failed aligning", ReadalongKind, state.GoalReadalong, state.ReadalongAligning, failed, false},
-		{"read-along, whole run done", ReadalongKind, "", state.Done, "", true},
-		{"read-along, whole run failed at qa_sweep", ReadalongKind, "", state.QASweep, failed, false},
-		{"generate, read-along done", Kind, state.GoalReadalong, state.Done, "", true},
-		{"generate, read-along failed at qa_sweep", Kind, state.GoalReadalong, state.QASweep, failed, true},
-		{"chapters, whole run failed at qa_sweep", ChaptersKind, "", state.QASweep, failed, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			hr := readalongHarness(t)
-			old := seedEarlier(hr, tc.goal, tc.st, tc.status)
-			lost := filepath.Join(old.WorkDir, transcript.JSONDir, transcript.JSONName(2))
-			if err := os.Remove(lost); err != nil {
-				t.Fatal(err)
-			}
-			kept := filepath.Join(old.WorkDir, transcript.JSONDir, transcript.JSONName(1))
-			if tc.raw {
-				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(1)), `{"text":"","segments":[]}`)
-				mustWrite(t, filepath.Join(old.WorkDir, "asr.json"), `{}`)
-			}
-			before := len(hr.stagesRun(old.ID))
-			params := `{}`
-			if tc.kind == Kind {
-				params = `{"source":"audio"}`
-			}
-			hr.srv.addKind(215, tc.kind, "Author/Book", params)
-			stop := hr.runner(hr.h, hr.h.ReadalongJob(), hr.h.ChaptersJob())
-			defer stop()
-			hr.failedWith(215, "the transcript of chapter 2 is missing")
-			b, err := hr.db.GetBook(context.Background(), old.ID)
-			if err != nil || b.Goal != tc.goal || b.State != string(tc.st) || b.Status != old.Status {
-				t.Fatalf("the earlier run = %+v (%v), want it as it was", b, err)
-			}
-			if ran := hr.stagesRun(old.ID)[before:]; len(ran) != 0 {
-				t.Errorf("stages run %v, want none", ran)
-			}
-			if _, err := os.Stat(kept); err != nil {
-				t.Errorf("chapter 1's transcript: %v", err)
-			}
-		})
-	}
-}
-
-// A run whose transcripts the retention swept has none to keep: it refuses nothing.
-func TestALostChapterOfASweptRunRefusesNothing(t *testing.T) {
-	t.Parallel()
-	hr := readalongHarness(t)
-	ctx := context.Background()
-	old := seedEarlier(hr, state.GoalReadalong, state.Done, "")
-	if err := os.RemoveAll(filepath.Join(old.WorkDir, transcript.JSONDir)); err != nil {
-		t.Fatal(err)
-	}
-	if err := hr.h.lostTranscript(ctx, old); err == nil {
-		t.Error("lost, not swept: no refusal")
-	}
-	if err := hr.db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: 99, BookID: &old.ID, LibraryID: 1, RelPath: "Author/Book"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := hr.db.EndGenerateBook(ctx, store.StopGuard{JobID: 99, Attempt: 1}, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := hr.db.MarkGenerateBookSwept(ctx, old.ID, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	if err := hr.h.lostTranscript(ctx, old); err != nil {
-		t.Errorf("swept: %v", err)
-	}
-}
-
 // A read-along run transcribed in windows isn't continued by a generate job: the
 // whole pipeline would write characters and recaps by window, its chapters never
 // found. The book is transcribed again in a run of its own.
@@ -715,14 +631,6 @@ func inspected(hr *harness, workDir string) {
 		hr.t.Fatal(err)
 	}
 	mustWrite(hr.t, filepath.Join(workDir, audio.ProbeName), `{"format":{"duration":"5400"}}`)
-}
-
-// sanitized leaves in workDir a transcript for each of inspected's chapters.
-func sanitized(hr *harness, workDir string) {
-	hr.t.Helper()
-	for ch := 1; ch <= 2; ch++ {
-		mustWrite(hr.t, filepath.Join(workDir, transcript.JSONDir, transcript.JSONName(ch)), "{}")
-	}
 }
 
 // seedEbookRun puts a finished ebook run of the folder book in the engine: its
@@ -786,8 +694,7 @@ func TestReadalongRunsBesideAnEbookRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	ebookRunIntact(hr, ebook)
-	inspected(hr, beside.WorkDir) // as the real stages leave it (the test executor doesn't)
-	sanitized(hr, beside.WorkDir)
+	inspected(hr, beside.WorkDir) // as the real inspect leaves it (the test executor doesn't)
 
 	// The description reads the ebook run's notes, ebook-sourced.
 	hr.srv.addDescribe(231, "Author/Book")
