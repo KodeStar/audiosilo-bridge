@@ -3,6 +3,7 @@ package repair
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -216,7 +217,7 @@ func TestClipAndSplice_UnlocatableOverrideSplices(t *testing.T) {
 		t.Errorf("repairs.log missing the directed entry:\n%s", log)
 	}
 	// The verdict is a TAIL window (ClipEnd 0), so the residual auto-accept treats it as
-	// [clip_start, +Inf] and the known-failed skip keys on clip_start alone.
+	// [clip_start, +Inf] and the known-failed skip checks the start and the chapter end.
 	vs, err := LoadTailVerdicts(dir)
 	if err != nil || len(vs) != 1 {
 		t.Fatalf("verdicts = %+v (%v)", vs, err)
@@ -455,7 +456,7 @@ func TestClipAndSplice_ClipFilenameStemIsDotFree(t *testing.T) {
 		WorkDir:          dir,
 		Chapter:          5,
 		Transcript:       locatedTranscript(),
-		ChapterEnd:       200.0,
+		ChapterEnd:       200.025,
 		Cut:              rc.cut,
 		Transcribe:       fakeTranscribe("he walked to the door and left the room quietly"),
 		StartOverrideSec: 150.5,
@@ -472,6 +473,84 @@ func TestClipAndSplice_ClipFilenameStemIsDotFree(t *testing.T) {
 	}
 	if !strings.HasSuffix(base, ".flac") {
 		t.Errorf("clip filename %q is not a .flac", base)
+	}
+}
+
+// TestTailClipIsItsChapterEnds: with the same starts, a clip is reused only for the end
+// it was cut to, and a known failure skips only an end within the starts' tolerance.
+func TestTailClipIsItsChapterEnds(t *testing.T) {
+	for _, orig := range []struct {
+		name string
+		tr   transcript.Transcript
+	}{{"located", locatedTranscript()}, {"directed", unlocatableTranscript(4)}} {
+		for _, failed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/failed=%t", orig.name, failed), func(t *testing.T) {
+				cut := &recordingCut{}
+				req := ClipSpliceRequest{WorkDir: t.TempDir(), Chapter: 4, Transcript: orig.tr,
+					StartOverrideSec: 150.5, Cut: cut.cut, DecodeTag: "same",
+					Transcribe: fakeTranscribe("the closing words of the chapter")}
+				if failed {
+					req.Transcribe = fakeTranscribe(strings.Repeat("and the dogs ran away fast ", 5))
+				}
+				for _, step := range []struct {
+					end     float64
+					cut     bool // a clip to this end is cut
+					skipped bool // once the windows before it are known failures
+				}{
+					{200, true, false},
+					{200, false, true},
+					{200.025, true, true},
+					{201.5, true, false},
+					{200, false, false}, // the ledger holds the last verdict only
+					{199.2, true, true},
+					{198.5, true, false},
+				} {
+					before := len(cut.dsts)
+					req.ChapterEnd = step.end
+					res, err := ClipAndSplice(t.Context(), req)
+					if err != nil {
+						t.Fatal(err)
+					}
+					skipped := failed && step.skipped
+					if got := len(cut.dsts) > before; got != (step.cut && !skipped) || res.SkippedKnownFailed != skipped {
+						t.Fatalf("chapter end %g: cut %v, skipped %v", step.end, got, res.SkippedKnownFailed)
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestEarlierTailCutAndVerdict: a finished book's clip has no end in its name and is cut
+// again; its verdict's window states the end, so a known failure still costs nothing.
+func TestEarlierTailCutAndVerdict(t *testing.T) {
+	for _, secs := range []float64{49.5, 44.5} {
+		work := t.TempDir()
+		dir := filepath.Join(work, ClipsDir)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		legacy := filepath.Join(dir, "t004-1505-1505.flac")
+		if err := os.WriteFile(legacy, []byte("old cut"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := MergeTailVerdict(work, TailVerdict{Chapter: 4, ClipStart: 150.5, ClipSecs: secs,
+			Verdict: VerdictClipRedegenerated, DecodeTag: "same"}); err != nil {
+			t.Fatal(err)
+		}
+		cut := &recordingCut{}
+		res, err := ClipAndSplice(t.Context(), ClipSpliceRequest{WorkDir: work, Chapter: 4, Transcript: locatedTranscript(),
+			ChapterEnd: 200, StartOverrideSec: 150.5, DecodeTag: "same", Cut: cut.cut, Transcribe: fakeTranscribe("the closing words")})
+		known := secs == 49.5
+		if err != nil || res.SkippedKnownFailed != known || res.Spliced == known {
+			t.Fatalf("a %g s window: result %+v, error %v", secs, res, err)
+		}
+		if !known && (len(cut.dsts) != 1 || cut.dsts[0] == legacy) {
+			t.Errorf("cuts = %v", cut.dsts)
+		}
+		if got := readFile(t, legacy); got != "old cut" {
+			t.Errorf("the earlier clip now holds %q", got)
+		}
 	}
 }
 
@@ -496,7 +575,7 @@ func TestClipAndSplice_KnownFailedWindowSkipped(t *testing.T) {
 	const tag = "nocontext-v1"
 	// Seed the prior round's verdict: this exact window already re-degenerated UNDER THE
 	// SAME decode params (tag).
-	if err := MergeTailVerdict(dir, TailVerdict{Chapter: 4, ClipStart: override, Verdict: VerdictClipRedegenerated, DecodeTag: tag}); err != nil {
+	if err := MergeTailVerdict(dir, TailVerdict{Chapter: 4, ClipStart: override, ClipSecs: 50, Verdict: VerdictClipRedegenerated, DecodeTag: tag}); err != nil {
 		t.Fatal(err)
 	}
 	rc := &recordingCut{}
@@ -540,7 +619,7 @@ func TestClipAndSplice_LegacyVerdictNotSkipped(t *testing.T) {
 	dir := t.TempDir()
 	const override = 150.0
 	// A legacy verdict at the SAME window but with an empty (pre-tag) DecodeTag.
-	if err := MergeTailVerdict(dir, TailVerdict{Chapter: 4, ClipStart: override, Verdict: VerdictClipRedegenerated}); err != nil {
+	if err := MergeTailVerdict(dir, TailVerdict{Chapter: 4, ClipStart: override, ClipSecs: 50, Verdict: VerdictClipRedegenerated}); err != nil {
 		t.Fatal(err)
 	}
 	rc := &recordingCut{}
@@ -575,7 +654,7 @@ func TestClipAndSplice_LegacyVerdictNotSkipped(t *testing.T) {
 func TestClipAndSplice_NearButDistinctWindowNotSkipped(t *testing.T) {
 	dir := t.TempDir()
 	// Prior failure at 150.0; the agent relocates to 165.0 (> 1s away) -> not skipped.
-	if err := MergeTailVerdict(dir, TailVerdict{Chapter: 4, ClipStart: 150.0, Verdict: VerdictClipRedegenerated}); err != nil {
+	if err := MergeTailVerdict(dir, TailVerdict{Chapter: 4, ClipStart: 150.0, ClipSecs: 50, Verdict: VerdictClipRedegenerated}); err != nil {
 		t.Fatal(err)
 	}
 	rt := &recordingTranscribe{}
@@ -845,8 +924,9 @@ func TestClipAndSplice_MidVerdictDoesNotBlockTail(t *testing.T) {
 	dir := t.TempDir()
 	const override = 150.0
 	const tag = "nocontext-v1"
-	// A MID verdict at the same clip_start (but with a ClipEnd) - a tail request must ignore it.
-	if err := MergeTailVerdict(dir, TailVerdict{Chapter: 4, ClipStart: override, ClipEnd: 175, Verdict: VerdictClipRedegenerated, DecodeTag: tag}); err != nil {
+	// A MID verdict at the same clip_start, up to the same end (but with a ClipEnd) - a tail
+	// request must ignore it.
+	if err := MergeTailVerdict(dir, TailVerdict{Chapter: 4, ClipStart: override, ClipEnd: 200, ClipSecs: 50, Verdict: VerdictClipRedegenerated, DecodeTag: tag}); err != nil {
 		t.Fatal(err)
 	}
 	rt := &recordingTranscribe{}

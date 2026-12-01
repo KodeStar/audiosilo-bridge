@@ -171,28 +171,19 @@ func ClipAndSplice(ctx context.Context, req ClipSpliceRequest) (ClipResult, erro
 	res.ClipStart = clipStart
 
 	// Known-failed skip: if this exact window already re-degenerated in a prior round
-	// UNDER THE SAME DECODE PARAMS (a CLIP-REDEGENERATED verdict at the same clip_start
-	// whose recorded decode_tag matches this attempt's), cutting and re-transcribing the
+	// UNDER THE SAME DECODE PARAMS (a CLIP-REDEGENERATED verdict at the same clip_start and
+	// end whose recorded decode_tag matches this attempt's), cutting and re-transcribing the
 	// identical audio with the identical params would just re-degenerate again - often 20+
 	// minutes of wasted ASR. Skip it; the caller counts it separately. A legacy verdict
 	// written under different params (empty/differing tag) never matches, so the chapter
 	// still gets exactly one fresh attempt under the new params.
-	if knownFailedWindow(req.WorkDir, req.Chapter, clipStart, req.DecodeTag) {
+	if knownFailedWindow(req.WorkDir, req.Chapter, clipStart, req.ChapterEnd, req.DecodeTag) {
 		res.SkippedKnownFailed = true
 		res.Verdict = VerdictClipRedegenerated
 		return res, nil
 	}
 
-	// The clip filename is keyed on the chapter plus the splice AND decode starts, so a
-	// same-window resume reuses the file while either a relocated repair or a changed
-	// context boundary forces a fresh cut. Both starts are encoded as integer deciseconds;
-	// the stem must stay
-	// dot-free because the ASR backends derive the raw-output name from the input stem
-	// (asr.RawOutputName), and a '.' in the name makes their splitext-style naming
-	// disagree with outputStem (mlx wrote t005-660.json for a t005-660.0.flac input),
-	// breaking the read-back. A stale old-window clip lingers in clips/ until the scratch
-	// purge - acceptable.
-	clipFlac := tailClipPath(req.WorkDir, req.Chapter, clipStart, decodeStart)
+	clipFlac := tailClipPath(req.WorkDir, req.Chapter, clipStart, decodeStart, req.ChapterEnd)
 	// Decode from the earlier context boundary through the chapter end (+2s request pad;
 	// ffmpeg naturally stops at EOF), then discard the context text before clipStart.
 	clipT, _, _, err := cutTranscribeHealth(ctx, req, "clip", clipFlac, decodeStart, req.ChapterEnd-decodeStart+2)
@@ -265,15 +256,13 @@ func clipAndSpliceDirected(ctx context.Context, req ClipSpliceRequest) (ClipResu
 	// Known-failed skip: identical to the located path (knownFailedWindow reads a TAIL verdict
 	// only), so a prior CLIP-REDEGENERATED at this window under the same decode params skips the
 	// ASR - re-cutting the identical audio would re-degenerate identically.
-	if knownFailedWindow(req.WorkDir, req.Chapter, clipStart, req.DecodeTag) {
+	if knownFailedWindow(req.WorkDir, req.Chapter, clipStart, req.ChapterEnd, req.DecodeTag) {
 		res.SkippedKnownFailed = true
 		res.Verdict = VerdictClipRedegenerated
 		return res, nil
 	}
 
-	// Same tail clip filename scheme as the located path (t-prefix, integer deciseconds start;
-	// the stem must stay dot-free - see the located path's note).
-	clipFlac := tailClipPath(req.WorkDir, req.Chapter, clipStart, decodeStart)
+	clipFlac := tailClipPath(req.WorkDir, req.Chapter, clipStart, decodeStart, req.ChapterEnd)
 	// Decode with the same bounded context as the located path, then adopt only the
 	// portion at/after the safe splice boundary.
 	clipT, _, _, err := cutTranscribeHealth(ctx, req, "clip", clipFlac, decodeStart, req.ChapterEnd-decodeStart+2)
@@ -359,7 +348,7 @@ func ClipAndSpliceWindow(ctx context.Context, req ClipSpliceRequest) (ClipResult
 	// The clip filename encodes BOTH bounds in deciseconds (clipStart/clipEnd are pyRound'd
 	// to 0.1s, so the ints are exact and collision-free). The stem must stay dot-free (the
 	// ASR backends derive the raw-output name from the input stem - a '.' breaks the read-
-	// back; see the tail clip's t%03d-%d.flac note). The m-prefix distinguishes a mid clip
+	// back; see tailClipPath). The m-prefix distinguishes a mid clip
 	// from a tail clip (t-prefix) for the same chapter, so the two never collide in clips/.
 	clipFlac := filepath.Join(req.WorkDir, ClipsDir, fmt.Sprintf("m%03d-%d-%d.flac", req.Chapter, int(math.Round(clipStart*10)), int(math.Round(clipEnd*10))))
 	// Cut [snappedStart, snappedEnd], transcribe prompt-free, and health-check.
@@ -449,12 +438,13 @@ func tailStarts(t transcript.Transcript, requestedStart, chapterEnd float64) (sp
 	return spliceStart, decodeStart
 }
 
-// tailClipPath keys scratch audio on BOTH the splice and decode boundaries. Including
-// decodeStart prevents a resume from reusing a legacy short clip whose filename was keyed
-// only on clipStart.
-func tailClipPath(workDir string, chapter int, spliceStart, decodeStart float64) string {
-	return filepath.Join(workDir, ClipsDir, fmt.Sprintf("t%03d-%d-%d.flac", chapter,
-		int(math.Round(spliceStart*10)), int(math.Round(decodeStart*10))))
+// tailClipPath keys scratch audio on BOTH the splice and decode starts (deciseconds,
+// as they are snapped) and the chapter end (milliseconds), so a resume never reuses a
+// clip cut to another window. The stem must stay dot-free: the ASR backends derive the
+// raw-output name from it (asr.RawOutputName).
+func tailClipPath(workDir string, chapter int, spliceStart, decodeStart, chapterEnd float64) string {
+	return filepath.Join(workDir, ClipsDir, fmt.Sprintf("t%03d-%d-%d-%d.flac", chapter,
+		int(math.Round(spliceStart*10)), int(math.Round(decodeStart*10)), int64(math.Round(chapterEnd*1000))))
 }
 
 // textAfter removes decode-only context from a fresh clip transcript. Whole segments
@@ -533,7 +523,7 @@ func midVerdict(chapter int, clipStart, clipEnd float64, verdict Verdict, decode
 // repair - the clipAndSpliceDirected path with no located run, so the tail-specific
 // loop/adjudication fields (Count/Phrase/LoopStartT/LoopWords/Unit/Period/InClip) stay zero.
 // ClipEnd stays 0, so IsMidWindow() is false: the residual auto-accept treats it as an
-// unbounded tail window [clip_start, +Inf] and the known-failed skip keys on clip_start alone,
+// unbounded tail window [clip_start, +Inf] and the known-failed skip checks the start and chapter end,
 // identical to a located tail verdict. verdict is TAIL-REPAIRED (a healthy splice) or
 // CLIP-REDEGENERATED (an unhealthy clip).
 func runlessTailVerdict(chapter int, clipStart, chapterEnd float64, verdict Verdict, decodeTag string) TailVerdict {
@@ -597,16 +587,18 @@ func redegenVerdictFor(workDir string, chapter int, decodeTag string) (TailVerdi
 }
 
 // knownFailedWindow reports whether chapter's tail_verdicts.json already carries a
-// CLIP-REDEGENERATED TAIL verdict whose recorded clip_start is within knownFailedTolSec of
-// clipStart AND whose decode_tag matches - i.e. this exact window was already cut,
-// re-transcribed, and re-degenerated in a prior round UNDER THE SAME DECODE PARAMS, so
-// re-attempting it is pointless (see redegenVerdictFor for the shared precondition). A mid
-// verdict (IsMidWindow) records a bounded interior window and must NOT block a tail
-// re-attempt; legacy tail verdicts have ClipEnd == 0, so this is a no-op for all
-// pre-mid-clip data.
-func knownFailedWindow(workDir string, chapter int, clipStart float64, decodeTag string) bool {
+// CLIP-REDEGENERATED TAIL verdict whose recorded clip_start and end (clip_start +
+// clip_secs) are within knownFailedTolSec of clipStart and chapterEnd AND whose
+// decode_tag matches - i.e. this exact window was already cut, re-transcribed, and
+// re-degenerated in a prior round UNDER THE SAME DECODE PARAMS, so re-attempting it is
+// pointless (see redegenVerdictFor for the shared precondition). A mid verdict
+// (IsMidWindow) records a bounded interior window and must NOT block a tail re-attempt;
+// legacy tail verdicts have ClipEnd == 0, so this is a no-op for all pre-mid-clip data.
+func knownFailedWindow(workDir string, chapter int, clipStart, chapterEnd float64, decodeTag string) bool {
 	v, ok := redegenVerdictFor(workDir, chapter, decodeTag)
-	return ok && !v.IsMidWindow() && math.Abs(v.ClipStart-clipStart) <= knownFailedTolSec
+	return ok && !v.IsMidWindow() &&
+		math.Abs(v.ClipStart-clipStart) <= knownFailedTolSec &&
+		math.Abs(v.ClipStart+v.ClipSecs-chapterEnd) <= knownFailedTolSec
 }
 
 // knownFailedMidWindow is knownFailedWindow's counterpart for a mid_clip: it fires when
