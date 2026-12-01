@@ -347,6 +347,9 @@ func inspectFiles(ctx context.Context, files []string, workDir, ffprobePath stri
 		if ffprobePath != "" {
 			dur = ProbeLength(ctx, ffprobePath, f)
 		}
+		if err := ctx.Err(); err != nil {
+			return Manifest{}, MarkerStats{}, err // stopped, not files with no length
+		}
 		chapters = append(chapters, Chapter{
 			Chapter: i + 1, MarkerTitle: filepath.Base(f),
 			Start: offset, End: offset + dur, Duration: dur, FilePath: f,
