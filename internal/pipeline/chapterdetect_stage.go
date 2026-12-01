@@ -463,6 +463,15 @@ func TranscriptionContinuable(workDir, source string) bool {
 	return true
 }
 
+// RawKept reports whether a complete raw of the book in workDir is kept: one stopped at
+// splitting was then on its way back to asr, its manifest cut and transcribed before.
+func RawKept(workDir string) bool {
+	m, err := audio.ReadManifest(workDir)
+	return err == nil && slices.ContainsFunc(m.Chapters, func(c audio.Chapter) bool {
+		return rawComplete(filepath.Join(workDir, transcript.RawDir, transcript.RawName(c.Chapter)))
+	})
+}
+
 // windowsMoved reports whether chapter_detecting moved the window layer aside
 // (the book is past asr).
 func windowsMoved(workDir string) bool {

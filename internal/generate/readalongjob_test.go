@@ -372,10 +372,12 @@ func TestReadalongReuseTable(t *testing.T) {
 		{"read-along done, a chapter lost", readalongEarlier{Goal: "readalong", State: "done", Current: true, Lost: true, Continuable: true}, state.Splitting, "readalong", true},
 		{"whole run done, a chapter lost", readalongEarlier{State: "done", Current: true, Lost: true, Continuable: true}, state.Splitting, "readalong", true},
 		{"whole run done, a chapter lost, not continuable", readalongEarlier{State: "done", Current: true, Lost: true}, state.Inspecting, "readalong", true},
+		{"on its way back to asr, stopped at splitting", readalongEarlier{Goal: "readalong", State: "splitting", Status: failed, Current: true, Continuable: true, FactPass: true}, state.Splitting, "readalong", true},
 		// Denied rows: a new book.
 		{"read-along done, a chapter lost, not continuable", readalongEarlier{Goal: "readalong", State: "done", Current: true, Lost: true}, "", "", false},
 		{"read-along failed at qa_sweep, a chapter lost, not continuable", readalongEarlier{Goal: "readalong", State: "qa_sweep", Status: failed, Current: true, Lost: true}, "", "", false},
 		{"stopped at asr, not continuable", readalongEarlier{State: "asr", Status: failed, Current: true}, "", "", false},
+		{"stopped at splitting, nothing kept", readalongEarlier{Goal: "readalong", State: "splitting", Status: failed, Current: true}, "", "", false},
 		{"read-along done, swept", readalongEarlier{Goal: "readalong", State: "done", Swept: true, Current: true}, "", "", false},
 		{"chapters done, audio changed", readalongEarlier{Goal: "chapters", State: "done"}, "", "", false},
 		{"whole run failed at inspecting", readalongEarlier{State: "inspecting", Status: failed, Current: true}, "", "", false},
@@ -462,6 +464,8 @@ func TestReadalongReusesTheEarlierRun(t *testing.T) {
 		{"whole run done, a chapter lost, not continuable", "", state.Done, "", false, true, false, true, state.Inspecting, state.GoalReadalong, true},
 		{"read-along failed at qa_sweep, a chapter lost", state.GoalReadalong, state.QASweep, string(state.StatusFailed), false, true, true, true, state.Splitting, state.GoalReadalong, true},
 		{"read-along done, a chapter lost, not continuable", state.GoalReadalong, state.Done, "", false, true, false, false, state.Inspecting, state.GoalReadalong, true},
+		{"read-along on its way back to asr, stopped at splitting", state.GoalReadalong, state.Splitting, string(state.StatusFailed), false, true, true, true, state.Splitting, state.GoalReadalong, true},
+		{"read-along stopped at splitting, nothing kept", state.GoalReadalong, state.Splitting, string(state.StatusFailed), false, true, false, false, state.Inspecting, state.GoalReadalong, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -476,7 +480,7 @@ func TestReadalongReusesTheEarlierRun(t *testing.T) {
 			if tc.continuable {
 				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(1)), `{"text":"","segments":[]}`)
 				mustWrite(t, filepath.Join(old.WorkDir, "asr.json"), `{}`)
-				if err := os.Remove(scheduler.SentinelPath(old.WorkDir, string(state.Splitting))); err != nil {
+				if err := os.Remove(scheduler.SentinelPath(old.WorkDir, string(state.Splitting))); err != nil && !errors.Is(err, os.ErrNotExist) {
 					t.Fatal(err)
 				}
 			}

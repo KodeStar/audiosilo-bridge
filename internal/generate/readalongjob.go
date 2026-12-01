@@ -179,9 +179,10 @@ type readalongEarlier struct {
 	Goal, State, Status string
 	// Swept: the retention deleted its transcripts. Current: its audio is still
 	// the book's (pipeline.AudioCurrent). Lost: a chapter's transcript and raw both
-	// went (pipeline.TranscriptsLost). Continuable: stopped at asr or Lost, it can go
-	// on transcribing from what it kept (pipeline.TranscriptionContinuable). FactPass:
-	// a fact pass ran on it (a read-along that went on from a whole run).
+	// went (pipeline.TranscriptsLost). Continuable: stopped at asr, or at splitting
+	// with a raw kept, or Lost, it can go on transcribing from what it kept
+	// (pipeline.TranscriptionContinuable). FactPass: a fact pass ran on it (a
+	// read-along that went on from a whole run).
 	Swept, Current, Lost, Continuable, FactPass bool
 }
 
@@ -195,8 +196,9 @@ type readalongEarlier struct {
 //   - a read-along, done or stopped at readalong_aligning: aligned again there;
 //   - transcribed but not repaired (a chapters run done; any run stopped from
 //     sanitizing to retranscribing): on from sanitizing, goal readalong;
-//   - stopped at asr, or any of those with a chapter lost, with what it transcribed
-//     kept: on from splitting, goal readalong (asr transcribes what has no raw);
+//   - stopped at asr (or at splitting on its way back there), or any of those with a
+//     chapter lost, with what it transcribed kept: on from splitting, goal readalong
+//     (asr transcribes what has no raw);
 //   - a finished whole run (one a read-along took on included) whose transcripts
 //     went or whose audio changed: on from inspecting, goal readalong (its notes,
 //     knowledge and ledger kept: a whole run is never cleared, errChaptersKeepsRun's
@@ -216,7 +218,7 @@ func readalongReuse(e readalongEarlier) (to state.State, goal string, ok bool) {
 	case kept && e.Goal == state.GoalChapters && st == state.Done,
 		kept && st != state.Done && order >= state.Order(state.Sanitizing) && order <= state.Order(state.Retranscribing):
 		return state.Sanitizing, state.GoalReadalong, true
-	case (st == state.ASR || e.Lost) && e.Continuable:
+	case (st == state.Splitting || st == state.ASR || e.Lost) && e.Continuable:
 		return state.Splitting, state.GoalReadalong, true
 	case holdsWholeRun(e.Goal, st, e.FactPass):
 		return state.Inspecting, state.GoalReadalong, true
@@ -427,10 +429,11 @@ func (h *Handler) reuseForReadalong(ctx context.Context, eng Engine, r *run, old
 		return false, fmt.Errorf("%w; try again in a minute", errAudioUnseen)
 	}
 	e := readalongEarlier{Goal: old.Goal, State: old.State, Status: old.Status, Swept: swept, Current: current}
-	if current && !swept && state.Order(state.State(old.State)) >= state.Order(state.Sanitizing) {
+	st := state.State(old.State)
+	if current && !swept && state.Order(st) >= state.Order(state.Sanitizing) {
 		e.Lost = pipeline.TranscriptsLost(old.WorkDir)
 	}
-	if e.Lost || state.State(old.State) == state.ASR {
+	if e.Lost || st == state.ASR || (st == state.Splitting && pipeline.RawKept(old.WorkDir)) {
 		e.Continuable = pipeline.TranscriptionContinuable(old.WorkDir, old.AudioSource())
 	}
 	if e.FactPass, err = h.readalongFromWholeRun(ctx, old); err != nil {
