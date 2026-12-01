@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/execfile"
 	"github.com/kodestar/audiosilo-bridge/internal/qa"
 	"github.com/kodestar/audiosilo-bridge/internal/repair"
@@ -100,12 +99,7 @@ func TestRetranscribeAChapterWithNoLength(t *testing.T) {
 			book, ffmpeg := lostFixture(t, 2)
 			work := book.WorkDir
 			book.Goal = tc.goal
-			m, err := audio.ReadManifest(work)
-			if err != nil {
-				t.Fatal(err)
-			}
-			m.Chapters[1].Duration = tc.known
-			writeManifestStruct(t, work, m)
+			setLength(t, work, 2, tc.known)
 			seedNormalized(t, work, tc.orig)
 			if tc.purged {
 				purgeFLACs(t, work)
@@ -188,12 +182,7 @@ func TestClipAChapterWithNoLength(t *testing.T) {
 func TestClipOfAPurgedChapterWithNoLength(t *testing.T) {
 	book, ffmpeg := lostFixture(t, 2)
 	work := book.WorkDir
-	m, err := audio.ReadManifest(work)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m.Chapters[1].Duration = 0
-	writeManifestStruct(t, work, m)
+	setLength(t, work, 2, 0)
 	loop, _ := tailLoopTranscript(2)
 	seedNormalized(t, work, loop)
 	seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionTailClip, Reason: "loop"})
@@ -239,15 +228,12 @@ func TestClipWindowPastAMeasuredEnd(t *testing.T) {
 			seedNormalized(t, work, loop)
 			seedFLACs(t, work, 2)
 			seedPlan(t, work, plan)
-			if err := transcript.WriteText(filepath.Join(work, transcript.RepairedDir), 2, "repaired"); err != nil {
-				t.Fatal(err)
-			}
-			if err := repair.MergeTailVerdict(work, repair.TailVerdict{Chapter: 2, ClipStart: 12, ClipSecs: 48, Verdict: repair.VerdictBenign, DecodeTag: "legacy"}); err != nil {
-				t.Fatal(err)
-			}
-			exe := NewExecutor(Config{DataDir: t.TempDir(), FFprobe: fakeProbe(t), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
+			seedStaleRepairedLayer(t, work, 2)
+			fake := newFakeBackend()
+			exe := NewExecutor(Config{DataDir: t.TempDir(), FFprobe: fakeProbe(t), ASR: fakeASR(fake), Fallback: scheduler.NewStubExecutor(0, 0)})
+			cuts := 0
 			exe.clipCutter = func(context.Context, string, string, float64, float64) error {
-				t.Error("cut a window past the chapter's end")
+				cuts++
 				return nil
 			}
 			var notes []string
@@ -255,14 +241,11 @@ func TestClipWindowPastAMeasuredEnd(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertRetranscribeMetrics(t, res.Metrics, map[string]int{"clips_unlocatable": 1})
+			assertOutOfRangeRejection(t, res, work, string(plan.Action), cuts, fake.count(2), 2, notes)
 			if !slices.ContainsFunc(notes, func(n string) bool {
 				return strings.HasPrefix(n, string(plan.Action)+" clip_start_sec 500.0 is out of range for chapter 2 (60.0s)")
 			}) {
 				t.Errorf("notes = %q, want the window refused", notes)
-			}
-			if !fileExists(filepath.Join(work, transcript.RepairedDir, transcript.TextName(2))) {
-				t.Error("the repaired text was dropped")
 			}
 		})
 	}

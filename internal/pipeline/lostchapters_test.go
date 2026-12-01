@@ -15,9 +15,9 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/transcript"
 )
 
-// lostFixture is a work dir of chapters 1..n of a book file, each
-// FLAC there, and the raw layer (an openai document of cleanSegs' text) of the chapters
-// in raws. Its ffmpeg cuts a chapter's FLAC from nothing.
+// lostFixture is a work dir of chapters 1..n of a book file, each FLAC there, and the raw
+// layer (an openai document of cleanSegs' text) of the chapters in raws. Its ffmpeg cuts a
+// chapter's FLAC from nothing.
 func lostFixture(t *testing.T, n int, raws ...int) (book store.Book, ffmpeg string) {
 	t.Helper()
 	root := t.TempDir()
@@ -26,13 +26,8 @@ func lostFixture(t *testing.T, n int, raws ...int) (book store.Book, ffmpeg stri
 		t.Fatal(err)
 	}
 	ffmpeg = filepath.Join(root, "ffmpeg")
-	for path, data := range map[string]string{
-		book.SourcePath: "audio",
-		filepath.Join(book.WorkDir, audio.ProbeName): `{"format":{"size":"5"}}`,
-	} {
-		if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.WriteFile(book.SourcePath, []byte("audio"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if err := execfile.WriteFile(ffmpeg, []byte("#!/bin/sh\nfor last do :; done\ndd if=/dev/zero of=\"$last\" bs=256 count=1 2>/dev/null\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -51,6 +46,17 @@ func lostFixture(t *testing.T, n int, raws ...int) (book store.Book, ffmpeg stri
 		seedRaw(t, book.WorkDir, ch, raw)
 	}
 	return book, ffmpeg
+}
+
+// setLength gives a chapter of the manifest the length d.
+func setLength(t *testing.T, work string, chapter int, d float64) {
+	t.Helper()
+	m, err := audio.ReadManifest(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Chapters[chapter-1].Duration = d
+	writeManifestStruct(t, work, m)
 }
 
 // purgeFLACs removes the chapters' FLACs, as a purge does.

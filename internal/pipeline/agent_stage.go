@@ -1441,8 +1441,7 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 
 // chapterDurations folds a chapter list into a chapter -> duration (seconds) map, the
 // bound each clip window is validated against ((*qa.Plan).Validate). It is shared by the
-// sites that build one (the whole manifest, a partition's bounded subset, the sweep and
-// the retranscribe pass, which measure a chapter it has at 0).
+// sites that build one; the sweep and the retranscribe pass measure a chapter it has at 0.
 func chapterDurations(chs []audio.Chapter) map[int]float64 {
 	durations := make(map[int]float64, len(chs))
 	for _, ch := range chs {
@@ -2317,13 +2316,8 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	if err != nil {
 		return false, err
 	}
-	flac := filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(chapter))
-	if !fsutil.IsFile(flac) {
-		// A purge took it (a read-along continues a finished run from its
-		// transcripts, Phase 3c): cut it again from the source.
-		if err := e.resplitChapter(ctx, r, book, chapter); err != nil {
-			return false, err
-		}
+	if err := e.resplitChapter(ctx, r, book, chapter); err != nil {
+		return false, err
 	}
 	if durationSec <= 0 {
 		if durationSec, err = e.flacLength(ctx, book.WorkDir, chapter); err != nil {
@@ -2347,7 +2341,7 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 		// but NoContext-on: unlike asrStage, a repair re-transcription must vary the
 		// decode params - context-conditioning drives the deterministic repetition
 		// collapse we are here to fix, so an identical-params retry would just replay it.
-		job := asr.Job{Audio: flac, OutDir: freshDir, Chapter: chapter, Language: setup.Language, NoContext: true, Duration: durationSec}
+		job := asr.Job{Audio: filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(chapter)), OutDir: freshDir, Chapter: chapter, Language: setup.Language, NoContext: true, Duration: durationSec}
 		// A full-chapter re-transcription is as slow as the original decode, so keep the
 		// heartbeat fresh while it runs (no mid-chapter progress to report).
 		terr := transcribeWithHeartbeat(ctx, r, "retranscribing", chapter, func() error {
@@ -2481,8 +2475,12 @@ func (e *Executor) readChapterTranscript(stage, workDir string, chapter int) (tr
 	return tr, true, nil
 }
 
-// resplitChapter cuts one chapter's FLAC again from the source (one a purge took).
+// resplitChapter cuts one chapter's FLAC again from the source where a purge took it (a
+// read-along continues a finished run from its transcripts, Phase 3c).
 func (e *Executor) resplitChapter(ctx context.Context, r scheduler.StageReport, book store.Book, chapter int) error {
+	if fsutil.IsFile(filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(chapter))) {
+		return nil
+	}
 	ffmpeg, _ := e.ensureTools()
 	if ffmpeg == "" {
 		return scheduler.ParkWithCode(state.ParkMediaToolsUnavailable, MediaToolsUnavailableMsg)
@@ -2592,7 +2590,7 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 // clipSource cuts again the FLAC a clip is cut from where a purge took it (a test's
 // cutter needs none).
 func (e *Executor) clipSource(ctx context.Context, r scheduler.StageReport, book store.Book, chapter int) error {
-	if e.clipCutter != nil || fsutil.IsFile(filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(chapter))) {
+	if e.clipCutter != nil {
 		return nil
 	}
 	return e.resplitChapter(ctx, r, book, chapter)
