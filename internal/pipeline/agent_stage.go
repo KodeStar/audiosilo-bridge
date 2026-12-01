@@ -1441,8 +1441,8 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 
 // chapterDurations folds a chapter list into a chapter -> duration (seconds) map, the
 // bound each clip window is validated against ((*qa.Plan).Validate). It is shared by the
-// three sites that build one (the whole manifest, a partition's bounded subset, and the
-// retranscribe pass).
+// sites that build one (the whole manifest, a partition's bounded subset, the sweep and
+// the retranscribe pass, which measure a chapter it has at 0).
 func chapterDurations(chs []audio.Chapter) map[int]float64 {
 	durations := make(map[int]float64, len(chs))
 	for _, ch := range chs {
@@ -2080,6 +2080,14 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 		// sets it - including a resumed (wasDone) entry, whose executor re-runs idempotently
 		// and re-derives the same outcome - so the map always reflects the current attempt.
 		oc := repairOutcome{Chapter: entry.Chapter, Action: string(entry.Action), Round: round}
+		// Measured before the pre-check below: a window past an end found only inside
+		// clipChapter would cost the chapter its derived layers and be no cut.
+		clip := entry.Action == qa.ActionTailClip || entry.Action == qa.ActionMidClip
+		if clip && !wasDone && durations[entry.Chapter] <= 0 {
+			if durations[entry.Chapter], err = e.clipEnd(ctx, r, book, entry.Chapter); err != nil {
+				return scheduler.StageResult{}, err
+			}
+		}
 		switch entry.Action {
 		case qa.ActionRetranscribe:
 			ok, rerr := e.retranscribeChapter(ctx, r, setup, book, durations[entry.Chapter], entry.Chapter)
@@ -2318,9 +2326,8 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 		}
 	}
 	if durationSec <= 0 {
-		durationSec = e.flacLength(ctx, book.WorkDir, chapter)
-		if err := ctx.Err(); err != nil {
-			return false, err // stopped, not a FLAC that can't be measured
+		if durationSec, err = e.flacLength(ctx, book.WorkDir, chapter); err != nil {
+			return false, err
 		}
 	}
 	freshDir := filepath.Join(book.WorkDir, repair.RetranscribeDir)
@@ -2429,8 +2436,8 @@ func (e *Executor) readChapterTranscript(stage, workDir string, chapter int) (tr
 	}
 	missing := errors.Is(oerr, os.ErrNotExist)
 	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
-	complete := err == nil && transcript.Complete(raw)
-	if missing && !complete && (err == nil || errors.Is(err, os.ErrNotExist)) {
+	lost := rawLost(raw, err)
+	if missing && lost {
 		return transcript.Transcript{}, false, nil
 	}
 	fail := func(err error) (transcript.Transcript, bool, error) {
@@ -2445,7 +2452,7 @@ func (e *Executor) readChapterTranscript(stage, workDir string, chapter int) (tr
 	}
 	// A raw the asr stage would transcribe again can normalize to a short or empty
 	// original, which a worse fresh run would beat.
-	if !complete {
+	if lost {
 		return fail(fmt.Errorf("chapter %d raw is incomplete", chapter))
 	}
 	if missing {
@@ -2554,32 +2561,12 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 		}
 		return os.ReadFile(filepath.Join(outDir, asr.RawOutputName(clipPath))) //nolint:gosec // path derives from the book's work dir
 	}
-	// A length the manifest hasn't is measured: a tail located from an end of 0 is cut as
-	// the first seconds of the chapter, which the splice would put in place of all of it.
-	if req.ChapterEnd <= 0 {
-		if req.ChapterEnd = e.flacLength(ctx, book.WorkDir, chapter); req.ChapterEnd <= 0 {
-			req.ChapterEnd = transcript.LastEnd(origT)
-		}
-		if err := ctx.Err(); err != nil {
-			return repair.ClipResult{Chapter: chapter}, err // stopped, not a FLAC that can't be measured
-		}
-	}
-	// Clamp an over-long agent window to the chapter end: an end past EOF would leave an
-	// empty tail (no segment starts after it) and silently turn the interior splice into a
-	// tail-to-EOF one, discarding real narration the agent meant to keep. A degenerate
-	// clamped window (end <= start) surfaces as the ClipAndSpliceWindow validation error
-	// rather than a bad splice.
-	if req.ChapterEnd > 0 {
-		req.EndOverrideSec = min(req.EndOverrideSec, req.ChapterEnd)
-	}
 	req.WorkDir = book.WorkDir
 	req.Chapter = chapter
 	req.Transcript = origT
 	req.Cut = func(ctx context.Context, src, dst string, start, dur float64) error {
-		if e.clipCutter == nil && !fsutil.IsFile(src) {
-			if err := e.resplitChapter(ctx, r, book, chapter); err != nil {
-				return err
-			}
+		if err := e.clipSource(ctx, r, book, chapter); err != nil {
+			return err
 		}
 		return cut(ctx, src, dst, start, dur)
 	}
@@ -2602,6 +2589,34 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 	return res, nil
 }
 
+// clipSource cuts again the FLAC a clip is cut from where a purge took it (a test's
+// cutter needs none).
+func (e *Executor) clipSource(ctx context.Context, r scheduler.StageReport, book store.Book, chapter int) error {
+	if e.clipCutter != nil || fsutil.IsFile(filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(chapter))) {
+		return nil
+	}
+	return e.resplitChapter(ctx, r, book, chapter)
+}
+
+// clipEnd is the end of a chapter the manifest has no length for, as a clip repair needs
+// it: its FLAC's length, else its transcript's last end. A tail located from an end of 0
+// is cut as the chapter's first seconds, which the splice would put in place of all of it.
+// It is 0 for a lost chapter, which clipChapter fails on.
+func (e *Executor) clipEnd(ctx context.Context, r scheduler.StageReport, book store.Book, chapter int) (float64, error) {
+	origT, found, err := e.readChapterTranscript("retranscribing", book.WorkDir, chapter)
+	if err != nil || !found {
+		return 0, err
+	}
+	if err := e.clipSource(ctx, r, book, chapter); err != nil {
+		return 0, err
+	}
+	end, err := e.flacLength(ctx, book.WorkDir, chapter)
+	if err == nil && end <= 0 {
+		end = transcript.LastEnd(origT)
+	}
+	return end, err
+}
+
 // tailClipChapter is the thin tail-repair wrapper over clipChapter: locate the tail loop,
 // cut+re-transcribe the window prompt-free, adjudicate, splice unless the clip re-
 // degenerated. startOverrideSec, when > 0, is the agent-supplied window start (from the
@@ -2619,6 +2634,14 @@ func (e *Executor) tailClipChapter(ctx context.Context, r scheduler.StageReport,
 // window comes from the plan entry's clip_start_sec/clip_end_sec (Validate guarantees
 // start>0 and end>start). chapterEnd rides on the request for parity with the tail path.
 func (e *Executor) midClipChapter(ctx context.Context, r scheduler.StageReport, setup ASRSetup, cut repair.ClipCutter, book store.Book, chapterEnd float64, chapter int, startSec, endSec float64, verdicts map[int]repair.TailVerdict) (repair.ClipResult, error) {
+	// Clamp an over-long agent window to the chapter end: an endSec past EOF would leave an
+	// empty tail (no segment starts after it) and silently turn the interior splice into a
+	// tail-to-EOF one, discarding real narration the agent meant to keep. A degenerate
+	// clamped window (end <= start) surfaces as the ClipAndSpliceWindow validation error
+	// rather than a bad splice.
+	if chapterEnd > 0 && endSec > chapterEnd {
+		endSec = chapterEnd
+	}
 	return e.clipChapter(ctx, r, setup, cut, book, chapter, verdicts, "mid-clip",
 		repair.ClipSpliceRequest{ChapterEnd: chapterEnd, StartOverrideSec: startSec, EndOverrideSec: endSec},
 		repair.ClipAndSpliceWindow)

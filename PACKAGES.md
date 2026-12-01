@@ -1235,7 +1235,7 @@ internal/
             version), composes the timeline from the manifest (files style by
             Rel(manifest.Source, file), the single-file styles by start), reads
             transcripts-json/ only (readChapterTranscript, below: a missing or unreadable
-            chapter is rebuilt from the raw; a missing one with no complete raw is skipped),
+            chapter is rebuilt from the raw; a missing one with no complete raw fails it),
             cuts again every chapter FLAC a purge took (splitWithRetries on the manifest),
             opens the EPUB (its sentences as the job's
             refusals), aligns, heals (the windows: HealWindows' plus tail_verdicts' plus
@@ -1269,9 +1269,12 @@ internal/
             transcript and no complete raw; a silent one has a raw) it fails, naming
             every one (bridge#165), and so does readalong_aligning; sanitizing takes no
             incomplete raw as a source. A chapter the manifest has no length for is
-            swept, re-run and clipped by its FLAC's (ProbeLength; a stop while it runs
+            swept, re-run and clipped by its FLAC's (flacLength; a stop while it runs
             stops the stage), else by the transcripts' last end (qa.loadChapters,
-            repair.adoptLength, clipChapter). inspect for goal
+            repair.adoptLength, clipEnd). A clip's is measured before the dispatch
+            pre-check, and it and a re-run cut a purged FLAC again first. inspectFiles
+            stopped while it measures fails with the stop (it left every file after it
+            a length of 0). inspect for goal
             readalong uses InspectWith(WindowUnusable) and fails
             ErrReadalongNoLength for a marker file it can't window.
             TranscriptionContinuable now covers files and markers manifests too
@@ -4719,7 +4722,8 @@ internal/
             at readalong_aligning) -> readalong_aligning, goal kept; a read-along done or stopped at aligning ->
             aligning; transcribed but not repaired (chapters done; stopped from
             sanitizing to retranscribing) -> sanitizing, goal readalong; stopped at asr,
-            or any of those with a chapter lost, and TranscriptionContinuable ->
+            at splitting on its way back there (pipeline.RawKept), or any of those with
+            a chapter lost, and TranscriptionContinuable ->
             splitting, goal readalong; a finished whole run swept, with a chapter lost or
             with other audio -> inspecting, goal readalong, what is left of its
             transcripts purged first, its notes kept (a read-along with a fact

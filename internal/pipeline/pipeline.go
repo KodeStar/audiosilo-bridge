@@ -1205,9 +1205,9 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 // swept again (readChapterTranscript: a continued run reaches this stage without
 // sanitizing first). A LOST chapter (neither its transcript nor a complete raw, see
 // TranscriptsLost) fails the stage: qa.Run would leave it out and the book finish
-// without it. The detectors are fast and fully in-memory, so
-// only what comes before them (the rebuild of missing chapters, the measuring) checks ctx.
-// No scratch accounting: the two reports are tiny.
+// without it. The detectors are fast and fully in-memory, so only what comes before them
+// (the rebuild of missing chapters, the measuring) checks ctx. No scratch accounting: the
+// two reports are tiny.
 func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.StageReport) (scheduler.StageResult, error) {
 	if err := ctx.Err(); err != nil {
 		return scheduler.StageResult{}, err
@@ -1243,14 +1243,12 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 	}
 	durations := chapterDurations(manifest.Chapters)
 	for ch, d := range durations {
-		if d <= 0 {
-			durations[ch] = e.flacLength(ctx, book.WorkDir, ch)
+		if d > 0 {
+			continue
 		}
-	}
-	// A stop while one was measured isn't a FLAC that can't be: the sweep would go on by
-	// the transcripts' lengths, and its sentinel keep it from measuring on the resume.
-	if err := ctx.Err(); err != nil {
-		return scheduler.StageResult{}, err
+		if durations[ch], err = e.flacLength(ctx, book.WorkDir, ch); err != nil {
+			return scheduler.StageResult{}, err
+		}
 	}
 	in := qa.Input{WorkDir: book.WorkDir, Durations: durations}
 	rep, err := qa.Run(in)
@@ -1314,18 +1312,19 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 	return result, nil
 }
 
-// flacLength is the length of a chapter's FLAC by ffprobe, 0 when it can't be had (or
-// ctx ended).
-func (e *Executor) flacLength(ctx context.Context, workDir string, chapter int) float64 {
+// flacLength is the length of a chapter's FLAC by ffprobe, 0 when it can't be had. A
+// stop meanwhile is an error, never a FLAC that can't be measured: the stage would go on
+// by the transcripts' lengths, and its sentinel keep it from measuring on the resume.
+func (e *Executor) flacLength(ctx context.Context, workDir string, chapter int) (float64, error) {
 	flac := filepath.Join(workDir, audio.ChaptersDir, audio.ChapterFileName(chapter))
 	if !fsutil.IsFile(flac) {
-		return 0
+		return 0, nil
 	}
 	_, ffprobe := e.ensureTools()
 	if ffprobe == "" {
-		return 0
+		return 0, nil
 	}
-	return audio.ProbeLength(ctx, ffprobe, flac)
+	return audio.ProbeLength(ctx, ffprobe, flac), ctx.Err()
 }
 
 // lostChaptersErr fails a stage on the chapters it can't go on without.
@@ -1343,9 +1342,14 @@ func TranscriptsLost(workDir string) bool {
 		if _, err := os.Stat(filepath.Join(workDir, transcript.JSONDir, transcript.JSONName(c.Chapter))); !errors.Is(err, os.ErrNotExist) {
 			return false
 		}
-		raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(c.Chapter))) //nolint:gosec // path derives from the book's work dir
-		return errors.Is(err, os.ErrNotExist) || (err == nil && !transcript.Complete(raw))
+		return rawLost(os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(c.Chapter)))) //nolint:gosec // path derives from the book's work dir
 	})
+}
+
+// rawLost reports whether a raw as read (raw, err) is gone or incomplete, no source for
+// its chapter's transcript. One that can't be read just now may be whole.
+func rawLost(raw []byte, err error) bool {
+	return errors.Is(err, os.ErrNotExist) || (err == nil && !transcript.Complete(raw))
 }
 
 // accountScratch re-walks the work dir once and records its on-disk size, so the

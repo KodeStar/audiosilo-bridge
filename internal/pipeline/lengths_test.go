@@ -13,6 +13,7 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/execfile"
 	"github.com/kodestar/audiosilo-bridge/internal/qa"
+	"github.com/kodestar/audiosilo-bridge/internal/repair"
 	"github.com/kodestar/audiosilo-bridge/internal/scheduler"
 	"github.com/kodestar/audiosilo-bridge/internal/state"
 	"github.com/kodestar/audiosilo-bridge/internal/store"
@@ -177,6 +178,75 @@ func TestClipAChapterWithNoLength(t *testing.T) {
 			text, err := os.ReadFile(filepath.Join(work, transcript.RepairedDir, transcript.TextName(2))) //nolint:gosec // test path
 			if err != nil || (tc.plan.Action == qa.ActionTailClip && !strings.Contains(string(text), "alpha bravo")) {
 				t.Errorf("repaired text %q (%v), want its start kept", text, err)
+			}
+		})
+	}
+}
+
+// TestClipOfAPurgedChapterWithNoLength: the FLAC a purge took is cut again before it is
+// measured, so the clip runs to its end, not to where the transcript stopped.
+func TestClipOfAPurgedChapterWithNoLength(t *testing.T) {
+	book, ffmpeg := lostFixture(t, 2)
+	work := book.WorkDir
+	m, err := audio.ReadManifest(work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.Chapters[1].Duration = 0
+	writeManifestStruct(t, work, m)
+	loop, _ := tailLoopTranscript(2)
+	seedNormalized(t, work, loop)
+	seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionTailClip, Reason: "loop"})
+	purgeFLACs(t, work)
+	exe := NewExecutor(Config{DataDir: t.TempDir(), FFmpeg: ffmpeg, FFprobe: fakeProbe(t), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
+	if _, err := exe.Execute(t.Context(), book, state.Retranscribing, scheduler.StageReport{}); err != nil {
+		t.Fatal(err)
+	}
+	v, err := repair.TailVerdictsByChapter(work)
+	if end := v[2].ClipStart + v[2].ClipSecs; err != nil || end != 60 {
+		t.Errorf("clipped to %v s (%v), want the FLAC's 60", end, err)
+	}
+}
+
+// TestClipWindowPastAMeasuredEnd: a window past the end a chapter was measured to is
+// refused as one past the manifest's is, naming the action and before the chapter's
+// repaired and corrected text is dropped for a retry that cuts nothing.
+func TestClipWindowPastAMeasuredEnd(t *testing.T) {
+	for _, plan := range []qa.PlanEntry{
+		{Chapter: 2, Action: qa.ActionTailClip, Reason: "loop", ClipStartSec: 500},
+		{Chapter: 2, Action: qa.ActionMidClip, Reason: "loop", ClipStartSec: 500, ClipEndSec: 520},
+	} {
+		t.Run(string(plan.Action), func(t *testing.T) {
+			work := t.TempDir()
+			writeQAManifest(t, work, map[int]float64{2: 0})
+			loop, _ := tailLoopTranscript(2)
+			seedNormalized(t, work, loop)
+			seedFLACs(t, work, 2)
+			seedPlan(t, work, plan)
+			if err := transcript.WriteText(filepath.Join(work, transcript.RepairedDir), 2, "repaired"); err != nil {
+				t.Fatal(err)
+			}
+			if err := repair.MergeTailVerdict(work, repair.TailVerdict{Chapter: 2, ClipStart: 12, ClipSecs: 48, Verdict: repair.VerdictBenign, DecodeTag: "legacy"}); err != nil {
+				t.Fatal(err)
+			}
+			exe := NewExecutor(Config{DataDir: t.TempDir(), FFprobe: fakeProbe(t), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
+			exe.clipCutter = func(context.Context, string, string, float64, float64) error {
+				t.Error("cut a window past the chapter's end")
+				return nil
+			}
+			var notes []string
+			res, err := exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work}, state.Retranscribing, scheduler.StageReport{Note: func(n string) { notes = append(notes, n) }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRetranscribeMetrics(t, res.Metrics, map[string]int{"clips_unlocatable": 1})
+			if !slices.ContainsFunc(notes, func(n string) bool {
+				return strings.HasPrefix(n, string(plan.Action)+" clip_start_sec 500.0 is out of range for chapter 2 (60.0s)")
+			}) {
+				t.Errorf("notes = %q, want the window refused", notes)
+			}
+			if !fileExists(filepath.Join(work, transcript.RepairedDir, transcript.TextName(2))) {
+				t.Error("the repaired text was dropped")
 			}
 		})
 	}
