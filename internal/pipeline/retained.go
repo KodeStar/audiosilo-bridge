@@ -167,11 +167,17 @@ func (e *Executor) markLegacyPartial(workDir string, chapter int, outcome repair
 	// original write order as well as an exact normalized match.
 	// The fresh copy is read only for a raw that isn't complete: every chapter a
 	// current adoption replaced has a complete raw, and each QA sweep comes here.
-	_, ferr := os.Stat(freshPath)
+	fi, ferr := os.Stat(freshPath)
 	if ferr != nil && (!adopted || !errors.Is(ferr, os.ErrNotExist)) {
 		return false
 	}
 	rawPath := filepath.Join(workDir, transcript.RawDir, name)
+	// A retained copy of another size (a kept or cut-short re-run) can't match, so
+	// the raw is not read for it.
+	ri, err := os.Stat(rawPath)
+	if err != nil || (ferr == nil && ri.Size() != fi.Size()) {
+		return false
+	}
 	raw, err := os.ReadFile(rawPath) //nolint:gosec // the chapter's immutable raw
 	if err != nil || transcript.Complete(raw) {
 		return false
@@ -188,9 +194,8 @@ func (e *Executor) markLegacyPartial(workDir string, chapter int, outcome repair
 		return false
 	}
 	if ferr != nil {
-		ri, rerr := os.Stat(rawPath)
 		ji, jerr := os.Stat(filepath.Join(jsonDir, transcript.JSONName(chapter)))
-		if rerr != nil || jerr != nil || ri.ModTime().After(ji.ModTime()) {
+		if jerr != nil || ri.ModTime().After(ji.ModTime()) {
 			return false
 		}
 	}
