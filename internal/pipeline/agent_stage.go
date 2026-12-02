@@ -1289,7 +1289,8 @@ const maxQARounds = 5
 
 // qaAdjudicate hands the QA sweep's findings to the agent, which writes a qa_plan.json
 // dispositioning every flagged chapter (retranscribe / tail_clip / accept). It caps at
-// maxQARounds (a plan that keeps re-queuing does not converge), stages only the flagged
+// maxQARounds (a plan that keeps re-queuing does not converge; a round that only accepts,
+// an incomplete repair among them, runs past it), stages only the flagged
 // chapters' transcripts, validates the plan against the report, and reports
 // RetranscribeNeeded so the state machine branches to retranscribing or
 // spelling_research.
@@ -1367,8 +1368,11 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 	// move the book. When we DO park, delete the marker so a user Retry gets a fresh loop
 	// (see the done==0 reset above - cleared on both, so a Retry never inherits it).
 	// A round that only accepts, an incomplete decode among them, runs no agent and ends
-	// the loop, so the stall guard has nothing to save there.
-	if !acceptOnly && retranscribeStalledCount(book.WorkDir) >= 2 {
+	// the loop, so the stall guard has nothing to save there. It clears the marker as a
+	// park does, so nothing after the loop inherits a count it skipped.
+	if acceptOnly {
+		_ = os.Remove(retranscribeStalledPath(book.WorkDir))
+	} else if retranscribeStalledCount(book.WorkDir) >= 2 {
 		stuck := qaStalledEntries(book.WorkDir)
 		_ = os.Remove(retranscribeStalledPath(book.WorkDir))
 		return scheduler.StageResult{}, scheduler.ParkWithCode(state.ParkQANoConverge, qaStalledMsg(stuck))

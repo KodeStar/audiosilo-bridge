@@ -2195,6 +2195,10 @@ func TestQAAdjudicateAcceptsIncompleteRepair(t *testing.T) {
 				if err != nil || len(plan.Entries) != len(flagged) || plan.Entries[0].Chapter != 2 || plan.Entries[0].Action != qa.ActionAccept || plan.Entries[0].Reason != autoAcceptIncompleteReason {
 					t.Errorf("plan = %+v, %v, want chapter 2 accepted", plan, err)
 				}
+				// The loop ends here, so no stall count outlives it.
+				if n := retranscribeStalledCount(work); n != 0 {
+					t.Errorf("stall count after an accept-only round = %d, want 0", n)
+				}
 			}
 			if got := IncompleteRepairWarning(work); got != tc.warning {
 				t.Errorf("warning = %q, want %q", got, tc.warning)

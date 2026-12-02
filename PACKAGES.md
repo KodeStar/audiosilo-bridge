@@ -884,7 +884,8 @@ internal/
             relocates its clip_start), so the fingerprint changed every round, the fixed
             point never fired, and the book burned its whole round budget (~$1.5/round). The
             marker is DELETED on ANY qa_adjudicating park (the stall park and the round-cap
-            park) and on the done==0 reset (a Retry/purge-rewind must not inherit a stale
+            park), on a round that only accepts (it ends the loop), and on the done==0 reset
+            (a Retry/purge-rewind must not inherit a stale
             marker), so a Retry always gets exactly ONE fresh agent round before it can
             re-park. A mid_clip splice increments spliced (it reuses the tail buckets), so
             an interior repair counts as progress too, as does a clip that came back
