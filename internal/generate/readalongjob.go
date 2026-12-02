@@ -542,11 +542,17 @@ func (h *Handler) finishReadalong(ctx context.Context, r *run, b store.Book) (an
 	if err != nil {
 		rep = pipeline.ReadalongReport{} // the map can be used without the optional report
 	}
-	if m.Coverage.Text < minReadalongCoverage {
+	// Published or refused on the read body's coverage, as before lost text was
+	// counted: the map and the result carry the coverage that counts it.
+	decide := m.Coverage.Text
+	if rep.BodyCoverage != nil {
+		decide = *rep.BodyCoverage
+	}
+	if decide < minReadalongCoverage {
 		if rep.Warning != "" {
-			return readalongRefusal{Warning: rep.Warning}, errNoMatch(m.Coverage.Text)
+			return readalongRefusal{Warning: rep.Warning}, errNoMatch(decide)
 		}
-		return nil, errNoMatch(m.Coverage.Text)
+		return nil, errNoMatch(decide)
 	}
 	if len(raw) > readalong.MaxMapBytes {
 		return nil, readalong.ErrMapTooBig

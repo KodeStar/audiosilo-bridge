@@ -446,7 +446,9 @@ internal/
             missing or partial transcript also counts the unaligned text before the
             first when it plays before that sentence's chapter, and after the last
             when at or after the last's (one between is inside the body already; a
-            partial one loses only its end).
+            partial one loses only its end). The map and the report carry that
+            figure; the publish decision uses the report's body_coverage, the body
+            alone (TextCoverage with nothing lost).
             workdir.go names the stage's work-dir files (readalong/request.json,
             words.json, heal/, map.json, align_report.json) so scratch can
             name them too. testdata/alice.readalong.json is a regenerated spike map.
@@ -4767,8 +4769,9 @@ internal/
             latestGenerated skips it (no notes). A generate job never continues a
             read-along transcribed in windows (its chapters were never found). The request is written
             before the book goes on, and again (readalongAsk) when a resumed run first
-            looks or the server moved the job with its book. At done: the map under 50%
-            text coverage fails ("the ebook and the narration don't match: N% lined
+            looks or the server moved the job with its book. At done: under 50% body
+            coverage (the report's body_coverage, else the map's text coverage) it
+            fails ("the ebook and the narration don't match: N% lined
             up", words the server's console matches; the report's lost-chapter
             warning, when present, is the failed job's result {warning}, shown on
             the Jobs tab), an ebook whose sha256 now differs from the map's fails ("the ebook

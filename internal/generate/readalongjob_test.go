@@ -516,37 +516,43 @@ func TestReadalongReusesTheEarlierRun(t *testing.T) {
 }
 
 // Asking again after a failed sweep resumes at sanitizing. Each EPUB sentence
-// has 54 characters, and the chapter not lost has the final sentence's words. The
-// unaligned front matter counts against coverage only when the lost chapter plays
-// first (it may be that chapter's narration), never beside a whole chapter.
+// has 54 characters, and the chapter not lost has the final sentence's words
+// (and the first's, where given). The map's coverage counts the unaligned front
+// matter when the lost chapter plays first (it may be that chapter's narration),
+// never beside a whole chapter. The book is published or refused on the read
+// body's coverage alone, as before lost text was counted, with main's words.
 func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
 	warning := func(ch int) string { return fmt.Sprintf("The full transcript was unavailable for chapter %d.", ch) }
 	const lead = "Storm clouds gathered over distant fields at daybreak. "
 	const more = "Small boats bobbed on still water below a wooden pier. "
+	const gulls = "Quiet gulls circled high above the harbour at sunrise. "
+	const first = "A tall lighthouse kept watch over the rocky coastline. "
+	const sentence = "The last train pulled into the station after midnight."
 	for _, tc := range []struct {
-		name, prefix  string
-		lost          int // the chapter without the words
-		lostRaw, want string
-		coverage      float64
+		name, prefix, opening string // opening: the first sentence's words, also spoken
+		lost                  int    // the chapter without the words
+		lostRaw, want         string
+		coverage, body        float64
 	}{
-		{"missing chapter, all words aligned", "", 2, "", warning(2), 1},
-		{"missing first chapter, exactly half aligned", lead, 1, "", warning(1), 0.5},
-		{"partial first chapter, exactly half aligned", lead, 1, `{"segments":[{"text":"Last words"}]}`, warning(1), 0.5},
-		{"missing first chapter, under half aligned", lead + more, 1, "", warning(1), 0.3333},
-		{"missing last chapter, unread front matter", lead + more, 2, "", warning(2), 1},
-		{"complete silent chapter, unread front matter", lead + more, 1, `{"text":"","segments":[]}`, "", 1},
+		{"missing chapter, all words aligned", "", "", 2, "", warning(2), 1, 1},
+		{"missing first chapter, exactly half aligned", lead, "", 1, "", warning(1), 0.5, 1},
+		{"partial first chapter, exactly half aligned", lead, "", 1, `{"segments":[{"text":"Last words"}]}`, warning(1), 0.5, 1},
+		{"missing first chapter, under half aligned, published", lead + more, "", 1, "", warning(1), 0.3333, 1},
+		{"missing last chapter, unread front matter", lead + more, "", 2, "", warning(2), 1, 1},
+		{"complete silent chapter, unread front matter", lead + more, "", 1, `{"text":"","segments":[]}`, "", 1, 1},
+		{"missing first chapter, body under half, refused", first + lead + more + gulls, first, 1, "", warning(1), 0.4, 0.4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			hr := readalongHarness(t)
-			const sentence = "The last train pulled into the station after midnight."
 			mustWrite(t, filepath.Join(hr.root, "Author", "Book", "Book.epub"), string(epubBytes(t, tc.prefix+sentence, false)))
 			old := seedEarlier(hr, state.GoalReadalong, state.QASweep, string(state.StatusFailed))
 			if err := os.RemoveAll(filepath.Join(old.WorkDir, transcript.JSONDir)); err != nil {
 				t.Fatal(err)
 			}
-			seg := transcript.Segment{Text: sentence, End: 9}
-			for i, word := range strings.Fields(sentence) {
+			spoken := tc.opening + sentence
+			seg := transcript.Segment{Text: spoken, End: 30}
+			for i, word := range strings.Fields(spoken) {
 				seg.Words = append(seg.Words, transcript.Word{W: word, Start: float64(i), End: float64(i + 1)})
 			}
 			raw, err := transcript.EncodeOpenAI(transcript.Transcript{Segments: []transcript.Segment{seg}})
@@ -571,16 +577,16 @@ func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
 			hr.srv.addKind(210, ReadalongKind, "Author/Book", `{}`)
 			stop := hr.runner(hr.h, hr.h.ReadalongJob())
 			defer stop()
-			// main's words exactly: the server's console matches them.
-			const refused = "the ebook and the narration don't match: 33% lined up"
-			if tc.coverage < 0.5 {
+			// main's words for the body's coverage: the server's console matches them.
+			refused := fmt.Sprintf("the ebook and the narration don't match: %d%% lined up", int(100*tc.body))
+			if tc.body < 0.5 {
 				hr.failedWith(210, refused)
 			} else {
 				waitDone(hr, 210)
 			}
 			rep, err := pipeline.ReadReadalongReport(old.WorkDir)
-			if err != nil || rep.Coverage.Text != tc.coverage || rep.FirstPassCoverage != tc.coverage {
-				t.Fatalf("alignment report = %+v, %v, want coverage %g on both passes", rep, err, tc.coverage)
+			if err != nil || rep.Coverage.Text != tc.coverage || rep.FirstPassCoverage != tc.coverage || rep.BodyCoverage == nil || *rep.BodyCoverage != tc.body {
+				t.Fatalf("alignment report = %+v, %v, want coverage %g on both passes, body %g", rep, err, tc.coverage, tc.body)
 			}
 			local, err := hr.db.GetServerJob(t.Context(), 210)
 			if err != nil {
@@ -588,7 +594,7 @@ func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
 			}
 			_, reported := hr.srv.final(210)
 			mapPath := filepath.Join(hr.root, "Author", "Book", AttachDir, readalongName)
-			if tc.coverage < 0.5 {
+			if tc.body < 0.5 {
 				if reported.Error == nil || *reported.Error != refused || local.Error != refused {
 					t.Errorf("refusal on server = %v, Bridge = %q, want %q", reported.Error, local.Error, refused)
 				}

@@ -145,6 +145,11 @@ type ReadalongReport struct {
 	EbookSHA256       string              `json:"ebook_sha256"`
 	Resplit           int                 `json:"resplit"`
 	Warning           string              `json:"warning,omitempty"`
+	// BodyCoverage is the final pass's text coverage over the read body alone
+	// (lost chapters not counted at the ends): the publish decision's figure, so
+	// lost text never refuses a book it wouldn't otherwise. Absent in a report
+	// from before it, whose map's coverage.text is that figure.
+	BodyCoverage *float64 `json:"body_coverage,omitempty"`
 }
 
 // ReadalongMap reads the book's map as the stage wrote it: the file's bytes (what
@@ -325,6 +330,8 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		return scheduler.StageResult{}, err
 	}
 	rep.Coverage = m.Coverage
+	body := readalong.TextCoverage(res, tl, nil)
+	rep.BodyCoverage = &body
 	rep.Sentences, rep.AlignedSentences = res.Sentences, res.AlignedSentences
 	rep.Sections, rep.Spans, rep.AudioGaps = len(m.Sections), m.Spans(), len(m.AudioGaps)
 	if err := fsutil.WriteFileAtomic(filepath.Join(book.WorkDir, readalong.MapPath), raw, 0o644); err != nil {
