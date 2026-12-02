@@ -739,6 +739,64 @@ func TestTailClipUpgradeClearsLegacyLayersBeforeFailedRetry(t *testing.T) {
 	}
 }
 
+// An upgrade attempt that fails before a complete clip raw (a cut error, or a stop
+// during a decode that came back cut short) keeps the legacy layers for the next
+// attempt, and a stop is never recorded as an incomplete clip.
+func TestTailClipUpgradeKeepsLegacyLayersOnFailedAttempt(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop bool // the decode comes back cut short after a stop, else the cut fails
+	}{
+		{"cut fails", false},
+		{"stopped decode", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			orig := transcript.Transcript{Schema: transcript.Schema, Chapter: 2, Segments: []transcript.Segment{{ID: 0, Start: 0, End: 10, Text: " original"}}}
+			seedNormalized(t, work, orig)
+			for _, dir := range []string{transcript.RepairedDir, spelling.CorrectedDir} {
+				if err := transcript.WriteText(filepath.Join(work, dir), 2, "legacy "+dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			legacy := repair.TailVerdict{Chapter: 2, Verdict: repair.VerdictBenign, DecodeTag: retranscribeDecodeTag}
+			if err := repair.MergeTailVerdict(work, legacy); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(work, repair.ClipsDir), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			exe := NewExecutor(Config{})
+			cut := func(context.Context, string, string, float64, float64) error { return nil }
+			setup := ASRSetup{Backend: freshRawBackend{newFakeBackend(), `{"segments":[]}`}}
+			res, err := exe.clipChapter(ctx, scheduler.StageReport{}, setup, cut, store.Book{ID: 1, WorkDir: work}, 2, map[int]repair.TailVerdict{2: legacy}, "tail-clip",
+				repair.ClipSpliceRequest{ChapterEnd: 10},
+				func(ctx context.Context, req repair.ClipSpliceRequest) (repair.ClipResult, error) {
+					if !tc.stop {
+						return repair.ClipResult{Chapter: 2}, errors.New("cut failed")
+					}
+					cancel()
+					_, err := req.Transcribe(ctx, "t002.flac")
+					return repair.ClipResult{Chapter: 2}, err
+				})
+			if err == nil || res.Incomplete {
+				t.Fatalf("result = %+v, %v, want the failed attempt's error", res, err)
+			}
+			if tc.stop && !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want the stop", err)
+			}
+			for _, dir := range []string{transcript.RepairedDir, spelling.CorrectedDir} {
+				got, rerr := os.ReadFile(filepath.Join(work, dir, transcript.TextName(2)))
+				if rerr != nil || string(got) != "legacy "+dir+"\n" {
+					t.Errorf("%s = %q, %v, want the legacy layer kept", dir, got, rerr)
+				}
+			}
+		})
+	}
+}
+
 // midSegLoopTranscript builds a 4-segment chapter (A[0-10], B[10-20], C[20-30], D[30-40])
 // with an interior loop in B+C and clean edges A/D, so a mid_clip window [12,28] snaps to
 // [10,30] and splices the fresh window between the intact head and tail.

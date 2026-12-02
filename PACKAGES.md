@@ -1274,7 +1274,8 @@ internal/
             job's warning names it (IncompleteRepairWarning, joined to the lost-text
             warning on generate and read-along results). Tail and mid clips must pass
             the same completeness check before a splice or cleanup of old text.
-            A short clip records "incomplete" and keeps the existing layers. QA
+            A short clip records "incomplete" and keeps the existing layers, as does
+            an attempt that fails or is stopped first (a stop is never "incomplete"). QA
             accepts the chapter for the rest of the run and the job warning names it;
             the first QA round after the rounds start again (a Retry after a
             round-cap park, or a rewind that supersedes the QA rounds) drops that

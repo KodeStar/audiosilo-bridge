@@ -2733,13 +2733,18 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 	req.DecodeTag = decodeTag
 	res, err := splice(ctx, req)
 	if errors.Is(err, errIncompleteClip) {
+		// A stop during the decode is a pause, not an outcome to accept the chapter on.
+		if ctx.Err() != nil {
+			return repair.ClipResult{Chapter: chapter}, ctx.Err()
+		}
 		if r.Note != nil {
 			r.Note(fmt.Sprintf("%s transcription came back incomplete for chapter %d, so the chapter was kept", label, chapter))
 		}
 		return repair.ClipResult{Chapter: chapter, Incomplete: true}, nil
 	}
-	if obsolete && !res.Spliced {
-		// A no-op can return without decoding the window.
+	if obsolete && !res.Spliced && err == nil {
+		// A no-op can return without decoding the window. A failed attempt (a stop,
+		// a cut or decode error) keeps the layers for the next one to decide.
 		removeChapterDerived(book.WorkDir, chapter)
 	}
 	if err != nil {
