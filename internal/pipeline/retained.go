@@ -15,7 +15,6 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
 	"github.com/kodestar/audiosilo-bridge/internal/qa"
 	"github.com/kodestar/audiosilo-bridge/internal/repair"
-	"github.com/kodestar/audiosilo-bridge/internal/spelling"
 	"github.com/kodestar/audiosilo-bridge/internal/transcript"
 )
 
@@ -139,18 +138,17 @@ func restorePartialChapter(workDir string, prov asrProvenance, chapter int, tr t
 	if err != nil || !found || full.FromIncompleteRaw {
 		return tr, nil
 	}
-	// Keep the preferred text until the new base text is on disk. Leave the
-	// partial mark in place while a stale preferred layer is still present.
-	name := transcript.TextName(chapter)
+	// Keep the preferred text until the new base text is on disk. A stale
+	// preferred layer that cannot be removed leaves the partial mark in place
+	// (no error: the chapter goes on as partial and a later run restores it).
 	if err := transcript.WriteText(filepath.Join(workDir, transcript.TextDir), chapter, transcript.PlainText(full)); err != nil {
 		return tr, err
 	}
-	for _, dir := range []string{transcript.RepairedDir, spelling.CorrectedDir} {
-		if err := os.Remove(filepath.Join(workDir, dir, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return tr, nil
-		}
+	if removeChapterDerived(workDir, chapter) != nil {
+		return tr, nil
 	}
-	if err := transcript.WriteNormalized(filepath.Join(workDir, transcript.JSONDir), full); err != nil {
+	// The shared writer commits the JSON last (the text it writes again is the same).
+	if err := writeChapterLayers(workDir, full); err != nil {
 		return tr, err
 	}
 	return full, nil
@@ -163,12 +161,16 @@ func (e *Executor) markLegacyPartial(workDir string, chapter int, outcome repair
 	name := transcript.RawName(chapter)
 	freshPath := filepath.Join(workDir, repair.RetranscribeDir, name)
 	adopted := outcome.Action == string(qa.ActionRetranscribe) && outcome.Outcome == outcomeAdopted
-	if !adopted && !fsutil.IsFile(freshPath) {
+	// A raw damaged after the transcript was written cannot establish its
+	// origin. Without the fresh copy, require the recorded adoption and the
+	// original write order as well as an exact normalized match.
+	fresh, ferr := os.ReadFile(freshPath) //nolint:gosec // the chapter's repair scratch
+	if ferr != nil && (!adopted || !errors.Is(ferr, os.ErrNotExist)) {
 		return false
 	}
 	rawPath := filepath.Join(workDir, transcript.RawDir, name)
 	raw, err := os.ReadFile(rawPath) //nolint:gosec // the chapter's immutable raw
-	if err != nil || transcript.Complete(raw) {
+	if err != nil || (ferr == nil && !bytes.Equal(raw, fresh)) || transcript.Complete(raw) {
 		return false
 	}
 	jsonDir := filepath.Join(workDir, transcript.JSONDir)
@@ -176,18 +178,7 @@ func (e *Executor) markLegacyPartial(workDir string, chapter int, outcome repair
 	if err != nil || tr.FromIncompleteRaw || tr.Chapter != chapter {
 		return false
 	}
-	// A raw damaged after the transcript was written cannot establish its
-	// origin. Without the fresh copy, require the recorded adoption and the
-	// original write order as well as an exact normalized match.
-	fresh, err := os.ReadFile(freshPath) //nolint:gosec // the chapter's repair scratch
-	if err == nil {
-		if !bytes.Equal(raw, fresh) {
-			return false
-		}
-	} else {
-		if !adopted || !errors.Is(err, os.ErrNotExist) {
-			return false
-		}
+	if ferr != nil {
 		ri, rerr := os.Stat(rawPath)
 		ji, jerr := os.Stat(filepath.Join(jsonDir, transcript.JSONName(chapter)))
 		if rerr != nil || jerr != nil || ri.ModTime().After(ji.ModTime()) {

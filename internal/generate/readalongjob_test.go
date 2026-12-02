@@ -671,10 +671,12 @@ func TestReadalongRealignsPartialChapter(t *testing.T) {
 					raw = short
 				}
 				mustWrite(t, filepath.Join(work, transcript.RawDir, transcript.RawName(ch)), raw)
+				// Chapter 1's saved transcript always came from the short raw.
+				src := string(full)
 				if ch == 1 {
-					raw = short
+					src = short
 				}
-				tr, err := transcript.Normalize([]byte(raw), transcript.Meta{Chapter: ch})
+				tr, err := transcript.Normalize([]byte(src), transcript.Meta{Chapter: ch})
 				if err != nil {
 					t.Fatal(err)
 				}

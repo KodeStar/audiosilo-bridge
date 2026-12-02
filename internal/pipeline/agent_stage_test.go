@@ -2099,7 +2099,7 @@ func TestSetAgentConcurrency(t *testing.T) {
 // and the book finishes (a re-queue of a decode that keeps coming back cut short
 // would park it ParkQANoConverge), the chapter named in the job's warning. A kept
 // retranscribe still goes to the agent.
-func TestQAAdjudicateAcceptsIncompleteRetranscribe(t *testing.T) {
+func TestQAAdjudicateAcceptsIncompleteRepair(t *testing.T) {
 	for _, tc := range []struct {
 		action  qa.PlanAction
 		outcome string
