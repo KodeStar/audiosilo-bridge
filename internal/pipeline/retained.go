@@ -164,14 +164,22 @@ func (e *Executor) markLegacyPartial(workDir string, chapter int, outcome repair
 	// A raw damaged after the transcript was written cannot establish its
 	// origin. Without the fresh copy, require the recorded adoption and the
 	// original write order as well as an exact normalized match.
-	fresh, ferr := os.ReadFile(freshPath) //nolint:gosec // the chapter's repair scratch
+	// The fresh copy is read only for a raw that isn't complete: every chapter a
+	// current adoption replaced has a complete raw, and each QA sweep comes here.
+	_, ferr := os.Stat(freshPath)
 	if ferr != nil && (!adopted || !errors.Is(ferr, os.ErrNotExist)) {
 		return false
 	}
 	rawPath := filepath.Join(workDir, transcript.RawDir, name)
 	raw, err := os.ReadFile(rawPath) //nolint:gosec // the chapter's immutable raw
-	if err != nil || (ferr == nil && !bytes.Equal(raw, fresh)) || transcript.Complete(raw) {
+	if err != nil || transcript.Complete(raw) {
 		return false
+	}
+	if ferr == nil {
+		fresh, err := os.ReadFile(freshPath) //nolint:gosec // the chapter's repair scratch
+		if err != nil || !bytes.Equal(raw, fresh) {
+			return false
+		}
 	}
 	jsonDir := filepath.Join(workDir, transcript.JSONDir)
 	tr, err := transcript.ReadNormalized(jsonDir, chapter)
