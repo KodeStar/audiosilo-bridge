@@ -280,6 +280,7 @@ export function parseReadalongResult(r: unknown): ReadalongResult | null {
     heal_windows: typeof o.heal_windows === 'number' ? o.heal_windows : 0,
     transcribed: o.transcribed === true,
     ebook_sha256: typeof o.ebook_sha256 === 'string' ? o.ebook_sha256 : '',
+    warning: typeof o.warning === 'string' ? o.warning : undefined,
   };
 }
 

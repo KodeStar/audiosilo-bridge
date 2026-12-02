@@ -82,6 +82,7 @@ type ReadalongResult struct {
 	HealWindows int                `json:"heal_windows"`
 	Transcribed bool               `json:"transcribed"`
 	EbookSHA256 string             `json:"ebook_sha256"`
+	Warning     string             `json:"warning,omitempty"`
 }
 
 // Run checks the book as a generate job does (strictly: its library mapped and
@@ -554,6 +555,7 @@ func (h *Handler) finishReadalong(ctx context.Context, r *run, b store.Book) (an
 		Transcribed: h.transcribedForJob(ctx, r, b.ID)}
 	if rep, err := pipeline.ReadReadalongReport(b.WorkDir); err == nil {
 		res.HealWindows = rep.HealWindows
+		res.Warning = rep.Warning
 	}
 	h.doneJobs.Add(1)
 	r.rep.Progress(jobs.Progress{Step: string(state.Done), Code: jobs.SayFinished, Done: 1, Total: 1, Extra: extra})

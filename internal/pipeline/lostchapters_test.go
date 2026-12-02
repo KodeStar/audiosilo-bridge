@@ -134,8 +134,9 @@ func TestALostChapterStopsNoBook(t *testing.T) {
 	}
 }
 
-// TestReadalongAligningGoesOnWithoutALostChapter: the alignment leaves it out.
-func TestReadalongAligningGoesOnWithoutALostChapter(t *testing.T) {
+// Once one transcript is back, the sweep passes. Alignment records every chapter
+// it couldn't read, including on a later run that resumes directly at alignment.
+func TestReadalongAligningNamesLostChapters(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg not installed")
@@ -144,10 +145,25 @@ func TestReadalongAligningGoesOnWithoutALostChapter(t *testing.T) {
 	if err := os.Remove(filepath.Join(book.WorkDir, transcript.JSONDir, transcript.JSONName(1))); err != nil {
 		t.Fatal(err)
 	}
-	exe := NewExecutor(Config{DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(&healBackend{}), Fallback: scheduler.NewStubExecutor(0, 0)})
-	if _, err := exe.Execute(t.Context(), book, state.ReadalongAligning, scheduler.StageReport{}); err != nil {
+	exe := NewExecutor(Config{DB: openTestDB(t), DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(&healBackend{}), Fallback: scheduler.NewStubExecutor(0, 0)})
+	if _, err := exe.Execute(t.Context(), book, state.QASweep, scheduler.StageReport{}); err != nil {
 		t.Fatal(err)
 	}
+	checkAlignment := func(want string) {
+		t.Helper()
+		if _, err := exe.Execute(t.Context(), book, state.ReadalongAligning, scheduler.StageReport{}); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := ReadReadalongReport(book.WorkDir)
+		if err != nil || rep.Warning != "The full transcript was unavailable for "+want+"." {
+			t.Fatalf("warning = %q, want %s (%v)", rep.Warning, want, err)
+		}
+	}
+	checkAlignment("chapter 1")
+	if err := os.Remove(filepath.Join(book.WorkDir, transcript.JSONDir, transcript.JSONName(2))); err != nil {
+		t.Fatal(err)
+	}
+	checkAlignment("chapters 1, 2")
 }
 
 // TestSanitizeKeepsTheTranscriptOfAnIncompleteRaw: a raw cut short since asr never replaces
@@ -169,6 +185,9 @@ func TestSanitizeKeepsTheTranscriptOfAnIncompleteRaw(t *testing.T) {
 		tr, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), ch)
 		if err != nil || !strings.Contains(transcript.PlainText(tr), want) {
 			t.Errorf("chapter %d = %q (%v), want %q", ch, transcript.PlainText(tr), err, want)
+		}
+		if tr.FromIncompleteRaw != (ch == 2) {
+			t.Errorf("chapter %d marked as derived from an incomplete raw = %t", ch, tr.FromIncompleteRaw)
 		}
 		text, err := os.ReadFile(filepath.Join(work, transcript.TextDir, transcript.TextName(ch))) //nolint:gosec // test path
 		if err != nil || !strings.Contains(string(text), want) {

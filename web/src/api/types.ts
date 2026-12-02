@@ -337,6 +337,7 @@ export interface ReadalongResult {
   // Whether the job transcribed the book (false: an earlier run's transcript).
   transcribed: boolean;
   ebook_sha256: string;
+  warning?: string;
 }
 
 // store.ServerJob

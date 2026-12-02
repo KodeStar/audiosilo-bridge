@@ -144,6 +144,7 @@ type ReadalongReport struct {
 	Snap              readalong.SnapStats `json:"snap"`
 	EbookSHA256       string              `json:"ebook_sha256"`
 	Resplit           int                 `json:"resplit"`
+	Warning           string              `json:"warning,omitempty"`
 }
 
 // ReadalongMap reads the book's map as the stage wrote it: the file's bytes (what
@@ -221,6 +222,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	// from the raw layer, and one that can't be fails the stage with nothing cut (one
 	// with no transcript and no complete raw is left out).
 	var loops []readalong.Window
+	var lost []int
 	words := map[int][]readalong.Word{}
 	for _, c := range manifest.Chapters {
 		if err := ctx.Err(); err != nil {
@@ -229,6 +231,9 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		tr, found, err := e.readChapterTranscript("readalong_aligning", book.WorkDir, c.Chapter)
 		if err != nil {
 			return scheduler.StageResult{}, err
+		}
+		if !found || tr.FromIncompleteRaw {
+			lost = append(lost, c.Chapter)
 		}
 		if !found {
 			continue
@@ -239,6 +244,9 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 				loops = append(loops, w)
 			}
 		}
+	}
+	if len(lost) > 0 {
+		rep.Warning = "The full transcript was unavailable for " + namedChapters(lost) + "."
 	}
 
 	// The FLACs a purge took (auto-purge at done) are cut again: the heal and the

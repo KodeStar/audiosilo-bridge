@@ -1112,7 +1112,8 @@ func writeChapterLayers(workDir string, tr transcript.Transcript) error {
 // leaves none).
 func sanitizedChapter(workDir string, prov asrProvenance, chapter int) (transcript.Transcript, error) {
 	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
-	if err != nil || !transcript.Complete(raw) {
+	complete := err == nil && transcript.Complete(raw)
+	if !complete {
 		if tr, err := transcript.ReadNormalized(filepath.Join(workDir, transcript.JSONDir), chapter); err == nil {
 			return tr, nil
 		}
@@ -1120,7 +1121,9 @@ func sanitizedChapter(workDir string, prov asrProvenance, chapter int) (transcri
 	if err != nil {
 		return transcript.Transcript{}, fmt.Errorf("read chapter %d: %w", chapter, err)
 	}
-	return normalizeRaw(raw, prov, chapter)
+	tr, err := normalizeRaw(raw, prov, chapter)
+	tr.FromIncompleteRaw = !complete
+	return tr, err
 }
 
 // normalizeRaw normalizes a chapter's raw layer the way sanitize does: under the book's

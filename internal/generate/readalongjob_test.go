@@ -500,6 +500,74 @@ func TestReadalongReusesTheEarlierRun(t *testing.T) {
 	}
 }
 
+// Asking again after a failed sweep resumes at sanitizing. The first chapter has
+// all the EPUB's words, so the map can be published even if the second was lost.
+func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
+	const warning = "The full transcript was unavailable for chapter 2."
+	for _, tc := range []struct{ name, secondRaw, want string }{
+		{"missing chapter", "", warning},
+		{"partial chapter", `{"segments":[{"text":"Last words"}]}`, warning},
+		{"complete silent chapter", `{"text":"","segments":[]}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hr := readalongHarness(t)
+			const sentence = "The last train pulled into the station after midnight."
+			mustWrite(t, filepath.Join(hr.root, "Author", "Book", "Book.epub"), string(epubBytes(t, sentence, false)))
+			old := seedEarlier(hr, state.GoalReadalong, state.QASweep, string(state.StatusFailed))
+			if err := os.RemoveAll(filepath.Join(old.WorkDir, transcript.JSONDir)); err != nil {
+				t.Fatal(err)
+			}
+			seg := transcript.Segment{Text: sentence, End: 9}
+			for i, word := range strings.Fields(sentence) {
+				seg.Words = append(seg.Words, transcript.Word{W: word, Start: float64(i), End: float64(i + 1)})
+			}
+			raw, err := transcript.EncodeOpenAI(transcript.Transcript{Segments: []transcript.Segment{seg}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(1)), string(raw))
+			if tc.secondRaw != "" {
+				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(2)), tc.secondRaw)
+			}
+			// Only the onset scan needs a decoder. An empty sample stream leaves
+			// the aligned times in place.
+			for _, ch := range []int{1, 2} {
+				mustWrite(t, filepath.Join(old.WorkDir, audio.ChaptersDir, audio.ChapterFileName(ch)), "audio")
+			}
+			exe := pipeline.NewExecutor(pipeline.Config{DB: hr.db, DataDir: t.TempDir(), FFmpeg: "/usr/bin/true"})
+			hr.exec.mu.Lock()
+			hr.exec.realStages = map[state.State]*pipeline.Executor{
+				state.Sanitizing: exe, state.QASweep: exe, state.ReadalongAligning: exe,
+			}
+			hr.exec.mu.Unlock()
+			hr.srv.addKind(210, ReadalongKind, "Author/Book", `{}`)
+			stop := hr.runner(hr.h, hr.h.ReadalongJob())
+			defer stop()
+			waitDone(hr, 210)
+			if hr.engineBook(210).ID != old.ID || hr.readalongResult(210).Transcribed {
+				t.Fatal("the job did not use the earlier transcription")
+			}
+			local, err := hr.db.GetServerJob(t.Context(), 210)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, reported := hr.srv.final(210)
+			for _, result := range []json.RawMessage{local.Result, reported.Result} {
+				var got struct {
+					Warning *string `json:"warning"`
+				}
+				if err := json.Unmarshal(result, &got); err != nil {
+					t.Fatal(err)
+				}
+				if (got.Warning == nil) != (tc.want == "") || (got.Warning != nil && *got.Warning != tc.want) {
+					t.Errorf("result = %s, want warning %q", result, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // A read-along that went on from a whole run keeps its notes for the next
 // read-along after a Reconcile rewind superseded its fact pass's success: with its
 // transcripts swept, the read-along goes on in the same engine book from

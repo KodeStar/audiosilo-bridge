@@ -307,6 +307,36 @@ describe('JobsTab', () => {
     ).toBeInTheDocument();
   });
 
+  it('shows missing read-along text on the finished job card', async () => {
+    const result = {
+      path: 'Author/Book',
+      file: 'readalong.json',
+      coverage: { text: 0.9, audio: 0.85 },
+      spans: 120,
+    };
+    const warning = 'The full transcript was unavailable for chapters 2, 5.';
+    mockFetch({
+      'GET /api/jobs': {
+        body: {
+          jobs: [
+            jobFixture({
+              id: 9,
+              kind: 'readalong.align',
+              state: 'done',
+              result: { ...result, warning },
+            }),
+            jobFixture({ id: 8, kind: 'readalong.align', state: 'done', result }),
+          ],
+        },
+      },
+    });
+    render(<JobsTab client={api()} />);
+    const card = await screen.findByRole('article', { name: 'Job 9' });
+    expect(within(card).getByText('Done')).toBeVisible();
+    expect(within(card).getByRole('status')).toHaveTextContent(warning);
+    expect(within(screen.getByRole('article', { name: 'Job 8' })).queryByRole('status')).toBeNull();
+  });
+
   it('shows a description job running, then its result', async () => {
     mockFetch({ 'GET /api/jobs': { body: { jobs: [describeJobFixture()] } } });
     const { unmount } = render(<JobsTab client={api()} />);

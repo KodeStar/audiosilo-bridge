@@ -77,6 +77,8 @@ type Transcript struct {
 	Model    string    `json:"model"`
 	Language string    `json:"language"`
 	Segments []Segment `json:"segments"`
+	// FromIncompleteRaw records that sanitizing could only recover partial text.
+	FromIncompleteRaw bool `json:"from_incomplete_raw,omitempty"`
 }
 
 // Meta is the provenance the ASR stage supplies when normalizing a raw file. The
