@@ -1122,8 +1122,8 @@ func writeAcceptedLedger(workDir string, ledger map[int]acceptedEntry) error {
 // against evidence it could not see. This file surfaces exactly that evidence.
 //
 // Like qa_accepted.json it records DURABLE mechanical facts and is deliberately NOT cleared on
-// the done==0 reset or a Retry (except an incomplete clip, dropIncompleteClipOutcomes): a re-run under the SAME decode params reproduces the same
-// outcomes, and the decode-params reconcile (ensureRetranscribeDecodeParams) already
+// the done==0 reset or a Retry (except an incomplete clip, dropIncompleteClipOutcomes): a
+// re-run under the SAME decode params reproduces the same outcomes, and the decode-params reconcile (ensureRetranscribeDecodeParams) already
 // invalidates stale fresh raws when the params change. It also identifies incomplete repairs
 // for QA and job warnings, and older adoptions for markLegacyPartial.
 const repairOutcomesName = "repair_outcomes.json"

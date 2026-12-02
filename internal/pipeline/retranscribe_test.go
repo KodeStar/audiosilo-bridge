@@ -835,6 +835,36 @@ func TestIncompleteClipKeepsChapter(t *testing.T) {
 	}
 }
 
+// TestDropIncompleteClipOutcomes: the done==0 reset forgets only the clips that came
+// back cut short; a whole-chapter retranscribe that did stays accepted, and the other
+// outcomes stay as they are.
+func TestDropIncompleteClipOutcomes(t *testing.T) {
+	work := t.TempDir()
+	in := map[int]repairOutcome{
+		1: {Chapter: 1, Action: string(qa.ActionRetranscribe), Outcome: outcomeIncomplete},
+		2: {Chapter: 2, Action: string(qa.ActionMidClip), Outcome: outcomeIncomplete},
+		3: {Chapter: 3, Action: string(qa.ActionTailClip), Outcome: outcomeIncomplete},
+		4: {Chapter: 4, Action: string(qa.ActionTailClip), Outcome: "spliced"},
+		5: {Chapter: 5, Action: string(qa.ActionRetranscribe), Outcome: outcomeAdopted},
+	}
+	if err := writeRepairOutcomes(work, in); err != nil {
+		t.Fatal(err)
+	}
+	if err := dropIncompleteClipOutcomes(work); err != nil {
+		t.Fatal(err)
+	}
+	got := loadRepairOutcomes(work)
+	for ch, want := range in {
+		_, kept := got[ch]
+		if drop := ch == 2 || ch == 3; kept == drop {
+			t.Errorf("chapter %d (%s %s): kept = %v", ch, want.Action, want.Outcome, kept)
+		}
+	}
+	if w := IncompleteRepairWarning(work); w != "The repair re-transcription came back incomplete for chapter 1, so the first transcript was kept." {
+		t.Errorf("warning after the drop = %q", w)
+	}
+}
+
 // TestIncompleteClipTriedAgainOnRetry: a clip that came back cut short is accepted for
 // the rest of its run with the chapter named in the warning, but it is not final: a
 // Retry (the first QA round again) hands the chapter back to the agent, and a complete

@@ -1277,11 +1277,13 @@ internal/
             A short clip records "incomplete" and keeps the existing layers. QA
             accepts the chapter for the rest of the run and the job warning names it;
             the first QA round after the rounds start again (a Retry after a
-            round-cap park, a rewind, or the book asked for again) drops that outcome so the window is decoded again
-            (dropIncompleteClipOutcomes). A round whose every
-            chapter is accepted with no agent (a current splice, the ledger, or an
-            incomplete repair, at least one of them incomplete) runs past the round
-            cap and the stall guard (qaAutoAccepts, computed before the guards).
+            round-cap park, or a rewind that supersedes the QA rounds) drops that
+            outcome so the window is decoded again (dropIncompleteClipOutcomes; a
+            whole-chapter retranscribe that came back incomplete stays accepted).
+            A round whose every chapter is accepted with no agent (a current splice,
+            the ledger, or an incomplete repair, at least one of them incomplete)
+            runs past the round cap and the stall guard (qaAutoAccepts, computed
+            before the guards).
             The original for either kind of repair comes from readChapterTranscript:
             missing or unreadable is rebuilt from the raw through sanitize's own
             normalizeRaw + writeChapterLayers (the text, then the JSON, so a rebuild
