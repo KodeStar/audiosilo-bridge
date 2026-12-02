@@ -740,15 +740,17 @@ func TestGenerateNamesLostTranscriptText(t *testing.T) {
 		name                string
 		second              *transcript.Transcript // chapter 2's transcript, nil for none
 		raw, want, wantText string
+		incomplete          bool // chapter 2's last repair re-transcription came back cut short
 	}{
-		{"lost chapter", nil, "", warning, ""},
-		{"partial chapter, no raw", new(normalized(2, true)), "", warning, sentence},
-		{"partial chapter, incomplete raw", new(normalized(2, true)), partialRaw, warning, sentence},
-		{"partial chapter, unreadable segments", new(normalized(2, true)), `{"text":"","segments":[1]}`, warning, sentence},
-		{"partial chapter, complete raw", new(normalized(2, true)), completeRaw, "", "Restored chapter."},
-		{"missing chapter, complete raw", nil, completeRaw, "", "Restored chapter."},
-		{"whole chapter, complete raw", new(normalized(2, false)), completeRaw, "", sentence},
-		{"whole chapter, incomplete raw", new(normalized(2, false)), partialRaw, "", sentence},
+		{"lost chapter", nil, "", warning, "", false},
+		{"partial chapter, no raw", new(normalized(2, true)), "", warning, sentence, false},
+		{"partial chapter, incomplete raw", new(normalized(2, true)), partialRaw, warning, sentence, false},
+		{"partial chapter, unreadable segments", new(normalized(2, true)), `{"text":"","segments":[1]}`, warning, sentence, false},
+		{"partial chapter, complete raw", new(normalized(2, true)), completeRaw, "", "Restored chapter.", false},
+		{"missing chapter, complete raw", nil, completeRaw, "", "Restored chapter.", false},
+		{"whole chapter, complete raw", new(normalized(2, false)), completeRaw, "", sentence, false},
+		{"whole chapter, incomplete raw", new(normalized(2, false)), partialRaw, "", sentence, false},
+		{"whole chapter, incomplete repair", new(normalized(2, false)), "", "The repair re-transcription came back incomplete for chapter 2, so the first transcript was kept.", sentence, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -765,6 +767,9 @@ func TestGenerateNamesLostTranscriptText(t *testing.T) {
 			}
 			if tc.raw != "" {
 				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(2)), tc.raw)
+			}
+			if tc.incomplete {
+				mustWrite(t, filepath.Join(old.WorkDir, "repair_outcomes.json"), `{"2":{"chapter":2,"action":"retranscribe","outcome":"incomplete","round":1}}`)
 			}
 			// A clip repair made from the transcript; stale once a partial one is restored.
 			repaired := filepath.Join(old.WorkDir, transcript.RepairedDir, transcript.TextName(2))
@@ -784,7 +789,7 @@ func TestGenerateNamesLostTranscriptText(t *testing.T) {
 			}
 			if tc.wantText != "" {
 				tr, err := transcript.ReadNormalized(jsonDir, 2)
-				if err != nil || transcript.PlainText(tr) != tc.wantText || tr.FromIncompleteRaw != (tc.want != "") {
+				if err != nil || transcript.PlainText(tr) != tc.wantText || tr.FromIncompleteRaw != (tc.want != "" && !tc.incomplete) {
 					t.Errorf("chapter 2 = %+v, %v, want %q, warning %q", tr, err, tc.wantText, tc.want)
 				}
 				if tc.wantText == "Restored chapter." {

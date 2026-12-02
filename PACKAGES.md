@@ -1265,8 +1265,11 @@ internal/
             retranscribeChapter cuts a missing chapter FLAC again (resplitChapter, any
             goal). A fresh raw must pass transcript.Complete before either adoption
             rule runs; one that doesn't is recorded as outcome "incomplete" (counted
-            kept), which the adjudicator re-queues rather than reading as the repair
-            spent. Its original (and clipChapter's) comes from readChapterTranscript:
+            kept, the original stands). The next qa_adjudicating accepts such a
+            chapter with no agent (autoAcceptIncompleteRetranscribes), so the book
+            finishes as a kept one does rather than parking qa_no_converge, and the
+            job's warning names it (IncompleteRepairWarning, joined to the lost-text
+            warning on generate and read-along results). Its original (and clipChapter's) comes from readChapterTranscript:
             missing or unreadable is rebuilt from the raw through sanitize's own
             normalizeRaw + writeChapterLayers (the text, then the JSON, so a rebuild
             stopped between them runs again; an unreadable file kept aside as

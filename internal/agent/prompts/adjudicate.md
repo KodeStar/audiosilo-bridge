@@ -37,10 +37,7 @@ You work in the current directory. It contains:
   that chapter - `accept` it with your reasoning (repetition that survives an
   independent no-context decode is authentic audio). An `unlocatable` tail_clip is
   NOT exhausted - re-queue it WITH an explicit `clip_start_sec` (or a bounded
-  `mid_clip`) so the repair stage cuts where the garbage really begins. An
-  `incomplete` retranscribe (the fresh re-transcription came back cut short, so it
-  was never weighed and the original stands) is NOT exhausted either - re-queue the
-  `retranscribe`.
+  `mid_clip`) so the repair stage cuts where the garbage really begins.
 {{end}}- `out/` - the ONLY place you write output.
 
 Do not use any tool other than reading and writing files in this directory. No
@@ -74,8 +71,7 @@ web access.
   exhausted chapters explicitly (`outcome` `kept` or `skipped_known_failed`).
 {{if gt .Round 1}}- On this re-entry round, ACCEPT residuals that a prior round already repaired
   rather than re-queuing them - repeated retranscription of a chapter that keeps
-  collapsing at the same point does not improve it. Converge; do not loop. An
-  `incomplete` retranscribe repaired nothing, so this does not cover it: re-queue it.
+  collapsing at the same point does not improve it. Converge; do not loop.
 - If `repair_outcomes.json` says a `tail_clip` was `unlocatable`, the mechanical locator
   could NOT find the loop (it needs a long 6-gram run; a short repeat like a 3x phrase is below its reach).
   Re-queue that chapter WITH an explicit `clip_start_sec` - the repair stage cuts exactly

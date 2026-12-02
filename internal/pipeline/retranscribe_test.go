@@ -251,6 +251,14 @@ func TestRetranscribeRejectsIncompleteFreshRaw(t *testing.T) {
 				if oc := loadRepairOutcomes(work)[2]; oc.Outcome != "incomplete" {
 					t.Errorf("repair outcome = %+v, want incomplete", oc)
 				}
+				// One no-progress round, so the next adjudication accepts the chapter
+				// (autoAcceptIncompleteRetranscribes) before the stall guard parks it.
+				if n := retranscribeStalledCount(work); n != 1 {
+					t.Errorf("stall count = %d, want 1", n)
+				}
+				if w := IncompleteRepairWarning(work); !strings.Contains(w, "chapter 2") {
+					t.Errorf("incomplete repair warning = %q", w)
+				}
 				if got, err := os.ReadFile(rawPath); err != nil || string(got) != `{"segments":[]}` {
 					t.Errorf("original raw = %q, %v", got, err)
 				}

@@ -245,7 +245,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 			}
 		}
 	}
-	rep.Warning = lostTextWarning(lost)
+	rep.Warning = JoinWarnings(lostTextWarning(lost), IncompleteRepairWarning(book.WorkDir))
 
 	// The FLACs a purge took (auto-purge at done) are cut again: the heal and the
 	// snap read them.

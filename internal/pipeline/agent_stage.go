@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1061,6 +1062,10 @@ type adjudicatePromptData struct {
 // tail_clip or mid_clip splice already landed; the residual reads the untouched raw layer).
 const autoAcceptTailReason = "already repaired via clip splice - splice present in transcripts-repaired"
 
+// autoAcceptIncompleteReason is the reason on a pipeline-authored accept of a chapter whose
+// latest retranscribe came back cut short (autoAcceptIncompleteRetranscribes).
+const autoAcceptIncompleteReason = "re-transcription came back incomplete - original kept, named in the job's warning"
+
 // acceptedLedgerName is the work-dir file recording every chapter qa_adjudicating accepted
 // (agent or auto) across rounds, so an accepted chapter is never re-adjudicated in a later
 // round. Without it most detectors re-flag an already-accepted chapter each qa_sweep round
@@ -1118,8 +1123,8 @@ func writeAcceptedLedger(workDir string, ledger map[int]acceptedEntry) error {
 // Like qa_accepted.json it records DURABLE mechanical facts and is deliberately NOT cleared on
 // the done==0 reset or a Retry: a re-run under the SAME decode params reproduces the same
 // outcomes, and the decode-params reconcile (ensureRetranscribeDecodeParams) already
-// invalidates stale fresh raws when the params change. It is ADVISORY context for the agent,
-// never a mechanical gate (nothing in the pipeline branches on it).
+// invalidates stale fresh raws when the params change. It is context for the agent; the one
+// mechanical reader is autoAcceptIncompleteRetranscribes (and IncompleteRepairWarning).
 const repairOutcomesName = "repair_outcomes.json"
 
 // repairOutcome records one chapter's LATEST repair attempt: the action the plan queued, the
@@ -1346,6 +1351,10 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 	autoEntries := e.autoAcceptRepairedTails(rep, book.WorkDir)
 	autoSet := make(map[int]bool, len(autoEntries))
 	for _, en := range autoEntries {
+		autoSet[en.Chapter] = true
+	}
+	for _, en := range autoAcceptIncompleteRetranscribes(rep, book.WorkDir, autoSet) {
+		autoEntries = append(autoEntries, en)
 		autoSet[en.Chapter] = true
 	}
 	// Fold the durable accepted-chapters ledger into the mechanical-accept set: any flagged
@@ -1684,6 +1693,47 @@ func (e *Executor) runQAAdjudicatePartition(ctx context.Context, book store.Book
 // direct fsutil.IsFile check) - so there is no per-chapter reload. An unreadable ledger
 // degrades to no verdicts (only pure tail_rate/end_fade chapters could qualify, but none
 // then has the required ledger entry, so nothing auto-accepts - conservative).
+// autoAcceptIncompleteRetranscribes accepts each flagged chapter (not in skip) whose latest
+// repair was a retranscribe that came back cut short: the original stands, as for a kept
+// one, which the adjudicator accepts as exhausted. Accepting it here finishes the book as a
+// kept one does, with the chapter named in the job's warning (IncompleteRepairWarning),
+// where re-queuing a decode that keeps coming back cut short would park it
+// ParkQANoConverge after two rounds that cannot move it.
+func autoAcceptIncompleteRetranscribes(rep *qa.Report, workDir string, skip map[int]bool) []qa.PlanEntry {
+	outcomes := loadRepairOutcomes(workDir)
+	var out []qa.PlanEntry
+	for _, ch := range qa.FlaggedChapters(rep) {
+		oc, ok := outcomes[ch]
+		if skip[ch] || !ok || oc.Action != string(qa.ActionRetranscribe) || oc.Outcome != outcomeIncomplete {
+			continue
+		}
+		out = append(out, qa.PlanEntry{Chapter: ch, Action: qa.ActionAccept, Reason: autoAcceptIncompleteReason})
+	}
+	return out
+}
+
+// IncompleteRepairWarning names the chapters whose latest repair re-transcription came
+// back cut short, so their first transcript was kept; "" for none. A finished job adds
+// it to its warning.
+func IncompleteRepairWarning(workDir string) string {
+	var chapters []int
+	for ch, oc := range loadRepairOutcomes(workDir) {
+		if oc.Action == string(qa.ActionRetranscribe) && oc.Outcome == outcomeIncomplete {
+			chapters = append(chapters, ch)
+		}
+	}
+	if len(chapters) == 0 {
+		return ""
+	}
+	slices.Sort(chapters)
+	return "The repair re-transcription came back incomplete for " + namedChapters(chapters) + ", so the first transcript was kept."
+}
+
+// JoinWarnings joins a job's warning sentences, skipping empty ones.
+func JoinWarnings(ws ...string) string {
+	return strings.Join(slices.DeleteFunc(ws, func(w string) bool { return w == "" }), " ")
+}
+
 func (e *Executor) autoAcceptRepairedTails(rep *qa.Report, workDir string) []qa.PlanEntry {
 	byCh, err := repair.TailVerdictsByChapter(workDir)
 	if err != nil {
