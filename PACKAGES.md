@@ -1270,10 +1270,10 @@ internal/
             readChapterTranscript, then one more sweep): a continued run reaches it
             without sanitizing. A raw that isn't complete never replaces the
             transcript its chapter has (sanitizedChapter). When sanitizing can only
-            use an incomplete raw, it marks the normalized transcript from_incomplete_raw
-            so alignment can use the surviving words and report the loss. A chapter
-            the manifest has no length for is swept, re-run and clipped by its FLAC's (flacLength; a stop while
-            it runs stops the stage), else by the transcripts' last end (qa.loadChapters,
+            use an incomplete raw, it marks the normalized transcript
+            from_incomplete_raw, so alignment uses the surviving words and reports the
+            loss. A chapter the manifest has no length for is swept, re-run and clipped
+            by its FLAC's (flacLength; a stop while it runs stops the stage), else by the transcripts' last end (qa.loadChapters,
             repair.adoptLength, clipEnd for a tail). A clip's is measured before the dispatch
             pre-check, and it and a re-run cut a purged FLAC again first. inspectFiles
             stopped while it measures fails with the stop. inspect for goal readalong uses
@@ -4754,10 +4754,9 @@ internal/
             book_not_writable park until it can), bridge.json untouched, then
             RescanAttachments. Result {library_id, path, file, coverage, sections,
             spans, audio_gaps, heal_windows, transcribed (an asr run since the job took
-            the book), ebook_sha256, optional warning from align_report.json}.
-            The Bridge's Jobs tab shows this warning above Details. Read-along
-            progress omits cost_usd. The job's end records
-            ended_at (release), the retention's clock. A generate job continues a done
+            the book), ebook_sha256, optional warning from align_report.json, shown
+            on the Bridge's Jobs tab}; no cost_usd in its progress. The job's end
+            records ended_at (release), the retention's clock. A generate job continues a done
             read-along run at qa_sweep with goal "" (continueReadalongRun via
             ContinueChapters, decision 7); a chapters job clears a read-along run rather
             than refusing it as a whole run.

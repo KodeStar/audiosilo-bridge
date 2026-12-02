@@ -204,7 +204,7 @@ function JobCard({
   const report = reportText(job);
   const hint = stateHint(shown, job.error);
   const target = jobTarget(job, names?.names, names?.serverId);
-  const aligned = isReadalong(job) ? parseReadalongResult(job.result) : null;
+  const warning = isReadalong(job) ? parseReadalongResult(job.result)?.warning : undefined;
 
   async function retry() {
     setBusy(true);
@@ -290,9 +290,9 @@ function JobCard({
 
       {job.error && !parkOf(job) && <p className="mt-2 text-sm text-red-300">{job.error}</p>}
 
-      {aligned?.warning && (
+      {warning && (
         <div className="mt-2">
-          <Notice kind="warn">{aligned.warning}</Notice>
+          <Notice kind="warn">{warning}</Notice>
         </div>
       )}
 
@@ -317,7 +317,7 @@ function JobCard({
         <details className="mt-3" open={open || undefined}>
           <summary className="cursor-pointer text-sm text-pink-500">Details</summary>
           <div className="mt-2">
-            <ResultView job={job} aligned={aligned} />
+            <ResultView job={job} />
           </div>
         </details>
       )}
@@ -366,8 +366,7 @@ function GenerateProgress({ job }: { job: ServerJob }) {
   );
 }
 
-function ResultView({ job, aligned }: { job: ServerJob; aligned: ReadalongResult | null }) {
-  if (aligned) return <ReadalongView result={aligned} />;
+function ResultView({ job }: { job: ServerJob }) {
   const verify = job.kind === VERIFY_KIND ? parseVerifyResult(job.result) : null;
   if (verify) return <VerifyView result={verify} />;
   const generated = isGenerate(job) ? parseGenerateResult(job.result) : null;
@@ -376,6 +375,8 @@ function ResultView({ job, aligned }: { job: ServerJob; aligned: ReadalongResult
   if (described) return <DescribeView result={described} />;
   const chapters = isChapters(job) ? parseChaptersResult(job.result) : null;
   if (chapters) return <ChaptersView result={chapters} />;
+  const aligned = isReadalong(job) ? parseReadalongResult(job.result) : null;
+  if (aligned) return <ReadalongView result={aligned} />;
   return (
     <pre className="overflow-x-auto rounded-md bg-deep p-3 text-xs text-body">
       {prettyJSON(job.result)}

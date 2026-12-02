@@ -555,12 +555,12 @@ func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
 			_, reported := hr.srv.final(210)
 			for _, result := range []json.RawMessage{local.Result, reported.Result} {
 				var got struct {
-					Warning *string `json:"warning"`
+					Warning string `json:"warning"`
 				}
 				if err := json.Unmarshal(result, &got); err != nil {
 					t.Fatal(err)
 				}
-				if (got.Warning == nil) != (tc.want == "") || (got.Warning != nil && *got.Warning != tc.want) {
+				if got.Warning != tc.want {
 					t.Errorf("result = %s, want warning %q", result, tc.want)
 				}
 			}
