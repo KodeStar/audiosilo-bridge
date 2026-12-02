@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kodestar/audiosilo-bridge/internal/agent"
 	"github.com/kodestar/audiosilo-bridge/internal/asr"
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/events"
@@ -831,6 +832,93 @@ func TestIncompleteClipKeepsChapter(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestIncompleteClipTriedAgainOnRetry: a clip that came back cut short is accepted for
+// the rest of its run with the chapter named in the warning, but it is not final: a
+// Retry (the first QA round again) hands the chapter back to the agent, and a complete
+// clip raw then splices.
+func TestIncompleteClipTriedAgainOnRetry(t *testing.T) {
+	const short = `{"segments":[{"start":3599,"end":3600,"text":" healthy ending"}]}`
+	work := t.TempDir()
+	orig, dur := midSegLoopTranscript(2)
+	seedQAReport(t, work, []int{2})
+	writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: dur, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: dur, Duration: dur}}})
+	seedNormalized(t, work, orig)
+	seedFLACs(t, work, 2)
+	clip := qa.PlanEntry{Chapter: 2, Action: qa.ActionMidClip, Reason: "interior loop", ClipStartSec: 12, ClipEndSec: 28}
+	seedPlan(t, work, clip)
+
+	fake := newFakeRunner()
+	fake.act = func(f *fakeRunner, req agent.Request, attempt int) (agent.Result, error) {
+		writeOut(t, req, qa.PlanFile, qa.Plan{Entries: []qa.PlanEntry{clip}})
+		return agent.Result{}, nil
+	}
+	db, _, book := dbBackedQAExecutor(t, work, fake)
+	executor := func(b asr.Backend) *Executor {
+		cfg := withAgentConfig(t.TempDir(), fake)
+		cfg.DB = db
+		cfg.ASR = fakeASR(b)
+		exe := NewExecutor(cfg)
+		exe.clipCutter = func(_ context.Context, _, dstFlac string, _, _ float64) error {
+			return os.WriteFile(dstFlac, []byte("clip"), 0o644) //nolint:gosec // test artifact
+		}
+		return exe
+	}
+	adjudicate := func(exe *Executor, round int) scheduler.StageResult {
+		t.Helper()
+		runID, err := db.StartStageRun(t.Context(), book.ID, string(state.QAAdjudicating), round)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := exe.Execute(t.Context(), book, state.QAAdjudicating, scheduler.StageReport{})
+		if err != nil {
+			t.Fatalf("qa_adjudicating round %d: %v", round, err)
+		}
+		if err := db.FinishStageRun(t.Context(), runID, true, nil); err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+
+	// The first run: QA round 1 queues the clip, which comes back cut short.
+	shortExe := executor(freshRawBackend{newFakeBackend(), short})
+	adjudicate(shortExe, 1)
+	if _, err := shortExe.Execute(t.Context(), book, state.Retranscribing, scheduler.StageReport{}); err != nil {
+		t.Fatal(err)
+	}
+	if oc := loadRepairOutcomes(work)[2]; oc.Outcome != outcomeIncomplete {
+		t.Fatalf("repair outcome = %+v, want incomplete", oc)
+	}
+	// Round 2 of the same run accepts it with no agent; the run's warning names it.
+	if res := adjudicate(shortExe, 2); res.RetranscribeNeeded || fake.count(string(state.QAAdjudicating)) != 1 {
+		t.Fatalf("round 2: RetranscribeNeeded = %v, agent rounds = %d, want an accept with no agent", res.RetranscribeNeeded, fake.count(string(state.QAAdjudicating)))
+	}
+	if w := IncompleteRepairWarning(work); !strings.Contains(w, "clip repair came back incomplete for chapter 2") {
+		t.Errorf("first run's warning = %q", w)
+	}
+
+	// Retry: the QA rounds start again, the agent sees the chapter and queues the clip,
+	// and a complete clip raw splices.
+	if err := db.SupersedeStageSuccesses(t.Context(), book.ID, string(state.QAAdjudicating)); err != nil {
+		t.Fatal(err)
+	}
+	fullExe := executor(newFakeBackend())
+	if res := adjudicate(fullExe, 3); !res.RetranscribeNeeded || fake.count(string(state.QAAdjudicating)) != 2 {
+		t.Fatalf("after Retry: RetranscribeNeeded = %v, agent rounds = %d, want the clip queued by the agent", res.RetranscribeNeeded, fake.count(string(state.QAAdjudicating)))
+	}
+	if w := IncompleteRepairWarning(work); w != "" {
+		t.Errorf("warning carried into the Retry = %q", w)
+	}
+	res, err := fullExe.Execute(t.Context(), book, state.Retranscribing, scheduler.StageReport{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRetranscribeMetrics(t, res.Metrics, map[string]int{"clips_spliced": 1, "clips_incomplete": 0})
+	body, err := os.ReadFile(filepath.Join(work, transcript.RepairedDir, transcript.TextName(2)))
+	if err != nil || strings.Contains(string(body), "loop the loop") {
+		t.Errorf("repaired text after the Retry = %q (%v), want the loop spliced out", body, err)
 	}
 }
 

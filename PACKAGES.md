@@ -1275,7 +1275,10 @@ internal/
             warning on generate and read-along results). Tail and mid clips must pass
             the same completeness check before a splice or cleanup of old text.
             A short clip records "incomplete" and keeps the existing layers. QA
-            accepts the chapter and the job warning names it. A round whose every
+            accepts the chapter for the rest of the run and the job warning names it;
+            the first QA round of a later run (a Retry, or the book asked for again)
+            drops that outcome so the window is decoded again
+            (dropIncompleteClipOutcomes). A round whose every
             chapter is accepted with no agent (a current splice, the ledger, or an
             incomplete repair, at least one of them incomplete) runs past the round
             cap and the stall guard (qaAutoAccepts, computed before the guards).

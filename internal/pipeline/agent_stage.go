@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -1121,7 +1122,7 @@ func writeAcceptedLedger(workDir string, ledger map[int]acceptedEntry) error {
 // against evidence it could not see. This file surfaces exactly that evidence.
 //
 // Like qa_accepted.json it records DURABLE mechanical facts and is deliberately NOT cleared on
-// the done==0 reset or a Retry: a re-run under the SAME decode params reproduces the same
+// the done==0 reset or a Retry (except an incomplete clip, dropIncompleteClipOutcomes): a re-run under the SAME decode params reproduces the same
 // outcomes, and the decode-params reconcile (ensureRetranscribeDecodeParams) already
 // invalidates stale fresh raws when the params change. It also identifies incomplete repairs
 // for QA and job warnings, and older adoptions for markLegacyPartial.
@@ -1305,6 +1306,25 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 	if r.Progress != nil {
 		r.Progress(0, 1)
 	}
+	done := 0
+	if e.db != nil {
+		n, err := e.db.CountStageSuccesses(ctx, book.ID, string(state.QAAdjudicating))
+		if err != nil {
+			return scheduler.StageResult{}, fmt.Errorf("qa_adjudicating: count rounds: %w", err)
+		}
+		done = n
+		// done==0 reset path: clear the stall marker for lifecycle parity - a Retry (which
+		// resets the stage_runs rows) or a purge-rewind must not inherit a stale marker, so
+		// the first round after a reset always runs the agent (the documented one-fresh-round
+		// contract) instead of parking on the previous life's signal. A clip that came back
+		// incomplete in the previous life is tried again too (dropIncompleteClipOutcomes).
+		if done == 0 {
+			_ = os.Remove(retranscribeStalledPath(book.WorkDir))
+			if err := dropIncompleteClipOutcomes(book.WorkDir); err != nil {
+				return scheduler.StageResult{}, fmt.Errorf("qa_adjudicating: %w", err)
+			}
+		}
+	}
 	rep, reportErr := qa.LoadReport(book.WorkDir)
 	// The mechanical accepts come before the guards. A final round that only accepts,
 	// an incomplete decode among them, costs no agent round: a short clip must not park
@@ -1325,27 +1345,13 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 		}
 	}
 	acceptOnly := incomplete > 0 && remaining == 0
-	round := 1
-	if e.db != nil {
-		done, err := e.db.CountStageSuccesses(ctx, book.ID, string(state.QAAdjudicating))
-		if err != nil {
-			return scheduler.StageResult{}, fmt.Errorf("qa_adjudicating: count rounds: %w", err)
-		}
-		if done >= maxQARounds && !acceptOnly {
-			// Round-cap park: clear the stall marker too, so ANY ParkQANoConverge at this
-			// stage leaves a clean slate - a user Retry then gets one fresh round.
-			_ = os.Remove(retranscribeStalledPath(book.WorkDir))
-			return scheduler.StageResult{}, scheduler.ParkWithCode(state.ParkQANoConverge, QANoConvergeMsg)
-		}
-		// done==0 reset path: clear the stall marker for lifecycle parity - a Retry (which
-		// resets the stage_runs rows) or a purge-rewind must not inherit a stale marker, so
-		// the first round after a reset always runs the agent (the documented one-fresh-round
-		// contract) instead of parking on the previous life's signal.
-		if done == 0 {
-			_ = os.Remove(retranscribeStalledPath(book.WorkDir))
-		}
-		round = done + 1
+	if e.db != nil && done >= maxQARounds && !acceptOnly {
+		// Round-cap park: clear the stall marker too, so ANY ParkQANoConverge at this
+		// stage leaves a clean slate - a user Retry then gets one fresh round.
+		_ = os.Remove(retranscribeStalledPath(book.WorkDir))
+		return scheduler.StageResult{}, scheduler.ParkWithCode(state.ParkQANoConverge, QANoConvergeMsg)
 	}
+	round := done + 1
 	if reportErr != nil {
 		return scheduler.StageResult{}, fmt.Errorf("qa_adjudicating: load report (qa_sweep must run first): %w", reportErr)
 	}
@@ -1709,6 +1715,26 @@ func (e *Executor) qaAutoAccepts(rep *qa.Report, workDir string) (entries []qa.P
 		set[ch] = true
 	}
 	return entries, set, ledger, len(incompleteEntries)
+}
+
+// dropIncompleteClipOutcomes forgets the clip decodes that came back cut short, at the
+// first QA round of a run (a Retry, or the book asked for again). A cut-short clip raw is
+// usually transient, so the window is decoded again, as the stage retry did when a short
+// clip failed it; the run that saw it finished with the chapter named in its warning.
+func dropIncompleteClipOutcomes(workDir string) error {
+	outcomes := loadRepairOutcomes(workDir)
+	n := len(outcomes)
+	maps.DeleteFunc(outcomes, func(_ int, oc repairOutcome) bool {
+		clip, ok := incompleteRepair(oc)
+		return ok && clip
+	})
+	if len(outcomes) == n {
+		return nil
+	}
+	if err := writeRepairOutcomes(workDir, outcomes); err != nil {
+		return fmt.Errorf("drop incomplete clip outcomes: %w", err)
+	}
+	return nil
 }
 
 // An incomplete decode leaves the existing text in place. Accept that chapter
