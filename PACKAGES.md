@@ -1272,8 +1272,12 @@ internal/
             transcript its chapter has (sanitizedChapter). When sanitizing can only
             use an incomplete raw, it marks the normalized transcript
             from_incomplete_raw, so alignment uses the surviving words and reports the
-            loss. A chapter the manifest has no length for is swept, re-run and clipped
-            by its FLAC's (flacLength; a stop while it runs stops the stage), else by the transcripts' last end (qa.loadChapters,
+            loss. qa_sweep's metric lost_text names the chapters it goes on without
+            (no transcript and no complete raw) and the marked ones (qa.Report.Partial,
+            never in qa_report.json); the last sweep's is a whole run's
+            LostTextWarning. A chapter the manifest has no length for is swept, re-run
+            and clipped by its FLAC's (flacLength; a stop while it runs stops the
+            stage), else by the transcripts' last end (qa.loadChapters,
             repair.adoptLength, clipEnd for a tail). A clip's is measured before the dispatch
             pre-check, and it and a re-run cut a purged FLAC again first. inspectFiles
             stopped while it measures fails with the stop. inspect for goal readalong uses
@@ -4403,7 +4407,10 @@ internal/
             RescanAttachments, up to 3 tries, with 429s handled by link alone. A
             failure is only logged (the server's next scan
             reads them). Result {library_id, path, source, files, characters, recaps,
-            cost_usd, work_id, contributed {characters|recaps: issue url}}. END: unless
+            cost_usd, work_id, contributed {characters|recaps: issue url}, optional
+            warning: the chapters the run went on without all of their text, from
+            the latest qa_sweep's lost_text (bridge#165), shown on the Bridge's Jobs
+            tab}. END: unless
             jobs.Resumes (the Bridge stopping, a refused token), the job's end is
             recorded (ended_at), a book that didn't finish is cancelled (stopBook
             leaves a done or failed one alone: a cancel would overwrite its error,

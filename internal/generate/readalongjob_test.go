@@ -662,6 +662,74 @@ func TestGenerateContinuesAReadalongRun(t *testing.T) {
 	}
 }
 
+// bridge#165: a generate job that goes on from a run with a chapter's text lost
+// (its transcript and complete raw gone, or a transcript sanitizing could only
+// derive from a cut-short raw) finishes as before, never transcribing it again,
+// with a warning naming the chapter on its record and in what the server hears.
+func TestGenerateNamesLostTranscriptText(t *testing.T) {
+	const warning = "The full transcript was unavailable for chapter 2."
+	normalized := func(ch int, partial bool) transcript.Transcript {
+		const sentence = "The last train pulled into the station after midnight."
+		seg := transcript.Segment{Text: sentence, End: 9}
+		for i, word := range strings.Fields(sentence) {
+			seg.Words = append(seg.Words, transcript.Word{W: word, Start: float64(i), End: float64(i + 1)})
+		}
+		return transcript.Transcript{Schema: transcript.Schema, Chapter: ch, Language: "en",
+			Segments: []transcript.Segment{seg}, FromIncompleteRaw: partial}
+	}
+	for _, tc := range []struct {
+		name   string
+		second *transcript.Transcript // chapter 2's transcript, nil for none (and no raw)
+		want   string
+	}{
+		{"lost chapter", nil, warning},
+		{"partial chapter", new(normalized(2, true)), warning},
+		{"every chapter whole", new(normalized(2, false)), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hr := readalongHarness(t)
+			old := seedEarlier(hr, state.GoalReadalong, state.Done, "")
+			jsonDir := filepath.Join(old.WorkDir, transcript.JSONDir)
+			if err := transcript.WriteNormalized(jsonDir, normalized(1, false)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.second != nil {
+				if err := transcript.WriteNormalized(jsonDir, *tc.second); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before := len(hr.stagesRun(old.ID))
+			hr.exec.mu.Lock()
+			hr.exec.realStages = map[state.State]*pipeline.Executor{
+				state.QASweep: pipeline.NewExecutor(pipeline.Config{DB: hr.db, DataDir: t.TempDir()}),
+			}
+			hr.exec.mu.Unlock()
+			hr.srv.add(215, "Author/Book", `{"source":"audio"}`)
+			stop := hr.runner(hr.h, hr.h.ReadalongJob())
+			defer stop()
+			waitDone(hr, 215)
+			if b := hr.engineBook(215); b.ID != old.ID || slices.Contains(hr.stagesRun(b.ID)[before:], string(state.ASR)) {
+				t.Fatal("the job did not go on from the earlier transcription")
+			}
+			local, err := hr.db.GetServerJob(t.Context(), 215)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, reported := hr.srv.final(215)
+			for _, result := range []json.RawMessage{local.Result, reported.Result} {
+				var got Result
+				if err := json.Unmarshal(result, &got); err != nil {
+					t.Fatal(err)
+				}
+				if got.Warning != tc.want || got.Characters == 0 {
+					t.Errorf("result = %s, want warning %q", result, tc.want)
+				}
+			}
+		})
+	}
+}
+
 // A read-along run transcribed in windows isn't continued by a generate job: the
 // whole pipeline would write characters and recaps by window, its chapters never
 // found. The book is transcribed again in a run of its own.

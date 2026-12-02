@@ -94,20 +94,21 @@ func TestALostChapterStopsNoBook(t *testing.T) {
 		raws   []int
 		stages []state.State
 		seed   func(t *testing.T, work string)
+		lost   string // the chapters the sweep says the run goes on without
 	}{
 		{"transcripts of 1 and 3, no raws, at qa_sweep", nil, []state.State{state.QASweep}, func(t *testing.T, work string) {
 			writeQATranscript(t, work, 1, cleanSegs())
 			writeQATranscript(t, work, 3, cleanSegs())
-		}},
-		{"raws of 1 and 3, at sanitizing", []int{1, 3}, []state.State{state.Sanitizing, state.QASweep}, func(*testing.T, string) {}},
+		}, "chapter 2"},
+		{"raws of 1 and 3, at sanitizing", []int{1, 3}, []state.State{state.Sanitizing, state.QASweep}, func(*testing.T, string) {}, "chapter 2"},
 		{"raws of 1 and 3, 2's incomplete, at sanitizing", []int{1, 3}, []state.State{state.Sanitizing, state.QASweep}, func(t *testing.T, work string) {
 			seedRaw(t, work, 2, incomplete)
-		}},
+		}, "chapter 2"},
 		{"every raw incomplete, at sanitizing", nil, []state.State{state.Sanitizing, state.QASweep}, func(t *testing.T, work string) {
 			for ch := 1; ch <= 3; ch++ {
 				seedRaw(t, work, ch, incomplete)
 			}
-		}},
+		}, "chapters 1, 2, 3"},
 	} {
 		for _, goal := range []string{"", state.GoalReadalong} {
 			t.Run(tc.name+" "+goal, func(t *testing.T) {
@@ -115,10 +116,15 @@ func TestALostChapterStopsNoBook(t *testing.T) {
 				book.Goal = goal
 				tc.seed(t, book.WorkDir)
 				exe := NewExecutor(Config{DB: openTestDB(t), DataDir: t.TempDir(), Fallback: scheduler.NewStubExecutor(0, 0)})
+				var res scheduler.StageResult
 				for _, st := range tc.stages {
-					if _, err := exe.Execute(t.Context(), book, st, scheduler.StageReport{}); err != nil {
+					var err error
+					if res, err = exe.Execute(t.Context(), book, st, scheduler.StageReport{}); err != nil {
 						t.Fatalf("%s: %v", st, err)
 					}
+				}
+				if got, want := LostTextWarning(res.Metrics), "The full transcript was unavailable for "+tc.lost+"."; got != want {
+					t.Errorf("warning = %q, want %q", got, want)
 				}
 				if len(tc.raws) == 0 && tc.stages[0] == state.Sanitizing {
 					return

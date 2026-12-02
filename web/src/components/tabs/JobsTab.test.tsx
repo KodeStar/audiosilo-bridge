@@ -337,6 +337,26 @@ describe('JobsTab', () => {
     expect(within(screen.getByRole('article', { name: 'Job 8' })).queryByRole('status')).toBeNull();
   });
 
+  it('shows missing text on a finished generate job card', async () => {
+    const warning = 'The full transcript was unavailable for chapter 2.';
+    mockFetch({
+      'GET /api/jobs': {
+        body: {
+          jobs: [
+            generateJobFixture({
+              state: 'done',
+              result: { path: 'Author/Book', files: ['characters.json'], characters: 4, warning },
+            }),
+          ],
+        },
+      },
+    });
+    render(<JobsTab client={api()} />);
+    const card = await screen.findByRole('article', { name: 'Job 12' });
+    expect(within(card).getByText('Done')).toBeVisible();
+    expect(within(card).getByRole('status')).toHaveTextContent(warning);
+  });
+
   it('shows a description job running, then its result', async () => {
     mockFetch({ 'GET /api/jobs': { body: { jobs: [describeJobFixture()] } } });
     const { unmount } = render(<JobsTab client={api()} />);

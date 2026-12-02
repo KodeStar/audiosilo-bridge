@@ -366,6 +366,9 @@ type Result struct {
 	// ShareSkipped is why a job that was to share kept its results local
 	// (ShareSkippedContributionsOff, ShareSkippedNoShareJob); omitted otherwise.
 	ShareSkipped string `json:"share_skipped,omitempty"`
+	// Warning names the chapters the run went on without all of their text
+	// (pipeline.LostTextWarning); omitted when it had every chapter's.
+	Warning string `json:"warning,omitempty"`
 }
 
 // Result.ShareSkipped values (the console words them, and words one it
@@ -2043,6 +2046,9 @@ func (h *Handler) finish(ctx context.Context, r *run, b store.Book, cost float64
 		Description: s.description != nil}
 	if !res.Description {
 		res.DescriptionError = cmp.Or(r.descErr, "no description was written")
+	}
+	if sweep, err := h.o.DB.LatestOkStageRun(ctx, b.ID, string(state.QASweep)); err == nil {
+		res.Warning = pipeline.LostTextWarning(sweep.Metrics)
 	}
 	// A share kept local (keepShareLocal) may have filed before the server's
 	// answer came: what was filed is reported, and then it wasn't skipped.

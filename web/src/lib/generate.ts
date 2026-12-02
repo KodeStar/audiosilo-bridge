@@ -37,6 +37,14 @@ export function isReadalong(job: ServerJob): boolean {
   return job.kind === READALONG_KIND;
 }
 
+// resultWarning is a finished generate or read-along job's warning (the chapters
+// it went on without all of their text), undefined for none.
+export function resultWarning(job: ServerJob): string | undefined {
+  if (isGenerate(job)) return parseGenerateResult(job.result)?.warning;
+  if (isReadalong(job)) return parseReadalongResult(job.result)?.warning;
+  return undefined;
+}
+
 // isSidecars: a job that follows the engine (its progress and parks look alike).
 export function isSidecars(job: ServerJob): boolean {
   return isGenerate(job) || isDescribe(job) || isChapters(job) || isReadalong(job);
@@ -188,6 +196,7 @@ export function parseGenerateResult(r: unknown): GenerateResult | null {
         : undefined,
     description: typeof o.description === 'boolean' ? o.description : undefined,
     description_error: typeof o.description_error === 'string' ? o.description_error : undefined,
+    warning: typeof o.warning === 'string' ? o.warning : undefined,
   };
 }
 

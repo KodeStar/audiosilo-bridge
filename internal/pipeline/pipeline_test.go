@@ -1514,6 +1514,9 @@ func TestQASweepCleanBranch(t *testing.T) {
 	if !res.QAClean {
 		t.Errorf("QAClean = false on a clean book, want true")
 	}
+	if w := LostTextWarning(res.Metrics); w != "" {
+		t.Errorf("warning = %q on a book with every chapter's text", w)
+	}
 	sn, err := scheduler.ReadSentinel(work, string(state.QASweep))
 	if err != nil {
 		t.Fatalf("read qa_sweep sentinel: %v", err)

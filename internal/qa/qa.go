@@ -227,6 +227,10 @@ type Report struct {
 	MultiLoop         []MultiLoopFinding `json:"multi_loop"`
 	TailRate          []TailRateHit      `json:"tail_rate"`
 	RetranscribeQueue []int              `json:"retranscribe_queue"`
+	// Partial are the swept chapters whose transcript sanitizing derived from an
+	// incomplete raw (transcript.FromIncompleteRaw), in chapter order. The pipeline
+	// reports them; they are never written to the report file the agents read.
+	Partial []int `json:"-"`
 }
 
 // Clean reports whether the sweep found nothing that warrants re-transcription or
@@ -281,6 +285,11 @@ func Run(input Input) (*Report, error) {
 		MultiLoop:         multiLoops(docs, input.WorkDir),
 		TailRate:          tailRateOutliers(docs),
 		RetranscribeQueue: retranscribeQueue(outliers, runs),
+	}
+	for _, d := range docs {
+		if d.t.FromIncompleteRaw {
+			rep.Partial = append(rep.Partial, d.number)
+		}
 	}
 	return rep, nil
 }

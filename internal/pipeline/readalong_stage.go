@@ -245,9 +245,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 			}
 		}
 	}
-	if len(lost) > 0 {
-		rep.Warning = "The full transcript was unavailable for " + namedChapters(lost) + "."
-	}
+	rep.Warning = lostTextWarning(lost)
 
 	// The FLACs a purge took (auto-purge at done) are cut again: the heal and the
 	// snap read them.

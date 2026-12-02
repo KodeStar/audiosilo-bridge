@@ -1254,12 +1254,19 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 			return scheduler.StageResult{}, fmt.Errorf("qa_sweep: no transcripts in %s, and no complete raw to rebuild %s from (asr and sanitizing must run first)", transcript.JSONDir, namedChapters(lost))
 		}
 	}
+	// The chapters the book goes on without (no transcript and no complete raw), and
+	// below those with only part of their text: the job's result names them.
+	var lost []int
 	for _, ch := range missing {
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		if _, _, err := e.readChapterTranscript("qa_sweep", book.WorkDir, ch); err != nil {
+		_, found, err := e.readChapterTranscript("qa_sweep", book.WorkDir, ch)
+		if err != nil {
 			return scheduler.StageResult{}, err
+		}
+		if !found {
+			lost = append(lost, ch)
 		}
 	}
 	durations := chapterDurations(manifest.Chapters)
@@ -1303,34 +1310,66 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 			midChapterRuns++
 		}
 	}
+	lost = append(lost, rep.Partial...)
+	slices.Sort(lost)
 	retranscribe := false
 	if book.Goal == state.GoalReadalong {
 		if retranscribe, err = e.readalongSweep(ctx, book, rep, r); err != nil {
 			return scheduler.StageResult{}, err
 		}
 	}
+	sweepMetrics := map[string]any{
+		// chapter_count keeps the cross-stage meaning (the book's manifest
+		// chapter count, like inspect/split/asr/sanitize) - NOT qa's internal
+		// wph-stats count, which excludes chapter 0 and lives in qa_report.json.
+		"chapter_count":      len(manifest.Chapters),
+		"wph_outliers":       len(rep.WPHOutliers),
+		"mid_chapter_runs":   midChapterRuns,
+		"cross_segment":      len(rep.CrossSegment),
+		"within_segment":     len(rep.WithinSegment),
+		"multi_loop":         len(rep.MultiLoop),
+		"tail_rate":          len(rep.TailRate),
+		"retranscribe_queue": len(rep.RetranscribeQueue),
+	}
+	if len(lost) > 0 {
+		sweepMetrics[lostTextMetric] = lost
+	}
 	result := scheduler.StageResult{
 		QAClean:            rep.Clean(),
 		RetranscribeNeeded: retranscribe,
-		Metrics: metrics(map[string]any{
-			// chapter_count keeps the cross-stage meaning (the book's manifest
-			// chapter count, like inspect/split/asr/sanitize) - NOT qa's internal
-			// wph-stats count, which excludes chapter 0 and lives in qa_report.json.
-			"chapter_count":      len(manifest.Chapters),
-			"wph_outliers":       len(rep.WPHOutliers),
-			"mid_chapter_runs":   midChapterRuns,
-			"cross_segment":      len(rep.CrossSegment),
-			"within_segment":     len(rep.WithinSegment),
-			"multi_loop":         len(rep.MultiLoop),
-			"tail_rate":          len(rep.TailRate),
-			"retranscribe_queue": len(rep.RetranscribeQueue),
-		}),
-		RateSample: rateSample(1, sweepSeconds),
+		Metrics:            metrics(sweepMetrics),
+		RateSample:         rateSample(1, sweepSeconds),
 	}
 	if err := scheduler.WriteSentinel(book.WorkDir, string(state.QASweep), result); err != nil {
 		return scheduler.StageResult{}, err
 	}
 	return result, nil
+}
+
+// lostTextMetric is the qa_sweep metric naming the chapters the run goes on without
+// all of their text: no transcript and no complete raw, or a transcript sanitizing
+// derived from an incomplete raw. The last sweep's is the run's (LostTextWarning).
+const lostTextMetric = "lost_text"
+
+// lostTextWarning is the warning a job's result carries for chapters whose full
+// transcript was unavailable, "" for none.
+func lostTextWarning(chapters []int) string {
+	if len(chapters) == 0 {
+		return ""
+	}
+	return "The full transcript was unavailable for " + namedChapters(chapters) + "."
+}
+
+// LostTextWarning is the warning for the chapters a qa_sweep run's metrics name
+// (store.StageRun.Metrics), "" for none: a whole run finishes with it on its result.
+func LostTextWarning(sweepMetrics json.RawMessage) string {
+	var m struct {
+		Lost []int `json:"lost_text"`
+	}
+	if json.Unmarshal(sweepMetrics, &m) != nil {
+		return ""
+	}
+	return lostTextWarning(m.Lost)
 }
 
 // flacLength is the length of a chapter's FLAC by ffprobe, 0 when it can't be had. A

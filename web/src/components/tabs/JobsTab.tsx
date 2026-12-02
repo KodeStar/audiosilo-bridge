@@ -46,6 +46,7 @@ import {
   parseDescribeResult,
   parseGenerateResult,
   resultSummary,
+  resultWarning,
 } from '@/lib/generate';
 import { jobHash } from '@/lib/tabs';
 import { Ago } from '../ui/Ago';
@@ -204,7 +205,7 @@ function JobCard({
   const report = reportText(job);
   const hint = stateHint(shown, job.error);
   const target = jobTarget(job, names?.names, names?.serverId);
-  const warning = isReadalong(job) ? parseReadalongResult(job.result)?.warning : undefined;
+  const warning = resultWarning(job);
 
   async function retry() {
     setBusy(true);

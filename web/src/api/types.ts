@@ -293,6 +293,9 @@ export interface GenerateResult {
   // before Phase 1c); when it wasn't, why, in a few plain words.
   description?: boolean;
   description_error?: string;
+  // The chapters the run went on without all of their text; absent when it had
+  // every chapter's.
+  warning?: string;
 }
 
 // What a description's no-verbatim check measured against ("none": the source
