@@ -119,13 +119,9 @@ func RestorePartialTranscripts(ctx context.Context, workDir string, m audio.Mani
 		if err != nil || !tr.FromIncompleteRaw {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(c.Chapter))) //nolint:gosec // the retained chapter's raw layer
-		if err != nil || !transcript.Complete(raw) {
+		full, _, err := sanitizedChapter(workDir, prov, c.Chapter)
+		if err != nil || full.FromIncompleteRaw {
 			continue // keep the surviving text and its warning
-		}
-		full, err := normalizeRaw(raw, prov, c.Chapter)
-		if err != nil {
-			continue // even a raw with the required fields can have invalid segments
 		}
 		if err := writeChapterLayers(workDir, full); err != nil {
 			return err

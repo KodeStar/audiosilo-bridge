@@ -234,7 +234,8 @@ func TestRetranscribeRejectsIncompleteFreshRaw(t *testing.T) {
 					seedNormalized(t, work, orig)
 				}
 				rawPath := seedRaw(t, work, 2, []byte(`{"segments":[]}`))
-				for _, dir := range []string{transcript.TextDir, transcript.RepairedDir, spelling.CorrectedDir} {
+				layers := []string{transcript.TextDir, transcript.RepairedDir, spelling.CorrectedDir}
+				for _, dir := range layers {
 					if err := transcript.WriteText(filepath.Join(work, dir), 2, dir); err != nil {
 						t.Fatal(err)
 					}
@@ -257,7 +258,7 @@ func TestRetranscribeRejectsIncompleteFreshRaw(t *testing.T) {
 				} else if err != nil || transcript.PlainText(tr) != transcript.PlainText(orig) || tr.FromIncompleteRaw != orig.FromIncompleteRaw {
 					t.Errorf("original after repair = %+v, %v", tr, err)
 				}
-				for _, dir := range []string{transcript.TextDir, transcript.RepairedDir, spelling.CorrectedDir} {
+				for _, dir := range layers {
 					if got, err := os.ReadFile(filepath.Join(work, dir, transcript.TextName(2))); err != nil || string(got) != dir+"\n" {
 						t.Errorf("%s after repair = %q, %v", dir, got, err)
 					}
