@@ -2539,7 +2539,7 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	// judges the old original again and adopts again, and after it nothing is stale. A
 	// resume that kept (the JSON already the re-run's) can't drop them: a later clip
 	// repair of this chapter may be there too.
-	_ = removeChapterDerived(book.WorkDir, chapter)
+	removeChapterDerived(book.WorkDir, chapter)
 	// Re-derive the json/text layers from freshT (freshRaw normalized) through the
 	// shared writer, so this path cannot drift from sanitize's derivation.
 	if err := writeChapterLayers(book.WorkDir, freshT); err != nil {
@@ -2714,7 +2714,7 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 		// A retry of an obsolete verdict invalidates its layers before the
 		// splice writes a new verdict, once the replacement raw is complete.
 		if obsolete {
-			_ = removeChapterDerived(book.WorkDir, chapter)
+			removeChapterDerived(book.WorkDir, chapter)
 			obsolete = false
 		}
 		return raw, nil
@@ -2739,7 +2739,7 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 	}
 	if obsolete && !res.Spliced {
 		// A no-op can return without decoding the window.
-		_ = removeChapterDerived(book.WorkDir, chapter)
+		removeChapterDerived(book.WorkDir, chapter)
 	}
 	if err != nil {
 		return repair.ClipResult{Chapter: chapter}, fmt.Errorf("retranscribing: %s chapter %d: %w", label, chapter, err)
@@ -2861,14 +2861,20 @@ func clipVerdictSuccessful(v repair.TailVerdict, ok bool) bool {
 
 // removeChapterDerived drops a chapter's stale repaired and corrected text so a later
 // correcting run re-derives them from the adopted raw (both are idempotent re-derives,
-// so removing them is always safe). It returns the first failure other than a missing
-// file; callers that only clean up ignore it.
-func removeChapterDerived(workDir string, chapter int) error {
-	var first error
-	for _, dir := range []string{transcript.RepairedDir, spelling.CorrectedDir} {
-		if err := os.Remove(filepath.Join(workDir, dir, transcript.TextName(chapter))); err != nil && !errors.Is(err, os.ErrNotExist) && first == nil {
-			first = err
-		}
+// so removing them is always safe).
+func removeChapterDerived(workDir string, chapter int) {
+	for _, dir := range chapterDerivedDirs {
+		_ = os.Remove(filepath.Join(workDir, dir, transcript.TextName(chapter)))
 	}
-	return first
+}
+
+// chapterDerivedDirs holds the text layers made from a chapter's transcript, which the
+// text readers prefer to it.
+var chapterDerivedDirs = []string{transcript.RepairedDir, spelling.CorrectedDir}
+
+// hasChapterDerived reports whether a chapter has a repaired or corrected text layer.
+func hasChapterDerived(workDir string, chapter int) bool {
+	return slices.ContainsFunc(chapterDerivedDirs, func(dir string) bool {
+		return fsutil.IsFile(filepath.Join(workDir, dir, transcript.TextName(chapter)))
+	})
 }

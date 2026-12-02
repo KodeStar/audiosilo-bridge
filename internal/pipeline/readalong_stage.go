@@ -239,7 +239,10 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		if err != nil {
 			return scheduler.StageResult{}, err
 		}
-		if found && tr.FromIncompleteRaw {
+		// Restore only a chapter with no repaired or corrected text: nothing in the
+		// read-along flow makes those again, so one that has them aligns as it is
+		// and is named in the warning (Generate's restore drops and rebuilds them).
+		if found && tr.FromIncompleteRaw && !hasChapterDerived(book.WorkDir, c.Chapter) {
 			tr, err = restorePartialChapter(book.WorkDir, prov, c.Chapter, tr)
 			if err != nil {
 				e.log.Warn("read-along: could not restore the partial chapter", "chapter", c.Chapter, "err", err)

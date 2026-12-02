@@ -4801,9 +4801,12 @@ internal/
             read-along run at qa_sweep with goal "" (continueReadalongRun via
             ContinueChapters, decision 7). Before that sweep it restores a chapter
             marked from_incomplete_raw if the complete raw is available, dropping
-            its repaired and corrected text (made from the partial one). Alignment
-            applies the same restore before it reads the chapter's words. A chapter
-            that stays partial is named in the job's warning. A chapters job clears a read-along run rather than
+            its repaired and corrected text (made from the partial one; a removal
+            that fails does not stop the restore). Alignment applies the same restore
+            before it reads the chapter's words, but only to a chapter with no
+            repaired or corrected text, since nothing in the read-along flow makes
+            those again; one that has them aligns as it is. A chapter that stays
+            partial is named in the job's warning. A chapters job clears a read-along run rather than
             refusing it as a whole run.
             v2.7.0 (bridge#24): every job end here (release) closes the Handler's end
             signal (endSignal/signalEnd), and the give-way waits (awaitChaptersGivingWay,

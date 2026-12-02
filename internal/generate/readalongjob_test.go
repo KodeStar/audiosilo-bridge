@@ -642,13 +642,17 @@ func TestReadalongRealignsPartialChapter(t *testing.T) {
 	for _, tc := range []struct {
 		name                                            string
 		marked, adopted, fullRaw, restored, textBlocked bool
-		warning                                         string
+		// layers: chapter 1 has repaired and corrected text, which nothing in the
+		// read-along flow makes again, so alignment keeps it and the partial words.
+		layers  bool
+		warning string
 	}{
-		{"full raw returned", true, false, true, true, false, ""},
-		{"base text cannot be written", true, false, true, false, true, warn},
-		{"raw still short", true, false, false, false, false, warn},
-		{"unmarked older adoption", false, true, false, false, false, warn},
-		{"unmarked transcript and complete raw", false, false, true, false, false, ""},
+		{"full raw returned", true, false, true, true, false, false, ""},
+		{"full raw beside repaired text", true, false, true, false, false, true, warn},
+		{"base text cannot be written", true, false, true, false, true, false, warn},
+		{"raw still short", true, false, false, false, false, true, warn},
+		{"unmarked older adoption", false, true, false, false, false, true, warn},
+		{"unmarked transcript and complete raw", false, false, true, false, false, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -689,8 +693,10 @@ func TestReadalongRealignsPartialChapter(t *testing.T) {
 			if tc.adopted {
 				mustWrite(t, filepath.Join(work, "repair_outcomes.json"), `{"1":{"chapter":1,"action":"retranscribe","outcome":"adopted"}}`)
 			}
-			for _, dir := range []string{transcript.RepairedDir, spelling.CorrectedDir} {
-				mustWrite(t, filepath.Join(work, dir, transcript.TextName(1)), dir)
+			if tc.layers {
+				for _, dir := range []string{transcript.RepairedDir, spelling.CorrectedDir} {
+					mustWrite(t, filepath.Join(work, dir, transcript.TextName(1)), dir)
+				}
 			}
 			if tc.textBlocked {
 				mustWrite(t, filepath.Join(work, transcript.TextDir), "blocked")
@@ -727,9 +733,9 @@ func TestReadalongRealignsPartialChapter(t *testing.T) {
 			}
 			for _, dir := range []string{transcript.RepairedDir, spelling.CorrectedDir} {
 				got, err := os.ReadFile(filepath.Join(work, dir, transcript.TextName(1)))
-				if tc.restored {
+				if !tc.layers {
 					if !errors.Is(err, os.ErrNotExist) {
-						t.Errorf("stale %s: %v", dir, err)
+						t.Errorf("unexpected %s: %v", dir, err)
 					}
 				} else if err != nil || string(got) != dir {
 					t.Errorf("%s = %q, %v", dir, got, err)

@@ -138,15 +138,11 @@ func restorePartialChapter(workDir string, prov asrProvenance, chapter int, tr t
 	if err != nil || !found || full.FromIncompleteRaw {
 		return tr, nil
 	}
-	// Keep the preferred text until the new base text is on disk. A stale
-	// preferred layer that cannot be removed leaves the partial mark in place
-	// (no error: the chapter goes on as partial and a later run restores it).
+	// Keep the preferred text until the new base text is on disk.
 	if err := transcript.WriteText(filepath.Join(workDir, transcript.TextDir), chapter, transcript.PlainText(full)); err != nil {
 		return tr, err
 	}
-	if removeChapterDerived(workDir, chapter) != nil {
-		return tr, nil
-	}
+	removeChapterDerived(workDir, chapter)
 	// The shared writer commits the JSON last (the text it writes again is the same).
 	if err := writeChapterLayers(workDir, full); err != nil {
 		return tr, err

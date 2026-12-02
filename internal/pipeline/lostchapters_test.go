@@ -303,3 +303,27 @@ func TestQASweepRecognizesLegacyPartial(t *testing.T) {
 		})
 	}
 }
+
+// A stale repaired layer that can't be removed does not hold back Generate's restore of
+// a partial chapter whose complete raw is back: the full transcript replaces the
+// partial one, as it did before the restore checked the cleanup.
+func TestRestorePartialGoesOnWhenCleanupFails(t *testing.T) {
+	book, _ := lostFixture(t, 1, 1)
+	work := book.WorkDir
+	partial := transcript.Transcript{Schema: transcript.Schema, Chapter: 1, Segments: []transcript.Segment{{Text: " cut short", End: 1}}, FromIncompleteRaw: true}
+	if err := transcript.WriteNormalized(filepath.Join(work, transcript.JSONDir), partial); err != nil {
+		t.Fatal(err)
+	}
+	// A non-empty directory where the repaired text goes: os.Remove fails on it.
+	stuck := filepath.Join(work, transcript.RepairedDir, transcript.TextName(1))
+	if err := os.MkdirAll(filepath.Join(stuck, "x"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := RestorePartialTranscripts(t.Context(), work, audio.Manifest{Chapters: []audio.Chapter{{Chapter: 1}}}); err != nil {
+		t.Fatal(err)
+	}
+	tr, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), 1)
+	if err != nil || tr.FromIncompleteRaw || transcript.PlainText(tr) == transcript.PlainText(partial) {
+		t.Fatalf("chapter 1 = %+v, %v, want the complete raw's transcript", tr, err)
+	}
+}
