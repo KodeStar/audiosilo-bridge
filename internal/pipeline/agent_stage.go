@@ -1135,6 +1135,13 @@ type repairOutcome struct {
 	ClipEndSec   float64 `json:"clip_end_sec,omitempty"`
 }
 
+// A retranscribe's repairOutcome.Outcome values (retranscribeChapter).
+const (
+	outcomeAdopted    = "adopted"
+	outcomeKept       = "kept"
+	outcomeIncomplete = "incomplete"
+)
+
 // loadRepairOutcomes reads repair_outcomes.json (chapter -> outcome), tolerating an absent,
 // unreadable, or malformed file as an empty map so a first round (or a corrupt artifact)
 // starts fresh rather than failing the stage.
@@ -2094,7 +2101,7 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 				return scheduler.StageResult{}, rerr
 			}
 			retranscribed++
-			if outcome == "adopted" {
+			if outcome == outcomeAdopted {
 				adopted++
 			} else {
 				kept++ // an incomplete re-run leaves the chapter as it was too
@@ -2363,7 +2370,7 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 		if r.Note != nil {
 			r.Note(fmt.Sprintf("re-transcribing: chapter %d's new transcription came back incomplete, so it was not used", chapter))
 		}
-		return "incomplete", nil
+		return outcomeIncomplete, nil
 	}
 	meta := transcript.Meta{Chapter: chapter, Backend: setup.Backend.ID(), Model: setup.Model, Language: setup.Language}
 	freshT, err := transcript.Normalize(freshRaw, meta)
@@ -2386,7 +2393,7 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 		// the original: adopt it again, a no-op re-derive.
 		current, _ := os.ReadFile(rawPath) //nolint:gosec // path derives from the book's work dir
 		if !readalongRule || !bytes.Equal(current, freshRaw) {
-			return "kept", nil
+			return outcomeKept, nil
 		}
 	}
 
@@ -2409,7 +2416,7 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	if err := writeChapterLayers(book.WorkDir, freshT); err != nil {
 		return "", fmt.Errorf("retranscribing: %w", err)
 	}
-	return "adopted", nil
+	return outcomeAdopted, nil
 }
 
 // unreadableSuffix names the copy of a normalized transcript that couldn't be read,
