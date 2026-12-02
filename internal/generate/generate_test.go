@@ -217,13 +217,13 @@ func (l *libraries) Status(id int64) (link.LibraryStatus, bool) {
 // hooks is a test executor: the scheduler's stub with a hook per stage, and the
 // validating stage leaving sidecars in the work dir as the real one does.
 type hooks struct {
-	t            *testing.T
-	contributing *pipeline.Executor
-	stub         *scheduler.StubExecutor
-	db           *store.DB
-	mu           sync.Mutex
-	parks        map[string]int // stage -> how many times to park there
-	block        map[string]chan struct{}
+	t          *testing.T
+	realStages map[state.State]*pipeline.Executor
+	stub       *scheduler.StubExecutor
+	db         *store.DB
+	mu         sync.Mutex
+	parks      map[string]int // stage -> how many times to park there
+	block      map[string]chan struct{}
 	// estimated, when set, is the fact pass's spend as a codex run records it: a
 	// complete estimate from the pricing table, no reported cost.
 	estimated float64
@@ -240,7 +240,7 @@ type hooks struct {
 
 func (e *hooks) Execute(ctx context.Context, b store.Book, st state.State, r scheduler.StageReport) (scheduler.StageResult, error) {
 	e.mu.Lock()
-	contributing := e.contributing
+	realExec := e.realStages[st]
 	gate := e.block[string(st)]
 	park := e.parks[string(st)] > 0
 	if park {
@@ -265,6 +265,9 @@ func (e *hooks) Execute(ctx context.Context, b store.Book, st state.State, r sch
 			return scheduler.StageResult{}, scheduler.ParkWithCode(state.ParkASRWorkerWaiting, "speech recognition waits for an ASR worker")
 		}
 		return scheduler.StageResult{}, scheduler.ParkWithCode(state.ParkAgentValidationExhausted, "the fact pass kept failing its checks")
+	}
+	if realExec != nil {
+		return realExec.Execute(ctx, b, st, r)
 	}
 	e.mu.Lock()
 	windowed, inspectErr := e.windowed, e.inspectErr
@@ -294,10 +297,6 @@ func (e *hooks) Execute(ctx context.Context, b store.Book, st state.State, r sch
 		}
 	}
 	switch st {
-	case state.Contributing:
-		if contributing != nil {
-			return contributing.Execute(ctx, b, st, r)
-		}
 	case state.FactPass:
 		// Spend, as an agent stage records it on its open run.
 		e.mu.Lock()
@@ -545,7 +544,9 @@ func TestGenerateFolderBook(t *testing.T) {
 	hr := newHarness(t)
 	data := t.TempDir()
 	hr.exec.mu.Lock()
-	hr.exec.contributing = pipeline.NewExecutor(pipeline.Config{DB: hr.db, DataDir: data, ContribMode: "local"})
+	hr.exec.realStages = map[state.State]*pipeline.Executor{
+		state.Contributing: pipeline.NewExecutor(pipeline.Config{DB: hr.db, DataDir: data, ContribMode: "local"}),
+	}
 	hr.exec.mu.Unlock()
 	asr := hr.exec.gate("asr")
 	hr.srv.add(21, "Author/Book", `{"source":"auto","contribute":"local"}`)

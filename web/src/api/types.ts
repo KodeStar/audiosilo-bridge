@@ -293,6 +293,9 @@ export interface GenerateResult {
   // before Phase 1c); when it wasn't, why, in a few plain words.
   description?: boolean;
   description_error?: string;
+  // The chapters the run went on without all of their text; absent when it had
+  // every chapter's.
+  warning?: string;
 }
 
 // What a description's no-verbatim check measured against ("none": the source
@@ -337,6 +340,7 @@ export interface ReadalongResult {
   // Whether the job transcribed the book (false: an earlier run's transcript).
   transcribed: boolean;
   ebook_sha256: string;
+  warning?: string;
 }
 
 // store.ServerJob

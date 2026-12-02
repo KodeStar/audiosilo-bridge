@@ -94,20 +94,24 @@ func TestALostChapterStopsNoBook(t *testing.T) {
 		raws   []int
 		stages []state.State
 		seed   func(t *testing.T, work string)
+		lost   string // the chapters the sweep says the run goes on without
 	}{
 		{"transcripts of 1 and 3, no raws, at qa_sweep", nil, []state.State{state.QASweep}, func(t *testing.T, work string) {
 			writeQATranscript(t, work, 1, cleanSegs())
 			writeQATranscript(t, work, 3, cleanSegs())
-		}},
-		{"raws of 1 and 3, at sanitizing", []int{1, 3}, []state.State{state.Sanitizing, state.QASweep}, func(*testing.T, string) {}},
+		}, "chapter 2"},
+		{"raws of 1 and 3, at sanitizing", []int{1, 3}, []state.State{state.Sanitizing, state.QASweep}, func(*testing.T, string) {}, "chapter 2"},
 		{"raws of 1 and 3, 2's incomplete, at sanitizing", []int{1, 3}, []state.State{state.Sanitizing, state.QASweep}, func(t *testing.T, work string) {
 			seedRaw(t, work, 2, incomplete)
-		}},
+		}, "chapter 2"},
+		{"raws of 1 and 3, 2's cut short past reading, at sanitizing", []int{1, 3}, []state.State{state.Sanitizing, state.QASweep}, func(t *testing.T, work string) {
+			seedRaw(t, work, 2, incomplete[:len(incomplete)/2])
+		}, "chapter 2"},
 		{"every raw incomplete, at sanitizing", nil, []state.State{state.Sanitizing, state.QASweep}, func(t *testing.T, work string) {
 			for ch := 1; ch <= 3; ch++ {
 				seedRaw(t, work, ch, incomplete)
 			}
-		}},
+		}, "chapters 1, 2, 3"},
 	} {
 		for _, goal := range []string{"", state.GoalReadalong} {
 			t.Run(tc.name+" "+goal, func(t *testing.T) {
@@ -115,10 +119,15 @@ func TestALostChapterStopsNoBook(t *testing.T) {
 				book.Goal = goal
 				tc.seed(t, book.WorkDir)
 				exe := NewExecutor(Config{DB: openTestDB(t), DataDir: t.TempDir(), Fallback: scheduler.NewStubExecutor(0, 0)})
+				var res scheduler.StageResult
 				for _, st := range tc.stages {
-					if _, err := exe.Execute(t.Context(), book, st, scheduler.StageReport{}); err != nil {
+					var err error
+					if res, err = exe.Execute(t.Context(), book, st, scheduler.StageReport{}); err != nil {
 						t.Fatalf("%s: %v", st, err)
 					}
+				}
+				if got, want := LostTextWarning(res.Metrics), "The full transcript was unavailable for "+tc.lost+"."; got != want {
+					t.Errorf("warning = %q, want %q", got, want)
 				}
 				if len(tc.raws) == 0 && tc.stages[0] == state.Sanitizing {
 					return
@@ -134,8 +143,9 @@ func TestALostChapterStopsNoBook(t *testing.T) {
 	}
 }
 
-// TestReadalongAligningGoesOnWithoutALostChapter: the alignment leaves it out.
-func TestReadalongAligningGoesOnWithoutALostChapter(t *testing.T) {
+// Once one transcript is back, the sweep passes. Alignment records every chapter
+// it couldn't read, including on a later run that resumes directly at alignment.
+func TestReadalongAligningNamesLostChapters(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg not installed")
@@ -144,10 +154,25 @@ func TestReadalongAligningGoesOnWithoutALostChapter(t *testing.T) {
 	if err := os.Remove(filepath.Join(book.WorkDir, transcript.JSONDir, transcript.JSONName(1))); err != nil {
 		t.Fatal(err)
 	}
-	exe := NewExecutor(Config{DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(&healBackend{}), Fallback: scheduler.NewStubExecutor(0, 0)})
-	if _, err := exe.Execute(t.Context(), book, state.ReadalongAligning, scheduler.StageReport{}); err != nil {
+	exe := NewExecutor(Config{DB: openTestDB(t), DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(&healBackend{}), Fallback: scheduler.NewStubExecutor(0, 0)})
+	if _, err := exe.Execute(t.Context(), book, state.QASweep, scheduler.StageReport{}); err != nil {
 		t.Fatal(err)
 	}
+	checkAlignment := func(want string) {
+		t.Helper()
+		if _, err := exe.Execute(t.Context(), book, state.ReadalongAligning, scheduler.StageReport{}); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := ReadReadalongReport(book.WorkDir)
+		if err != nil || rep.Warning != "The full transcript was unavailable for "+want+"." {
+			t.Fatalf("warning = %q, want %s (%v)", rep.Warning, want, err)
+		}
+	}
+	checkAlignment("chapter 1")
+	if err := os.Remove(filepath.Join(book.WorkDir, transcript.JSONDir, transcript.JSONName(2))); err != nil {
+		t.Fatal(err)
+	}
+	checkAlignment("chapters 1, 2")
 }
 
 // TestSanitizeKeepsTheTranscriptOfAnIncompleteRaw: a raw cut short since asr never replaces
@@ -169,6 +194,9 @@ func TestSanitizeKeepsTheTranscriptOfAnIncompleteRaw(t *testing.T) {
 		tr, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), ch)
 		if err != nil || !strings.Contains(transcript.PlainText(tr), want) {
 			t.Errorf("chapter %d = %q (%v), want %q", ch, transcript.PlainText(tr), err, want)
+		}
+		if tr.FromIncompleteRaw != (ch == 2) {
+			t.Errorf("chapter %d marked as derived from an incomplete raw = %t", ch, tr.FromIncompleteRaw)
 		}
 		text, err := os.ReadFile(filepath.Join(work, transcript.TextDir, transcript.TextName(ch))) //nolint:gosec // test path
 		if err != nil || !strings.Contains(string(text), want) {

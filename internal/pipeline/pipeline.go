@@ -1109,18 +1109,31 @@ func writeChapterLayers(workDir string, tr transcript.Transcript) error {
 
 // sanitizedChapter is the transcript sanitize gives a chapter: its raw's (normalizeRaw),
 // or the one it has where the raw isn't complete (cut short or damaged since asr, which
-// leaves none).
-func sanitizedChapter(workDir string, prov asrProvenance, chapter int) (transcript.Transcript, error) {
+// leaves none). found is false for a chapter with no transcript whose raw is cut short
+// past normalizing: it is lost, as readChapterTranscript has it, and qa_sweep names it.
+func sanitizedChapter(workDir string, prov asrProvenance, chapter int) (tr transcript.Transcript, found bool, err error) {
 	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
-	if err != nil || !transcript.Complete(raw) {
-		if tr, err := transcript.ReadNormalized(filepath.Join(workDir, transcript.JSONDir), chapter); err == nil {
-			return tr, nil
+	complete := err == nil && transcript.Complete(raw)
+	missing := false
+	if !complete {
+		tr, jerr := transcript.ReadNormalized(filepath.Join(workDir, transcript.JSONDir), chapter)
+		if jerr == nil {
+			return tr, true, nil
 		}
+		missing = errors.Is(jerr, os.ErrNotExist)
 	}
 	if err != nil {
-		return transcript.Transcript{}, fmt.Errorf("read chapter %d: %w", chapter, err)
+		return transcript.Transcript{}, true, fmt.Errorf("read chapter %d: %w", chapter, err)
 	}
-	return normalizeRaw(raw, prov, chapter)
+	tr, err = normalizeRaw(raw, prov, chapter)
+	if err != nil {
+		if missing {
+			return transcript.Transcript{}, false, nil
+		}
+		return transcript.Transcript{}, true, err
+	}
+	tr.FromIncompleteRaw = !complete
+	return tr, true, nil
 }
 
 // normalizeRaw normalizes a chapter's raw layer the way sanitize does: under the book's
@@ -1177,11 +1190,13 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		tr, err := sanitizedChapter(book.WorkDir, prov, chNum)
+		tr, found, err := sanitizedChapter(book.WorkDir, prov, chNum)
 		if err != nil {
 			return scheduler.StageResult{}, fmt.Errorf("sanitize: %w", err)
 		}
-		if err := writeChapterLayers(book.WorkDir, tr); err != nil {
+		if !found {
+			e.log.Warn("sanitize: a chapter with no transcript has a raw cut short past reading; going on without it", "chapter", chNum)
+		} else if err := writeChapterLayers(book.WorkDir, tr); err != nil {
 			return scheduler.StageResult{}, fmt.Errorf("sanitize: %w", err)
 		}
 		if r.Progress != nil {
@@ -1251,12 +1266,19 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 			return scheduler.StageResult{}, fmt.Errorf("qa_sweep: no transcripts in %s, and no complete raw to rebuild %s from (asr and sanitizing must run first)", transcript.JSONDir, namedChapters(lost))
 		}
 	}
+	// The chapters the book goes on without (no transcript and no complete raw), and
+	// below those with only part of their text: the job's result names them.
+	var lostText []int
 	for _, ch := range missing {
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		if _, _, err := e.readChapterTranscript("qa_sweep", book.WorkDir, ch); err != nil {
+		_, found, err := e.readChapterTranscript("qa_sweep", book.WorkDir, ch)
+		if err != nil {
 			return scheduler.StageResult{}, err
+		}
+		if !found {
+			lostText = append(lostText, ch)
 		}
 	}
 	durations := chapterDurations(manifest.Chapters)
@@ -1300,34 +1322,66 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 			midChapterRuns++
 		}
 	}
+	lostText = append(lostText, rep.Partial...)
+	slices.Sort(lostText)
 	retranscribe := false
 	if book.Goal == state.GoalReadalong {
 		if retranscribe, err = e.readalongSweep(ctx, book, rep, r); err != nil {
 			return scheduler.StageResult{}, err
 		}
 	}
+	sweepMetrics := map[string]any{
+		// chapter_count keeps the cross-stage meaning (the book's manifest
+		// chapter count, like inspect/split/asr/sanitize) - NOT qa's internal
+		// wph-stats count, which excludes chapter 0 and lives in qa_report.json.
+		"chapter_count":      len(manifest.Chapters),
+		"wph_outliers":       len(rep.WPHOutliers),
+		"mid_chapter_runs":   midChapterRuns,
+		"cross_segment":      len(rep.CrossSegment),
+		"within_segment":     len(rep.WithinSegment),
+		"multi_loop":         len(rep.MultiLoop),
+		"tail_rate":          len(rep.TailRate),
+		"retranscribe_queue": len(rep.RetranscribeQueue),
+	}
+	if len(lostText) > 0 {
+		sweepMetrics[lostTextMetric] = lostText
+	}
 	result := scheduler.StageResult{
 		QAClean:            rep.Clean(),
 		RetranscribeNeeded: retranscribe,
-		Metrics: metrics(map[string]any{
-			// chapter_count keeps the cross-stage meaning (the book's manifest
-			// chapter count, like inspect/split/asr/sanitize) - NOT qa's internal
-			// wph-stats count, which excludes chapter 0 and lives in qa_report.json.
-			"chapter_count":      len(manifest.Chapters),
-			"wph_outliers":       len(rep.WPHOutliers),
-			"mid_chapter_runs":   midChapterRuns,
-			"cross_segment":      len(rep.CrossSegment),
-			"within_segment":     len(rep.WithinSegment),
-			"multi_loop":         len(rep.MultiLoop),
-			"tail_rate":          len(rep.TailRate),
-			"retranscribe_queue": len(rep.RetranscribeQueue),
-		}),
-		RateSample: rateSample(1, sweepSeconds),
+		Metrics:            metrics(sweepMetrics),
+		RateSample:         rateSample(1, sweepSeconds),
 	}
 	if err := scheduler.WriteSentinel(book.WorkDir, string(state.QASweep), result); err != nil {
 		return scheduler.StageResult{}, err
 	}
 	return result, nil
+}
+
+// lostTextMetric is the qa_sweep metric naming the chapters the run goes on without
+// all of their text: no transcript and no complete raw, or a transcript sanitizing
+// derived from an incomplete raw. The last sweep's is the run's (LostTextWarning).
+const lostTextMetric = "lost_text"
+
+// lostTextWarning is the warning a job's result carries for chapters whose full
+// transcript was unavailable, "" for none.
+func lostTextWarning(chapters []int) string {
+	if len(chapters) == 0 {
+		return ""
+	}
+	return "The full transcript was unavailable for " + namedChapters(chapters) + "."
+}
+
+// LostTextWarning is the warning for the chapters a qa_sweep run's metrics name
+// (store.StageRun.Metrics), "" for none: a whole run finishes with it on its result.
+func LostTextWarning(sweepMetrics json.RawMessage) string {
+	var m struct {
+		Lost []int `json:"lost_text"`
+	}
+	if json.Unmarshal(sweepMetrics, &m) != nil {
+		return ""
+	}
+	return lostTextWarning(m.Lost)
 }
 
 // flacLength is the length of a chapter's FLAC by ffprobe, 0 when it can't be had. A
