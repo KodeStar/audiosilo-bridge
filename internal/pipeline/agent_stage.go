@@ -1320,8 +1320,9 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 		// incomplete in the previous life is tried again too (dropIncompleteClipOutcomes).
 		if done == 0 {
 			_ = os.Remove(retranscribeStalledPath(book.WorkDir))
+			// A failed rewrite only leaves the clip accepted, as before: no reason to stop.
 			if err := dropIncompleteClipOutcomes(book.WorkDir); err != nil {
-				return scheduler.StageResult{}, fmt.Errorf("qa_adjudicating: %w", err)
+				e.log.Warn("qa_adjudicating: could not drop incomplete clip outcomes", "err", err)
 			}
 		}
 	}
@@ -1345,7 +1346,7 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 		}
 	}
 	acceptOnly := incomplete > 0 && remaining == 0
-	if e.db != nil && done >= maxQARounds && !acceptOnly {
+	if done >= maxQARounds && !acceptOnly {
 		// Round-cap park: clear the stall marker too, so ANY ParkQANoConverge at this
 		// stage leaves a clean slate - a user Retry then gets one fresh round.
 		_ = os.Remove(retranscribeStalledPath(book.WorkDir))
@@ -1725,8 +1726,8 @@ func dropIncompleteClipOutcomes(workDir string) error {
 	outcomes := loadRepairOutcomes(workDir)
 	n := len(outcomes)
 	maps.DeleteFunc(outcomes, func(_ int, oc repairOutcome) bool {
-		clip, ok := incompleteRepair(oc)
-		return ok && clip
+		clip, _ := incompleteRepair(oc)
+		return clip
 	})
 	if len(outcomes) == n {
 		return nil
@@ -2861,7 +2862,8 @@ func clipVerdictSuccessful(v repair.TailVerdict, ok bool) bool {
 
 // removeChapterDerived drops a chapter's stale repaired and corrected text so a later
 // correcting run re-derives them from the adopted raw (both are idempotent re-derives,
-// so removing them is always safe).
+// so removing them is safe where a correcting run follows; read-along alone has none,
+// see hasChapterDerived).
 func removeChapterDerived(workDir string, chapter int) {
 	for _, dir := range chapterDerivedDirs {
 		_ = os.Remove(filepath.Join(workDir, dir, transcript.TextName(chapter)))
