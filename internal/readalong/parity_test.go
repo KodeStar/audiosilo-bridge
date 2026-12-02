@@ -65,7 +65,7 @@ func TestParityWithSpike(t *testing.T) {
 			res := readalong.Align(text.Sections(), tl.BookWords(words, nil))
 			took := time.Since(start)
 			pyRes := py.result()
-			goCov, pyCov := readalong.TextCoverage(res, false), readalong.TextCoverage(pyRes, false)
+			goCov, pyCov := readalong.TextCoverage(res, readalong.Timeline{}, nil), readalong.TextCoverage(pyRes, readalong.Timeline{}, nil)
 			t.Logf("go: %d/%d sentences aligned, body %.4f, %d matched tokens (%s); python: %d/%d, body %.4f, %d matched",
 				res.AlignedSentences, res.Sentences, goCov, res.MatchedTokens, took.Round(time.Millisecond),
 				py.Stats.AlignedSentences, py.Stats.Sentences, pyCov, py.Stats.MatchedTokens)
@@ -94,7 +94,7 @@ func TestParityWithSpike(t *testing.T) {
 				t.Errorf("shared sentence starts: %d, median |d| %v", len(diffs), median(diffs))
 			}
 			m, err := readalong.Build(res, text, tl, b.EPUB, readalong.Generator{Version: "spike-parity",
-				ASR: "mlx-community/whisper-large-v3-turbo", Now: time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)}, false)
+				ASR: "mlx-community/whisper-large-v3-turbo", Now: time.Date(2026, 10, 29, 12, 0, 0, 0, time.UTC)}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

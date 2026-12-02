@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"path"
+	"slices"
 	"sort"
 	"time"
 )
@@ -110,10 +111,15 @@ func round2(x float64) float64 { return math.Round(x*100) / 100 }
 
 func round4(x float64) float64 { return math.Round(x*10000) / 10000 }
 
-// TextCoverage counts aligned sentence characters. With a complete transcript,
-// the first and last aligned sentences bound the read body. With chapter text
-// missing, unaligned ends may belong to those chapters, so count the whole ebook.
-func TextCoverage(res Result, incompleteTranscript bool) float64 {
+// TextCoverage is the share of the ebook's sentence characters lined up. The
+// first and last aligned sentences bound the read body, so front and back matter
+// the narrator didn't read don't count against it. lost is the chapters whose
+// transcript text is missing or partial: the text before the first aligned
+// sentence counts when one of them plays at or before that sentence's chapter
+// (it may be that chapter's narration), and the text after the last when one
+// plays at or after the last's. A lost chapter between the two is already inside
+// the body. With nothing lost it is the body coverage the map has always carried.
+func TextCoverage(res Result, tl Timeline, lost []int) float64 {
 	type sent struct {
 		chars   int
 		aligned bool
@@ -141,13 +147,12 @@ func TextCoverage(res Result, incompleteTranscript bool) float64 {
 			all = append(all, it.sent)
 		}
 	}
-	if !incompleteTranscript {
-		for len(all) > 0 && !all[0].aligned {
-			all = all[1:]
-		}
-		for len(all) > 0 && !all[len(all)-1].aligned {
-			all = all[:len(all)-1]
-		}
+	keepLead, keepTail := lostAtEnds(res, tl, lost)
+	for !keepLead && len(all) > 0 && !all[0].aligned {
+		all = all[1:]
+	}
+	for !keepTail && len(all) > 0 && !all[len(all)-1].aligned {
+		all = all[:len(all)-1]
 	}
 	total, aligned := 0, 0
 	for _, s := range all {
@@ -157,6 +162,34 @@ func TextCoverage(res Result, incompleteTranscript bool) float64 {
 		}
 	}
 	return round4(float64(aligned) / float64(max(total, 1)))
+}
+
+// lostAtEnds reports whether a lost chapter plays at or before the first aligned
+// span's chapter (lead) and at or after the last's (tail), in timeline order. A
+// lost chapter the timeline doesn't place counts at both ends.
+func lostAtEnds(res Result, tl Timeline, lost []int) (lead, tail bool) {
+	if len(lost) == 0 {
+		return false, false
+	}
+	first, last := math.Inf(1), math.Inf(-1)
+	for _, sec := range res.Sections {
+		for _, sp := range sec.Spans {
+			first, last = math.Min(first, sp.T0), math.Max(last, sp.T0)
+		}
+	}
+	if math.IsInf(first, 1) {
+		return false, false // nothing aligned: coverage is 0 either way
+	}
+	firstAt, lastAt := tl.ChapterAt(first), tl.ChapterAt(last)
+	for _, ch := range lost {
+		k := slices.IndexFunc(tl.Chapters, func(c PlacedChapter) bool { return c.Chapter == ch })
+		if k < 0 {
+			return true, true
+		}
+		lead = lead || k <= firstAt
+		tail = tail || k >= lastAt
+	}
+	return lead, tail
 }
 
 // AudioCoverage is the share of the audio inside a span.
@@ -175,7 +208,7 @@ func AudioCoverage(res Result, duration float64) float64 {
 
 // Build writes the map of an alignment: CFIs from the text, times clamped to the
 // book and rounded, the coverage and the audio gaps.
-func Build(res Result, text *Text, tl Timeline, ebookPath string, gen Generator, incompleteTranscript bool) (Map, error) {
+func Build(res Result, text *Text, tl Timeline, ebookPath string, gen Generator, lost []int) (Map, error) {
 	duration := tl.Duration()
 	m := Map{
 		Format:      Format,
@@ -184,7 +217,7 @@ func Build(res Result, text *Text, tl Timeline, ebookPath string, gen Generator,
 		Granularity: "sentence",
 		Generator:   MapGenerator{Name: "audiosilo-bridge", Version: gen.Version, Aligner: AlignerName, ASR: gen.ASR},
 		GeneratedAt: gen.Now.UTC().Format(time.RFC3339),
-		Coverage:    Coverage{Text: TextCoverage(res, incompleteTranscript), Audio: AudioCoverage(res, duration)},
+		Coverage:    Coverage{Text: TextCoverage(res, tl, lost), Audio: AudioCoverage(res, duration)},
 		Sections:    []MapSection{},
 		AudioGaps:   []TimeRange{},
 	}

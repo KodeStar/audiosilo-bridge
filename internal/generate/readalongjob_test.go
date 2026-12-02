@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -515,20 +516,25 @@ func TestReadalongReusesTheEarlierRun(t *testing.T) {
 }
 
 // Asking again after a failed sweep resumes at sanitizing. Each EPUB sentence
-// has 54 characters. The first chapter has the final sentence's words.
+// has 54 characters, and the chapter not lost has the final sentence's words. The
+// unaligned front matter counts against coverage only when the lost chapter plays
+// first (it may be that chapter's narration), never beside a whole chapter.
 func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
-	const warning = "The full transcript was unavailable for chapter 2."
+	warning := func(ch int) string { return fmt.Sprintf("The full transcript was unavailable for chapter %d.", ch) }
 	const lead = "Storm clouds gathered over distant fields at daybreak. "
 	const more = "Small boats bobbed on still water below a wooden pier. "
 	for _, tc := range []struct {
-		name, prefix, secondRaw, want string
-		coverage                      float64
+		name, prefix  string
+		lost          int // the chapter without the words
+		lostRaw, want string
+		coverage      float64
 	}{
-		{"missing chapter, all words aligned", "", "", warning, 1},
-		{"missing chapter, exactly half aligned", lead, "", warning, 0.5},
-		{"partial chapter, exactly half aligned", lead, `{"segments":[{"text":"Last words"}]}`, warning, 0.5},
-		{"missing chapter, under half aligned", lead + more, "", warning, 0.3333},
-		{"complete silent chapter, unread front matter", lead + more, `{"text":"","segments":[]}`, "", 1},
+		{"missing chapter, all words aligned", "", 2, "", warning(2), 1},
+		{"missing first chapter, exactly half aligned", lead, 1, "", warning(1), 0.5},
+		{"partial first chapter, exactly half aligned", lead, 1, `{"segments":[{"text":"Last words"}]}`, warning(1), 0.5},
+		{"missing first chapter, under half aligned", lead + more, 1, "", warning(1), 0.3333},
+		{"missing last chapter, unread front matter", lead + more, 2, "", warning(2), 1},
+		{"complete silent chapter, unread front matter", lead + more, 1, `{"text":"","segments":[]}`, "", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -547,9 +553,9 @@ func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(1)), string(raw))
-			if tc.secondRaw != "" {
-				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(2)), tc.secondRaw)
+			mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(3-tc.lost)), string(raw))
+			if tc.lostRaw != "" {
+				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(tc.lost)), tc.lostRaw)
 			}
 			// Only the onset scan needs a decoder. An empty sample stream leaves
 			// the aligned times in place.
@@ -565,7 +571,7 @@ func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
 			hr.srv.addKind(210, ReadalongKind, "Author/Book", `{}`)
 			stop := hr.runner(hr.h, hr.h.ReadalongJob())
 			defer stop()
-			const refused = "the ebook and the narration don't match: 33% lined up. " + warning
+			refused := "the ebook and the narration don't match: 33% lined up. " + tc.want
 			if tc.coverage < 0.5 {
 				hr.failedWith(210, refused)
 			} else {

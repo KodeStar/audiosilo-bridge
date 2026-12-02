@@ -441,9 +441,11 @@ internal/
             (audiosilo-readalong/v1, keys in order, times clamped to the book and
             rounded to 0.01, file durations to 0.001, book-relative paths, coverage
             {text, audio}, audio_gaps over 5 s; refused over MaxMapBytes 16 MiB).
-            Text coverage counts sentence characters from the first aligned sentence
-            to the last. With a missing or partial chapter transcript, both alignment
-            passes count all EPUB sentences, including unaligned ends.
+            Text coverage (TextCoverage, both alignment passes) counts sentence
+            characters from the first aligned sentence to the last. A chapter with a
+            missing or partial transcript also counts the unaligned text before the
+            first when it plays at or before that sentence's chapter, and after the
+            last when at or after the last's (one between is inside the body already).
             workdir.go names the stage's work-dir files (readalong/request.json,
             words.json, heal/, map.json, align_report.json) so scratch can
             name them too. testdata/alice.readalong.json is a regenerated spike map.

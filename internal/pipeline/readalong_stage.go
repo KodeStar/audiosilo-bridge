@@ -267,8 +267,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	sections := text.Sections()
 
 	first := readalong.Align(sections, tl.BookWords(words, nil))
-	incompleteTranscript := len(lost) > 0
-	rep.FirstPassCoverage = readalong.TextCoverage(first, incompleteTranscript)
+	rep.FirstPassCoverage = readalong.TextCoverage(first, tl, lost)
 
 	verdicts, err := repair.TailVerdictsByChapter(book.WorkDir)
 	if err != nil {
@@ -317,7 +316,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	asrName := readASRProvenance(book.WorkDir).decodedModel()
 	m, err := readalong.Build(res, text, tl, req.Ebook, readalong.Generator{
 		Version: req.Version, ASR: path.Base(filepath.ToSlash(asrName)), Now: time.Now(),
-	}, incompleteTranscript)
+	}, lost)
 	if err != nil {
 		return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: compose the map: %w", err)
 	}

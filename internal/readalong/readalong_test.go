@@ -267,30 +267,53 @@ func TestAlignBacksOffAndPoorMatch(t *testing.T) {
 	text := lorem(4, 120)
 	sec := section(0, text)
 	res := Align([]TextSection{sec}, words(text, 10))
-	if TextCoverage(res, false) != 1 {
-		t.Fatalf("coverage %v", TextCoverage(res, false))
+	if TextCoverage(res, Timeline{}, nil) != 1 {
+		t.Fatalf("coverage %v", TextCoverage(res, Timeline{}, nil))
 	}
 	if res.Sections[0].Spans[0].T0 != 10 {
 		t.Fatalf("first span %v", res.Sections[0].Spans[0])
 	}
 	// Another book's narration lines up nothing.
 	res = Align([]TextSection{sec}, words(lorem(5, 120), 0))
-	if res.AlignedSentences != 0 || TextCoverage(res, false) != 0 {
+	if res.AlignedSentences != 0 || TextCoverage(res, Timeline{}, nil) != 0 {
 		t.Fatalf("aligned %d", res.AlignedSentences)
 	}
 }
 
+// A lost chapter counts the unaligned text at an end only when it plays at or
+// before the first aligned sentence's chapter, or at or after the last's: front
+// and back matter beside whole chapters never count, and with nothing lost the
+// coverage is the read body's.
 func TestTextCoverageWithAndWithoutTranscriptLoss(t *testing.T) {
-	res := Result{Sections: []SectionResult{
-		{Gaps: []Gap{{0, 100}}}, // front matter, not read
-		{Spans: []Span{{Start: 0, End: 50}, {Start: 80, End: 100}}, Gaps: []Gap{{50, 80}}},
-		{Gaps: []Gap{{0, 1000}}}, // back matter
-	}}
-	if got := TextCoverage(res, false); got != 0.7 {
-		t.Fatalf("body coverage %v, want 0.7", got)
+	tl := Timeline{Chapters: []PlacedChapter{{Chapter: 1}, {Chapter: 2, Offset: 100}, {Chapter: 3, Offset: 200}, {Chapter: 4, Offset: 300}}}
+	result := func(t0, t1 float64) Result {
+		return Result{Sections: []SectionResult{
+			{Gaps: []Gap{{0, 100}}}, // front matter, not read
+			{Spans: []Span{{Start: 0, End: 50, T0: t0}, {Start: 80, End: 100, T0: t1}}, Gaps: []Gap{{50, 80}}},
+			{Gaps: []Gap{{0, 1000}}}, // back matter
+		}}
 	}
-	if got := TextCoverage(res, true); got != 0.0583 { // 70 aligned characters of 1200
-		t.Fatalf("coverage with missing text %v, want 0.0583", got)
+	for _, tc := range []struct {
+		name   string
+		t0, t1 float64 // the two aligned sentences' starts
+		lost   []int
+		want   float64
+	}{
+		{"nothing lost", 150, 250, nil, 0.7},
+		{"lost before the first sentence's chapter", 150, 250, []int{1}, 0.35}, // 70 of 200
+		{"first sentence's chapter partial", 150, 250, []int{2}, 0.35},
+		{"last sentence's chapter partial", 150, 250, []int{3}, 0.0636}, // 70 of 1100
+		{"lost after the last sentence's chapter", 150, 250, []int{4}, 0.0636},
+		{"lost at both ends", 150, 250, []int{1, 4}, 0.0583}, // 70 of 1200
+		{"lost between whole chapters", 50, 350, []int{2, 3}, 0.7},
+		{"lost chapter not on the timeline", 150, 250, []int{9}, 0.0583},
+	} {
+		if got := TextCoverage(result(tc.t0, tc.t1), tl, tc.lost); got != tc.want {
+			t.Errorf("%s: coverage %v, want %v", tc.name, got, tc.want)
+		}
+	}
+	if got := TextCoverage(Result{Sections: []SectionResult{{Gaps: []Gap{{0, 100}}}}}, tl, []int{1}); got != 0 {
+		t.Errorf("nothing aligned, a chapter lost: coverage %v, want 0", got)
 	}
 }
 
@@ -584,7 +607,7 @@ func TestBuildMap(t *testing.T) {
 			Gaps: []Gap{{Start: 10, End: 14}}},
 		{Index: secs[1].Index, Href: secs[1].Href},
 	}}
-	m, err := Build(res, text, tl, "dir/Book One.epub", Generator{Version: "1.2.3", ASR: "whisper-large-v3-turbo", Now: time.Date(2026, 11, 2, 10, 11, 12, 0, time.FixedZone("x", 3600))}, false)
+	m, err := Build(res, text, tl, "dir/Book One.epub", Generator{Version: "1.2.3", ASR: "whisper-large-v3-turbo", Now: time.Date(2026, 11, 2, 10, 11, 12, 0, time.FixedZone("x", 3600))}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
