@@ -247,6 +247,10 @@ func TestRetranscribeRejectsIncompleteFreshRaw(t *testing.T) {
 					t.Fatal(err)
 				}
 				assertRetranscribeMetrics(t, res.Metrics, map[string]int{"retranscribed": 1, "kept": 1, "adopted": 0})
+				// Not "kept": the adjudicator reads a kept retranscribe as the repair spent.
+				if oc := loadRepairOutcomes(work)[2]; oc.Outcome != "incomplete" {
+					t.Errorf("repair outcome = %+v, want incomplete", oc)
+				}
 				if got, err := os.ReadFile(rawPath); err != nil || string(got) != `{"segments":[]}` {
 					t.Errorf("original raw = %q, %v", got, err)
 				}

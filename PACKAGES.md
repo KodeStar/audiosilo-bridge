@@ -1261,7 +1261,9 @@ internal/
             then on to aligning clean or not with a note naming the chapters left.
             retranscribeChapter cuts a missing chapter FLAC again (resplitChapter, any
             goal). A fresh raw must pass transcript.Complete before either adoption
-            rule runs. Its original (and clipChapter's) comes from readChapterTranscript:
+            rule runs; one that doesn't is recorded as outcome "incomplete" (counted
+            kept), which the adjudicator re-queues rather than reading as the repair
+            spent. Its original (and clipChapter's) comes from readChapterTranscript:
             missing or unreadable is rebuilt from the raw through sanitize's own
             normalizeRaw + writeChapterLayers (the text, then the JSON, so a rebuild
             stopped between them runs again; an unreadable file kept aside as

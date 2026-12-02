@@ -1124,8 +1124,8 @@ const repairOutcomesName = "repair_outcomes.json"
 
 // repairOutcome records one chapter's LATEST repair attempt: the action the plan queued, the
 // mechanical result it produced, the QA round it ran in, and the clip window bounds when the
-// action carried them (a directed tail_clip or a mid_clip). Outcome is one of adopted | kept
-// (retranscribe), spliced | redegenerated | skipped_known_failed | unlocatable (clip).
+// action carried them (a directed tail_clip or a mid_clip). Outcome is one of adopted | kept |
+// incomplete (retranscribe), spliced | redegenerated | skipped_known_failed | unlocatable (clip).
 type repairOutcome struct {
 	Chapter      int     `json:"chapter"`
 	Action       string  `json:"action"`
@@ -2089,18 +2089,17 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 		}
 		switch entry.Action {
 		case qa.ActionRetranscribe:
-			ok, rerr := e.retranscribeChapter(ctx, r, setup, book, durations[entry.Chapter], entry.Chapter)
+			outcome, rerr := e.retranscribeChapter(ctx, r, setup, book, durations[entry.Chapter], entry.Chapter)
 			if rerr != nil {
 				return scheduler.StageResult{}, rerr
 			}
 			retranscribed++
-			if ok {
+			if outcome == "adopted" {
 				adopted++
-				oc.Outcome = "adopted"
 			} else {
-				kept++
-				oc.Outcome = "kept"
+				kept++ // an incomplete re-run leaves the chapter as it was too
 			}
+			oc.Outcome = outcome
 		case qa.ActionTailClip:
 			if msg, bad := clipWindowOutOfRange(entry, durations[entry.Chapter]); bad {
 				recordRejectedClip(wasDone, msg)
@@ -2307,26 +2306,28 @@ func ensureRetranscribeDecodeParams(workDir, tag string) error {
 // whether the fresh run replaces the original. On adopt it replaces the immutable raw (unfreeze -> write -> re-freeze
 // 0444), re-derives the json/text layers, and drops the chapter's stale
 // repaired/corrected files (correcting re-runs fully). On keep it leaves everything
-// (an original rebuilt from its raw stays). It returns whether the fresh run was adopted.
-func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageReport, setup ASRSetup, book store.Book, durationSec float64, chapter int) (bool, error) {
+// (an original rebuilt from its raw stays). It returns the repair_outcomes.json
+// outcome: "adopted", "kept", or "incomplete" for a re-run that came back cut short
+// (never weighed, so the chapter is left as it was and the repair isn't spent).
+func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageReport, setup ASRSetup, book store.Book, durationSec float64, chapter int) (string, error) {
 	// Only a chapter with no transcript and no complete raw is judged against an
 	// empty original (see readChapterTranscript). Read first: one that can't be
 	// rebuilt fails the stage before a cut or a full-chapter decode.
 	origT, _, err := e.readChapterTranscript("retranscribing", book.WorkDir, chapter)
 	if err != nil {
-		return false, err
+		return "", err
 	}
 	if err := e.resplitChapter(ctx, r, book, chapter); err != nil {
-		return false, err
+		return "", err
 	}
 	if durationSec <= 0 {
 		if durationSec, err = e.flacLength(ctx, book.WorkDir, chapter); err != nil {
-			return false, err
+			return "", err
 		}
 	}
 	freshDir := filepath.Join(book.WorkDir, repair.RetranscribeDir)
 	if err := os.MkdirAll(freshDir, 0o750); err != nil {
-		return false, err
+		return "", err
 	}
 	freshRawPath := filepath.Join(freshDir, transcript.RawName(chapter))
 	// Resume-idempotent: reuse a fresh raw a prior (interrupted) run already produced
@@ -2349,25 +2350,25 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 		})
 		if terr != nil {
 			if ctx.Err() != nil {
-				return false, ctx.Err()
+				return "", ctx.Err()
 			}
-			return false, fmt.Errorf("retranscribing: transcribe chapter %d: %w", chapter, terr)
+			return "", fmt.Errorf("retranscribing: transcribe chapter %d: %w", chapter, terr)
 		}
 	}
 	freshRaw, err := os.ReadFile(freshRawPath) //nolint:gosec // path derives from the book's work dir
 	if err != nil {
-		return false, fmt.Errorf("retranscribing: read fresh chapter %d: %w", chapter, err)
+		return "", fmt.Errorf("retranscribing: read fresh chapter %d: %w", chapter, err)
 	}
 	if !transcript.Complete(freshRaw) {
 		if r.Note != nil {
-			r.Note(fmt.Sprintf("chapter %d kept because its new transcription was incomplete", chapter))
+			r.Note(fmt.Sprintf("re-transcribing: chapter %d's new transcription came back incomplete, so it was not used", chapter))
 		}
-		return false, nil
+		return "incomplete", nil
 	}
 	meta := transcript.Meta{Chapter: chapter, Backend: setup.Backend.ID(), Model: setup.Model, Language: setup.Language}
 	freshT, err := transcript.Normalize(freshRaw, meta)
 	if err != nil {
-		return false, fmt.Errorf("retranscribing: normalize fresh chapter %d: %w", chapter, err)
+		return "", fmt.Errorf("retranscribing: normalize fresh chapter %d: %w", chapter, err)
 	}
 
 	// A read-along keeps no loop for the word count's sake (Phase 3c-1); only its
@@ -2385,7 +2386,7 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 		// the original: adopt it again, a no-op re-derive.
 		current, _ := os.ReadFile(rawPath) //nolint:gosec // path derives from the book's work dir
 		if !readalongRule || !bytes.Equal(current, freshRaw) {
-			return false, nil
+			return "kept", nil
 		}
 	}
 
@@ -2393,7 +2394,7 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	// repaired/corrected for this chapter.
 	_ = os.Chmod(rawPath, 0o644) //nolint:gosec // lift the immutability guard to replace a re-transcribed chapter
 	if err := fsutil.WriteFileAtomic(rawPath, freshRaw, 0o644); err != nil {
-		return false, fmt.Errorf("retranscribing: replace raw chapter %d: %w", chapter, err)
+		return "", fmt.Errorf("retranscribing: replace raw chapter %d: %w", chapter, err)
 	}
 	if err := os.Chmod(rawPath, 0o444); err != nil { //nolint:gosec // re-freeze the raw layer
 		e.log.Warn("retranscribing: could not re-freeze raw", "path", rawPath, "err", err)
@@ -2406,9 +2407,9 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	// Re-derive the json/text layers from freshT (freshRaw normalized) through the
 	// shared writer, so this path cannot drift from sanitize's derivation.
 	if err := writeChapterLayers(book.WorkDir, freshT); err != nil {
-		return false, fmt.Errorf("retranscribing: %w", err)
+		return "", fmt.Errorf("retranscribing: %w", err)
 	}
-	return true, nil
+	return "adopted", nil
 }
 
 // unreadableSuffix names the copy of a normalized transcript that couldn't be read,

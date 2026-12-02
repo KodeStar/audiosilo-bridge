@@ -37,7 +37,10 @@ You work in the current directory. It contains:
   that chapter - `accept` it with your reasoning (repetition that survives an
   independent no-context decode is authentic audio). An `unlocatable` tail_clip is
   NOT exhausted - re-queue it WITH an explicit `clip_start_sec` (or a bounded
-  `mid_clip`) so the repair stage cuts where the garbage really begins.
+  `mid_clip`) so the repair stage cuts where the garbage really begins. An
+  `incomplete` retranscribe (the fresh re-transcription came back cut short, so it
+  was never weighed and the original stands) is NOT exhausted either - re-queue the
+  `retranscribe`.
 {{end}}- `out/` - the ONLY place you write output.
 
 Do not use any tool other than reading and writing files in this directory. No
