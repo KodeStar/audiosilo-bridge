@@ -2093,3 +2093,68 @@ func TestSetAgentConcurrency(t *testing.T) {
 	e.agentSlots.release()
 	e.agentSlots.release()
 }
+
+// bridge#165: a chapter whose re-transcription came back cut short keeps its
+// original, as a kept one does, so the next adjudication accepts it with no agent
+// and the book finishes (a re-queue of a decode that keeps coming back cut short
+// would park it ParkQANoConverge), the chapter named in the job's warning. A kept
+// retranscribe still goes to the agent.
+func TestQAAdjudicateAcceptsIncompleteRetranscribe(t *testing.T) {
+	for _, tc := range []struct {
+		outcome string
+		agent   bool
+		warning string
+	}{
+		{outcomeIncomplete, false, "The repair re-transcription came back incomplete for chapter 2, so the first transcript was kept."},
+		{outcomeKept, true, ""},
+	} {
+		t.Run(tc.outcome, func(t *testing.T) {
+			work := t.TempDir()
+			seedQAReport(t, work, []int{2})
+			seedText(t, work, 2)
+			fake := newFakeRunner()
+			fake.act = func(f *fakeRunner, req agent.Request, attempt int) (agent.Result, error) {
+				// The worst case: an agent that queues the chapter again.
+				writeOut(t, req, qa.PlanFile, qa.Plan{Entries: []qa.PlanEntry{{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "loop"}}})
+				return agent.Result{}, nil
+			}
+			db, exe, book := dbBackedQAExecutor(t, work, fake)
+			runID, err := db.StartStageRun(t.Context(), book.ID, string(state.QAAdjudicating), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.FinishStageRun(t.Context(), runID, true, nil); err != nil {
+				t.Fatal(err)
+			}
+			// The retranscribe round left the chapter as it was: one no-progress round.
+			if err := os.WriteFile(filepath.Join(work, retranscribeStalledMarker), []byte("1\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeRepairOutcomes(work, map[int]repairOutcome{2: {Chapter: 2, Action: string(qa.ActionRetranscribe), Outcome: tc.outcome, Round: 1}}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.StartStageRun(t.Context(), book.ID, string(state.QAAdjudicating), 2); err != nil {
+				t.Fatal(err)
+			}
+			res, err := exe.Execute(t.Context(), book, state.QAAdjudicating, scheduler.StageReport{})
+			if err != nil {
+				t.Fatalf("qa_adjudicating: %v", err)
+			}
+			if got := fake.count(string(state.QAAdjudicating)) > 0; got != tc.agent {
+				t.Errorf("agent invoked = %v, want %v", got, tc.agent)
+			}
+			if res.RetranscribeNeeded == !tc.agent {
+				t.Errorf("RetranscribeNeeded = %v", res.RetranscribeNeeded)
+			}
+			if !tc.agent {
+				plan, err := qa.LoadPlan(work)
+				if err != nil || len(plan.Entries) != 1 || plan.Entries[0].Action != qa.ActionAccept || plan.Entries[0].Reason != autoAcceptIncompleteReason {
+					t.Errorf("plan = %+v, %v, want chapter 2 accepted", plan, err)
+				}
+			}
+			if got := IncompleteRepairWarning(work); got != tc.warning {
+				t.Errorf("warning = %q, want %q", got, tc.warning)
+			}
+		})
+	}
+}

@@ -2050,6 +2050,7 @@ func (h *Handler) finish(ctx context.Context, r *run, b store.Book, cost float64
 	if sweep, err := h.o.DB.LatestOkStageRun(ctx, b.ID, string(state.QASweep)); err == nil {
 		res.Warning = pipeline.LostTextWarning(sweep.Metrics)
 	}
+	res.Warning = pipeline.JoinWarnings(res.Warning, pipeline.IncompleteRepairWarning(b.WorkDir))
 	// A share kept local (keepShareLocal) may have filed before the server's
 	// answer came: what was filed is reported, and then it wasn't skipped.
 	if r.params.Contribute == ContributeIssue || r.shareSkipped != "" {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"path"
+	"slices"
 	"sort"
 	"time"
 )
@@ -67,7 +68,7 @@ type MapGenerator struct {
 	ASR     string `json:"asr"`
 }
 
-// Coverage is the share of the read body's text lined up, and of the audio.
+// Coverage is the share of the ebook text lined up (see TextCoverage), and of the audio.
 type Coverage struct {
 	Text  float64 `json:"text"`
 	Audio float64 `json:"audio"`
@@ -110,10 +111,17 @@ func round2(x float64) float64 { return math.Round(x*100) / 100 }
 
 func round4(x float64) float64 { return math.Round(x*10000) / 10000 }
 
-// BodyCoverage is the share of the text lined up over the read body: the
-// sentences from the first aligned one to the last (front and back matter the
-// narrator didn't read don't count against it), by characters.
-func BodyCoverage(res Result) float64 {
+// TextCoverage is the share of the ebook's sentence characters lined up. The
+// first and last aligned sentences bound the read body, so front and back matter
+// the narrator didn't read don't count against it. lost is the chapters whose
+// transcript text is missing or partial: the text before the first aligned
+// sentence counts when one of them plays before that sentence's chapter (it may
+// be that chapter's narration), and the text after the last when one plays at or
+// after the last's. A partial transcript keeps its chapter's start and loses its
+// end, so the first aligned sentence's own chapter lost nothing before it. A lost
+// chapter between the two is already inside the body. With nothing lost it is the
+// body coverage the map has always carried.
+func TextCoverage(res Result, tl Timeline, lost []int) float64 {
 	type sent struct {
 		chars   int
 		aligned bool
@@ -141,26 +149,49 @@ func BodyCoverage(res Result) float64 {
 			all = append(all, it.sent)
 		}
 	}
-	first, last := -1, -1
-	for k, s := range all {
-		if s.aligned {
-			if first < 0 {
-				first = k
-			}
-			last = k
-		}
+	keepLead, keepTail := lostAtEnds(res, tl, lost)
+	for !keepLead && len(all) > 0 && !all[0].aligned {
+		all = all[1:]
 	}
-	if first < 0 {
-		return 0
+	for !keepTail && len(all) > 0 && !all[len(all)-1].aligned {
+		all = all[:len(all)-1]
 	}
 	total, aligned := 0, 0
-	for _, s := range all[first : last+1] {
+	for _, s := range all {
 		total += s.chars
 		if s.aligned {
 			aligned += s.chars
 		}
 	}
 	return round4(float64(aligned) / float64(max(total, 1)))
+}
+
+// lostAtEnds reports whether a lost chapter plays before the first aligned span's
+// chapter (lead) and at or after the last's (tail), in timeline order. A lost
+// chapter the timeline doesn't place counts at both ends.
+func lostAtEnds(res Result, tl Timeline, lost []int) (lead, tail bool) {
+	if len(lost) == 0 {
+		return false, false
+	}
+	first, last := math.Inf(1), math.Inf(-1)
+	for _, sec := range res.Sections {
+		for _, sp := range sec.Spans {
+			first, last = math.Min(first, sp.T0), math.Max(last, sp.T0)
+		}
+	}
+	if math.IsInf(first, 1) {
+		return false, false // nothing aligned: coverage is 0 either way
+	}
+	firstAt, lastAt := tl.ChapterAt(first), tl.ChapterAt(last)
+	for _, ch := range lost {
+		k := slices.IndexFunc(tl.Chapters, func(c PlacedChapter) bool { return c.Chapter == ch })
+		if k < 0 {
+			return true, true
+		}
+		lead = lead || k < firstAt
+		tail = tail || k >= lastAt
+	}
+	return lead, tail
 }
 
 // AudioCoverage is the share of the audio inside a span.
@@ -179,7 +210,7 @@ func AudioCoverage(res Result, duration float64) float64 {
 
 // Build writes the map of an alignment: CFIs from the text, times clamped to the
 // book and rounded, the coverage and the audio gaps.
-func Build(res Result, text *Text, tl Timeline, ebookPath string, gen Generator) (Map, error) {
+func Build(res Result, text *Text, tl Timeline, ebookPath string, gen Generator, lost []int) (Map, error) {
 	duration := tl.Duration()
 	m := Map{
 		Format:      Format,
@@ -188,7 +219,7 @@ func Build(res Result, text *Text, tl Timeline, ebookPath string, gen Generator)
 		Granularity: "sentence",
 		Generator:   MapGenerator{Name: "audiosilo-bridge", Version: gen.Version, Aligner: AlignerName, ASR: gen.ASR},
 		GeneratedAt: gen.Now.UTC().Format(time.RFC3339),
-		Coverage:    Coverage{Text: BodyCoverage(res), Audio: AudioCoverage(res, duration)},
+		Coverage:    Coverage{Text: TextCoverage(res, tl, lost), Audio: AudioCoverage(res, duration)},
 		Sections:    []MapSection{},
 		AudioGaps:   []TimeRange{},
 	}

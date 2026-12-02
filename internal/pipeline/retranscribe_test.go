@@ -200,6 +200,90 @@ func TestRetranscribeKeepsCollapsedFresh(t *testing.T) {
 	}
 }
 
+// freshRawBackend returns the given bytes as a successful full-chapter decode.
+type freshRawBackend struct {
+	*fakeBackend
+	raw string
+}
+
+func (b freshRawBackend) Transcribe(_ context.Context, job asr.Job) error {
+	return os.WriteFile(filepath.Join(job.OutDir, transcript.RawName(job.Chapter)), []byte(b.raw), 0o600)
+}
+
+func TestRetranscribeRejectsIncompleteFreshRaw(t *testing.T) {
+	const partial = `{"segments":[{"start":0,"end":1,"text":" three fresh words"}]}`
+	const warning = "The full transcript was unavailable for chapter 2."
+	for _, goal := range []string{"", state.GoalReadalong} {
+		for _, tc := range []struct {
+			name, fresh, warning string
+			missing              bool
+		}{
+			{"partial original", partial, warning, false},
+			{"whole original", partial, "", false},
+			{"no original", `{"text":`, warning, true},
+		} {
+			t.Run(goal+"/"+tc.name, func(t *testing.T) {
+				book, _ := lostFixture(t, 2)
+				book.Goal = goal
+				work := book.WorkDir
+				setLength(t, work, 2, 1) // three words would pass either adoption rule
+				writeQATranscript(t, work, 1, cleanSegs())
+				orig := oneWordTranscript(2)
+				orig.FromIncompleteRaw = tc.warning != ""
+				if !tc.missing {
+					seedNormalized(t, work, orig)
+				}
+				rawPath := seedRaw(t, work, 2, []byte(`{"segments":[]}`))
+				layers := []string{transcript.TextDir, transcript.RepairedDir, spelling.CorrectedDir}
+				for _, dir := range layers {
+					if err := transcript.WriteText(filepath.Join(work, dir), 2, dir); err != nil {
+						t.Fatal(err)
+					}
+				}
+				seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe})
+				exe := NewExecutor(Config{DB: openTestDB(t), ASR: fakeASR(freshRawBackend{newFakeBackend(), tc.fresh})})
+				res, err := exe.Execute(t.Context(), book, state.Retranscribing, scheduler.StageReport{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				assertRetranscribeMetrics(t, res.Metrics, map[string]int{"retranscribed": 1, "kept": 1, "adopted": 0})
+				// Not "kept": the adjudicator reads a kept retranscribe as the repair spent.
+				if oc := loadRepairOutcomes(work)[2]; oc.Outcome != "incomplete" {
+					t.Errorf("repair outcome = %+v, want incomplete", oc)
+				}
+				// One no-progress round, so the next adjudication accepts the chapter
+				// (autoAcceptIncompleteRetranscribes) before the stall guard parks it.
+				if n := retranscribeStalledCount(work); n != 1 {
+					t.Errorf("stall count = %d, want 1", n)
+				}
+				if w := IncompleteRepairWarning(work); !strings.Contains(w, "chapter 2") {
+					t.Errorf("incomplete repair warning = %q", w)
+				}
+				if got, err := os.ReadFile(rawPath); err != nil || string(got) != `{"segments":[]}` {
+					t.Errorf("original raw = %q, %v", got, err)
+				}
+				tr, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), 2)
+				if tc.missing {
+					if !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("missing original after repair: %v", err)
+					}
+				} else if err != nil || transcript.PlainText(tr) != transcript.PlainText(orig) || tr.FromIncompleteRaw != orig.FromIncompleteRaw {
+					t.Errorf("original after repair = %+v, %v", tr, err)
+				}
+				for _, dir := range layers {
+					if got, err := os.ReadFile(filepath.Join(work, dir, transcript.TextName(2))); err != nil || string(got) != dir+"\n" {
+						t.Errorf("%s after repair = %q, %v", dir, got, err)
+					}
+				}
+				res, err = exe.Execute(t.Context(), book, state.QASweep, scheduler.StageReport{})
+				if err != nil || LostTextWarning(res.Metrics) != tc.warning {
+					t.Errorf("QA sweep = %s, %v, want warning %q", res.Metrics, err, tc.warning)
+				}
+			})
+		}
+	}
+}
+
 // seedUnreadableJSON writes a chapter's normalized transcript that can't be parsed.
 func seedUnreadableJSON(t *testing.T, work string, chapter int) string {
 	t.Helper()

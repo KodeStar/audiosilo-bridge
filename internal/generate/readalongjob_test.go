@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -247,9 +248,23 @@ func TestReadalongPoorMatch(t *testing.T) {
 	hr.srv.addKind(206, ReadalongKind, "Author/Book", `{}`)
 	stop := hr.runner(hr.h, hr.h.ReadalongJob())
 	defer stop()
-	hr.failedWith(206, "the ebook and the narration don't match: 31% lined up")
+	const want = "the ebook and the narration don't match: 31% lined up"
+	hr.failedWith(206, want)
+	if _, final := hr.srv.final(206); *final.Error != want || len(final.Result) != 0 {
+		t.Errorf("refusal = %q, result %s, want %q and no result", *final.Error, final.Result, want)
+	}
 	if _, err := os.Stat(filepath.Join(hr.root, "Author", "Book", AttachDir)); err == nil {
 		t.Fatal("a poor match wrote into the book")
+	}
+}
+
+// The refusal's percent is rounded down, never one under a 4-place coverage.
+func TestErrNoMatchPercent(t *testing.T) {
+	t.Parallel()
+	for cov, want := range map[float64]string{0.29: "29%", 0.57: "57%", 0.4999: "49%", 0: "0%"} {
+		if got := errNoMatch(cov).Error(); got != "the ebook and the narration don't match: "+want+" lined up" {
+			t.Errorf("errNoMatch(%v) = %q, want %s", cov, got, want)
+		}
 	}
 }
 
@@ -500,35 +515,53 @@ func TestReadalongReusesTheEarlierRun(t *testing.T) {
 	}
 }
 
-// Asking again after a failed sweep resumes at sanitizing. The first chapter has
-// all the EPUB's words, so the map can be published even if the second was lost.
+// Asking again after a failed sweep resumes at sanitizing. Each EPUB sentence
+// has 54 characters, and the chapter not lost has the final sentence's words
+// (and the first's, where given). The map's coverage counts the unaligned front
+// matter when the lost chapter plays first (it may be that chapter's narration),
+// never beside a whole chapter. The book is published or refused on the read
+// body's coverage alone, as before lost text was counted, with main's words.
 func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
-	const warning = "The full transcript was unavailable for chapter 2."
-	for _, tc := range []struct{ name, secondRaw, want string }{
-		{"missing chapter", "", warning},
-		{"partial chapter", `{"segments":[{"text":"Last words"}]}`, warning},
-		{"complete silent chapter", `{"text":"","segments":[]}`, ""},
+	warning := func(ch int) string { return fmt.Sprintf("The full transcript was unavailable for chapter %d.", ch) }
+	const lead = "Storm clouds gathered over distant fields at daybreak. "
+	const more = "Small boats bobbed on still water below a wooden pier. "
+	const gulls = "Quiet gulls circled high above the harbour at sunrise. "
+	const first = "A tall lighthouse kept watch over the rocky coastline. "
+	const sentence = "The last train pulled into the station after midnight."
+	for _, tc := range []struct {
+		name, prefix, opening string // opening: the first sentence's words, also spoken
+		lost                  int    // the chapter without the words
+		lostRaw, want         string
+		coverage, body        float64
+	}{
+		{"missing chapter, all words aligned", "", "", 2, "", warning(2), 1, 1},
+		{"missing first chapter, exactly half aligned", lead, "", 1, "", warning(1), 0.5, 1},
+		{"partial first chapter, exactly half aligned", lead, "", 1, `{"segments":[{"text":"Last words"}]}`, warning(1), 0.5, 1},
+		{"missing first chapter, under half aligned, published", lead + more, "", 1, "", warning(1), 0.3333, 1},
+		{"missing last chapter, unread front matter", lead + more, "", 2, "", warning(2), 1, 1},
+		{"complete silent chapter, unread front matter", lead + more, "", 1, `{"text":"","segments":[]}`, "", 1, 1},
+		{"missing first chapter, body under half, refused", first + lead + more + gulls, first, 1, "", warning(1), 0.4, 0.4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			hr := readalongHarness(t)
-			const sentence = "The last train pulled into the station after midnight."
-			mustWrite(t, filepath.Join(hr.root, "Author", "Book", "Book.epub"), string(epubBytes(t, sentence, false)))
+			mustWrite(t, filepath.Join(hr.root, "Author", "Book", "Book.epub"), string(epubBytes(t, tc.prefix+sentence, false)))
 			old := seedEarlier(hr, state.GoalReadalong, state.QASweep, string(state.StatusFailed))
 			if err := os.RemoveAll(filepath.Join(old.WorkDir, transcript.JSONDir)); err != nil {
 				t.Fatal(err)
 			}
-			seg := transcript.Segment{Text: sentence, End: 9}
-			for i, word := range strings.Fields(sentence) {
+			spoken := tc.opening + sentence
+			seg := transcript.Segment{Text: spoken, End: 30}
+			for i, word := range strings.Fields(spoken) {
 				seg.Words = append(seg.Words, transcript.Word{W: word, Start: float64(i), End: float64(i + 1)})
 			}
 			raw, err := transcript.EncodeOpenAI(transcript.Transcript{Segments: []transcript.Segment{seg}})
 			if err != nil {
 				t.Fatal(err)
 			}
-			mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(1)), string(raw))
-			if tc.secondRaw != "" {
-				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(2)), tc.secondRaw)
+			mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(3-tc.lost)), string(raw))
+			if tc.lostRaw != "" {
+				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(tc.lost)), tc.lostRaw)
 			}
 			// Only the onset scan needs a decoder. An empty sample stream leaves
 			// the aligned times in place.
@@ -544,15 +577,45 @@ func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
 			hr.srv.addKind(210, ReadalongKind, "Author/Book", `{}`)
 			stop := hr.runner(hr.h, hr.h.ReadalongJob())
 			defer stop()
-			waitDone(hr, 210)
-			if hr.engineBook(210).ID != old.ID || hr.readalongResult(210).Transcribed {
-				t.Fatal("the job did not use the earlier transcription")
+			// main's words for the body's coverage: the server's console matches them.
+			refused := fmt.Sprintf("the ebook and the narration don't match: %d%% lined up", int(100*tc.body))
+			if tc.body < 0.5 {
+				hr.failedWith(210, refused)
+			} else {
+				waitDone(hr, 210)
+			}
+			rep, err := pipeline.ReadReadalongReport(old.WorkDir)
+			if err != nil || rep.Coverage.Text != tc.coverage || rep.FirstPassCoverage != tc.coverage || rep.BodyCoverage == nil || *rep.BodyCoverage != tc.body {
+				t.Fatalf("alignment report = %+v, %v, want coverage %g on both passes, body %g", rep, err, tc.coverage, tc.body)
 			}
 			local, err := hr.db.GetServerJob(t.Context(), 210)
 			if err != nil {
 				t.Fatal(err)
 			}
 			_, reported := hr.srv.final(210)
+			mapPath := filepath.Join(hr.root, "Author", "Book", AttachDir, readalongName)
+			if tc.body < 0.5 {
+				if reported.Error == nil || *reported.Error != refused || local.Error != refused {
+					t.Errorf("refusal on server = %v, Bridge = %q, want %q", reported.Error, local.Error, refused)
+				}
+				if _, err := os.Stat(mapPath); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("refused library map: %v", err)
+				}
+				for _, result := range []json.RawMessage{local.Result, reported.Result} {
+					if string(result) != `{"warning":"`+tc.want+`"}` {
+						t.Errorf("refused job's result = %s, want warning %q", result, tc.want)
+					}
+				}
+				return
+			}
+			var m readalong.Map
+			published, err := os.ReadFile(mapPath)
+			if err != nil || json.Unmarshal(published, &m) != nil || m.Coverage.Text != tc.coverage {
+				t.Errorf("published map = %s, %v, want coverage %g", published, err, tc.coverage)
+			}
+			if hr.engineBook(210).ID != old.ID || hr.readalongResult(210).Transcribed {
+				t.Fatal("the job did not use the earlier transcription")
+			}
 			for _, result := range []json.RawMessage{local.Result, reported.Result} {
 				var got struct {
 					Warning string `json:"warning"`
@@ -668,8 +731,10 @@ func TestGenerateContinuesAReadalongRun(t *testing.T) {
 // with a warning naming the chapter on its record and in what the server hears.
 func TestGenerateNamesLostTranscriptText(t *testing.T) {
 	const warning = "The full transcript was unavailable for chapter 2."
+	const sentence = "The last train pulled into the station after midnight."
+	const completeRaw = `{"text":"Restored chapter.","segments":[{"text":"Restored chapter."}]}`
+	const partialRaw = `{"segments":[{"text":"Cut short."}]}`
 	normalized := func(ch int, partial bool) transcript.Transcript {
-		const sentence = "The last train pulled into the station after midnight."
 		seg := transcript.Segment{Text: sentence, End: 9}
 		for i, word := range strings.Fields(sentence) {
 			seg.Words = append(seg.Words, transcript.Word{W: word, Start: float64(i), End: float64(i + 1)})
@@ -678,13 +743,20 @@ func TestGenerateNamesLostTranscriptText(t *testing.T) {
 			Segments: []transcript.Segment{seg}, FromIncompleteRaw: partial}
 	}
 	for _, tc := range []struct {
-		name   string
-		second *transcript.Transcript // chapter 2's transcript, nil for none (and no raw)
-		want   string
+		name                string
+		second              *transcript.Transcript // chapter 2's transcript, nil for none
+		raw, want, wantText string
+		incomplete          bool // chapter 2's last repair re-transcription came back cut short
 	}{
-		{"lost chapter", nil, warning},
-		{"partial chapter", new(normalized(2, true)), warning},
-		{"every chapter whole", new(normalized(2, false)), ""},
+		{"lost chapter", nil, "", warning, "", false},
+		{"partial chapter, no raw", new(normalized(2, true)), "", warning, sentence, false},
+		{"partial chapter, incomplete raw", new(normalized(2, true)), partialRaw, warning, sentence, false},
+		{"partial chapter, unreadable segments", new(normalized(2, true)), `{"text":"","segments":[1]}`, warning, sentence, false},
+		{"partial chapter, complete raw", new(normalized(2, true)), completeRaw, "", "Restored chapter.", false},
+		{"missing chapter, complete raw", nil, completeRaw, "", "Restored chapter.", false},
+		{"whole chapter, complete raw", new(normalized(2, false)), completeRaw, "", sentence, false},
+		{"whole chapter, incomplete raw", new(normalized(2, false)), partialRaw, "", sentence, false},
+		{"whole chapter, incomplete repair", new(normalized(2, false)), "", "The repair re-transcription came back incomplete for chapter 2, so the first transcript was kept.", sentence, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -699,6 +771,15 @@ func TestGenerateNamesLostTranscriptText(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.raw != "" {
+				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(2)), tc.raw)
+			}
+			if tc.incomplete {
+				mustWrite(t, filepath.Join(old.WorkDir, "repair_outcomes.json"), `{"2":{"chapter":2,"action":"retranscribe","outcome":"incomplete","round":1}}`)
+			}
+			// A clip repair made from the transcript; stale once a partial one is restored.
+			repaired := filepath.Join(old.WorkDir, transcript.RepairedDir, transcript.TextName(2))
+			mustWrite(t, repaired, "Spliced.\n")
 			before := len(hr.stagesRun(old.ID))
 			hr.exec.mu.Lock()
 			hr.exec.realStages = map[state.State]*pipeline.Executor{
@@ -711,6 +792,23 @@ func TestGenerateNamesLostTranscriptText(t *testing.T) {
 			waitDone(hr, 215)
 			if b := hr.engineBook(215); b.ID != old.ID || slices.Contains(hr.stagesRun(b.ID)[before:], string(state.ASR)) {
 				t.Fatal("the job did not go on from the earlier transcription")
+			}
+			if tc.wantText != "" {
+				tr, err := transcript.ReadNormalized(jsonDir, 2)
+				if err != nil || transcript.PlainText(tr) != tc.wantText || tr.FromIncompleteRaw != (tc.want != "" && !tc.incomplete) {
+					t.Errorf("chapter 2 = %+v, %v, want %q, warning %q", tr, err, tc.wantText, tc.want)
+				}
+				if tc.wantText == "Restored chapter." {
+					got, err := os.ReadFile(filepath.Join(old.WorkDir, transcript.TextDir, transcript.TextName(2)))
+					if err != nil || string(got) != tc.wantText+"\n" {
+						t.Errorf("restored text = %q, %v", got, err)
+					}
+				}
+				// Only a restored partial transcript drops the repair made from it.
+				restored := tc.second != nil && tc.second.FromIncompleteRaw && tc.want == ""
+				if _, err := os.Stat(repaired); restored != errors.Is(err, os.ErrNotExist) {
+					t.Errorf("repaired layer after the job: %v, restored %v", err, restored)
+				}
 			}
 			local, err := hr.db.GetServerJob(t.Context(), 215)
 			if err != nil {

@@ -145,6 +145,11 @@ type ReadalongReport struct {
 	EbookSHA256       string              `json:"ebook_sha256"`
 	Resplit           int                 `json:"resplit"`
 	Warning           string              `json:"warning,omitempty"`
+	// BodyCoverage is the final pass's text coverage over the read body alone
+	// (lost chapters not counted at the ends): the publish decision's figure, so
+	// lost text never refuses a book it wouldn't otherwise. Absent in a report
+	// from before it, whose map's coverage.text is that figure.
+	BodyCoverage *float64 `json:"body_coverage,omitempty"`
 }
 
 // ReadalongMap reads the book's map as the stage wrote it: the file's bytes (what
@@ -245,7 +250,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 			}
 		}
 	}
-	rep.Warning = lostTextWarning(lost)
+	rep.Warning = JoinWarnings(lostTextWarning(lost), IncompleteRepairWarning(book.WorkDir))
 
 	// The FLACs a purge took (auto-purge at done) are cut again: the heal and the
 	// snap read them.
@@ -267,7 +272,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	sections := text.Sections()
 
 	first := readalong.Align(sections, tl.BookWords(words, nil))
-	rep.FirstPassCoverage = readalong.BodyCoverage(first)
+	rep.FirstPassCoverage = readalong.TextCoverage(first, tl, lost)
 
 	verdicts, err := repair.TailVerdictsByChapter(book.WorkDir)
 	if err != nil {
@@ -316,7 +321,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	asrName := readASRProvenance(book.WorkDir).decodedModel()
 	m, err := readalong.Build(res, text, tl, req.Ebook, readalong.Generator{
 		Version: req.Version, ASR: path.Base(filepath.ToSlash(asrName)), Now: time.Now(),
-	})
+	}, lost)
 	if err != nil {
 		return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: compose the map: %w", err)
 	}
@@ -325,6 +330,8 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		return scheduler.StageResult{}, err
 	}
 	rep.Coverage = m.Coverage
+	body := readalong.TextCoverage(res, tl, nil)
+	rep.BodyCoverage = &body
 	rep.Sentences, rep.AlignedSentences = res.Sentences, res.AlignedSentences
 	rep.Sections, rep.Spans, rep.AudioGaps = len(m.Sections), m.Spans(), len(m.AudioGaps)
 	if err := fsutil.WriteFileAtomic(filepath.Join(book.WorkDir, readalong.MapPath), raw, 0o644); err != nil {

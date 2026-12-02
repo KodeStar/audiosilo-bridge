@@ -337,6 +337,32 @@ describe('JobsTab', () => {
     expect(within(screen.getByRole('article', { name: 'Job 8' })).queryByRole('status')).toBeNull();
   });
 
+  it('shows the lost chapters on a refused read-along job card', async () => {
+    const error = "the ebook and the narration don't match: 33% lined up";
+    const warning = 'The full transcript was unavailable for chapter 1.';
+    mockFetch({
+      'GET /api/jobs': {
+        body: {
+          jobs: [
+            jobFixture({
+              id: 9,
+              kind: 'readalong.align',
+              state: 'failed',
+              error,
+              result: { warning },
+            }),
+            jobFixture({ id: 8, kind: 'readalong.align', state: 'failed', error }),
+          ],
+        },
+      },
+    });
+    render(<JobsTab client={api()} />);
+    const card = await screen.findByRole('article', { name: 'Job 9' });
+    expect(within(card).getByText(error)).toBeVisible();
+    expect(within(card).getByRole('status')).toHaveTextContent(warning);
+    expect(within(screen.getByRole('article', { name: 'Job 8' })).queryByRole('status')).toBeNull();
+  });
+
   it('shows missing text on a finished generate job card', async () => {
     const warning = 'The full transcript was unavailable for chapter 2.';
     mockFetch({

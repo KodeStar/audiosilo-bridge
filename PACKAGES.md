@@ -440,8 +440,15 @@ internal/
             onset - 0.1 s, never past end - 0.2 s nor before raw - 0.5 s), Build/Encode
             (audiosilo-readalong/v1, keys in order, times clamped to the book and
             rounded to 0.01, file durations to 0.001, book-relative paths, coverage
-            {text: the read body's sentence characters from the first aligned sentence
-            to the last, audio}, audio_gaps over 5 s; refused over MaxMapBytes 16 MiB).
+            {text, audio}, audio_gaps over 5 s; refused over MaxMapBytes 16 MiB).
+            Text coverage (TextCoverage, both alignment passes) counts sentence
+            characters from the first aligned sentence to the last. A chapter with a
+            missing or partial transcript also counts the unaligned text before the
+            first when it plays before that sentence's chapter, and after the last
+            when at or after the last's (one between is inside the body already; a
+            partial one loses only its end). The map and the report carry that
+            figure; the publish decision uses the report's body_coverage, the body
+            alone (TextCoverage with nothing lost).
             workdir.go names the stage's work-dir files (readalong/request.json,
             words.json, heal/, map.json, align_report.json) so scratch can
             name them too. testdata/alice.readalong.json is a regenerated spike map.
@@ -1258,7 +1265,13 @@ internal/
             CountStageSuccesses. A continue from sanitizing retires that success,
             then on to aligning clean or not with a note naming the chapters left.
             retranscribeChapter cuts a missing chapter FLAC again (resplitChapter, any
-            goal). Its original (and clipChapter's) comes from readChapterTranscript:
+            goal). A fresh raw must pass transcript.Complete before either adoption
+            rule runs; one that doesn't is recorded as outcome "incomplete" (counted
+            kept, the original stands). The next qa_adjudicating accepts such a
+            chapter with no agent (autoAcceptIncompleteRetranscribes), so the book
+            finishes as a kept one does rather than parking qa_no_converge, and the
+            job's warning names it (IncompleteRepairWarning, joined to the lost-text
+            warning on generate and read-along results). Its original (and clipChapter's) comes from readChapterTranscript:
             missing or unreadable is rebuilt from the raw through sanitize's own
             normalizeRaw + writeChapterLayers (the text, then the JSON, so a rebuild
             stopped between them runs again; an unreadable file kept aside as
@@ -4756,9 +4769,12 @@ internal/
             latestGenerated skips it (no notes). A generate job never continues a
             read-along transcribed in windows (its chapters were never found). The request is written
             before the book goes on, and again (readalongAsk) when a resumed run first
-            looks or the server moved the job with its book. At done: the map under 50%
-            text coverage fails ("the ebook and the narration don't match: N% lined
-            up"), an ebook whose sha256 now differs from the map's fails ("the ebook
+            looks or the server moved the job with its book. At done: under 50% body
+            coverage (the report's body_coverage, else the map's text coverage) it
+            fails ("the ebook and the narration don't match: N% lined
+            up", words the server's console matches; the report's lost-chapter
+            warning, when present, is the failed job's result {warning}, shown on
+            the Jobs tab), an ebook whose sha256 now differs from the map's fails ("the ebook
             changed while aligning; run it again"), else readalong.json
             (<stem>.readalong.json) is saved where the book is now (save:
             book_not_writable park until it can), bridge.json untouched, then
@@ -4768,8 +4784,11 @@ internal/
             on the Bridge's Jobs tab}; no cost_usd in its progress. The job's end
             records ended_at (release), the retention's clock. A generate job continues a done
             read-along run at qa_sweep with goal "" (continueReadalongRun via
-            ContinueChapters, decision 7); a chapters job clears a read-along run rather
-            than refusing it as a whole run.
+            ContinueChapters, decision 7). Before that sweep it restores a chapter
+            marked from_incomplete_raw if the complete raw is available, dropping
+            its repaired and corrected text (made from the partial one). Otherwise
+            the sweep names it. A chapters job clears a read-along run rather than
+            refusing it as a whole run.
             v2.7.0 (bridge#24): every job end here (release) closes the Handler's end
             signal (endSignal/signalEnd), and the give-way waits (awaitChaptersGivingWay,
             awaitOpenJobEnd) wake on it, their bounds now time (giveWayTries-1 polls,
