@@ -50,12 +50,15 @@ const (
 // errNoMatch is a map whose text coverage is under minReadalongCoverage. The
 // percent is rounded down; the epsilon keeps a 4-place coverage like 0.29 (which
 // times 100 is 28.999...) from saying one less, as the server's notice does.
-func errNoMatch(coverage float64, warning string) error {
-	msg := fmt.Sprintf("the ebook and the narration don't match: %d%% lined up", int(math.Floor(100*coverage+1e-9)))
-	if warning != "" {
-		msg += ". " + warning
-	}
-	return describeFailure(msg)
+// Its words are fixed: the server's console matches them to translate the refusal.
+func errNoMatch(coverage float64) error {
+	return describeFailure(fmt.Sprintf("the ebook and the narration don't match: %d%% lined up", int(math.Floor(100*coverage+1e-9))))
+}
+
+// readalongRefusal is a refused read-along job's result when chapters lost text:
+// the warning naming them, shown on the Bridge's Jobs tab beside the error.
+type readalongRefusal struct {
+	Warning string `json:"warning"`
 }
 
 // ReadalongJob runs readalong.align. It shares the generate handler's parts: the
@@ -540,7 +543,10 @@ func (h *Handler) finishReadalong(ctx context.Context, r *run, b store.Book) (an
 		rep = pipeline.ReadalongReport{} // the map can be used without the optional report
 	}
 	if m.Coverage.Text < minReadalongCoverage {
-		return nil, errNoMatch(m.Coverage.Text, rep.Warning)
+		if rep.Warning != "" {
+			return readalongRefusal{Warning: rep.Warning}, errNoMatch(m.Coverage.Text)
+		}
+		return nil, errNoMatch(m.Coverage.Text)
 	}
 	if len(raw) > readalong.MaxMapBytes {
 		return nil, readalong.ErrMapTooBig

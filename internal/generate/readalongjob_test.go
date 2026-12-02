@@ -250,8 +250,8 @@ func TestReadalongPoorMatch(t *testing.T) {
 	defer stop()
 	const want = "the ebook and the narration don't match: 31% lined up"
 	hr.failedWith(206, want)
-	if _, final := hr.srv.final(206); *final.Error != want {
-		t.Errorf("refusal = %q, want %q", *final.Error, want)
+	if _, final := hr.srv.final(206); *final.Error != want || len(final.Result) != 0 {
+		t.Errorf("refusal = %q, result %s, want %q and no result", *final.Error, final.Result, want)
 	}
 	if _, err := os.Stat(filepath.Join(hr.root, "Author", "Book", AttachDir)); err == nil {
 		t.Fatal("a poor match wrote into the book")
@@ -262,7 +262,7 @@ func TestReadalongPoorMatch(t *testing.T) {
 func TestErrNoMatchPercent(t *testing.T) {
 	t.Parallel()
 	for cov, want := range map[float64]string{0.29: "29%", 0.57: "57%", 0.4999: "49%", 0: "0%"} {
-		if got := errNoMatch(cov, "").Error(); got != "the ebook and the narration don't match: "+want+" lined up" {
+		if got := errNoMatch(cov).Error(); got != "the ebook and the narration don't match: "+want+" lined up" {
 			t.Errorf("errNoMatch(%v) = %q, want %s", cov, got, want)
 		}
 	}
@@ -571,7 +571,8 @@ func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
 			hr.srv.addKind(210, ReadalongKind, "Author/Book", `{}`)
 			stop := hr.runner(hr.h, hr.h.ReadalongJob())
 			defer stop()
-			refused := "the ebook and the narration don't match: 33% lined up. " + tc.want
+			// main's words exactly: the server's console matches them.
+			const refused = "the ebook and the narration don't match: 33% lined up"
 			if tc.coverage < 0.5 {
 				hr.failedWith(210, refused)
 			} else {
@@ -593,6 +594,11 @@ func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
 				}
 				if _, err := os.Stat(mapPath); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("refused library map: %v", err)
+				}
+				for _, result := range []json.RawMessage{local.Result, reported.Result} {
+					if string(result) != `{"warning":"`+tc.want+`"}` {
+						t.Errorf("refused job's result = %s, want warning %q", result, tc.want)
+					}
 				}
 				return
 			}

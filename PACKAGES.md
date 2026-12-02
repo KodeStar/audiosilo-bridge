@@ -4765,8 +4765,9 @@ internal/
             before the book goes on, and again (readalongAsk) when a resumed run first
             looks or the server moved the job with its book. At done: the map under 50%
             text coverage fails ("the ebook and the narration don't match: N% lined
-            up", followed by the report's lost-chapter warning when present), an
-            ebook whose sha256 now differs from the map's fails ("the ebook
+            up", words the server's console matches; the report's lost-chapter
+            warning, when present, is the failed job's result {warning}, shown on
+            the Jobs tab), an ebook whose sha256 now differs from the map's fails ("the ebook
             changed while aligning; run it again"), else readalong.json
             (<stem>.readalong.json) is saved where the book is now (save:
             book_not_writable park until it can), bridge.json untouched, then
