@@ -760,6 +760,9 @@ func TestGenerateNamesLostTranscriptText(t *testing.T) {
 			if tc.raw != "" {
 				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(2)), tc.raw)
 			}
+			// A clip repair made from the transcript; stale once a partial one is restored.
+			repaired := filepath.Join(old.WorkDir, transcript.RepairedDir, transcript.TextName(2))
+			mustWrite(t, repaired, "Spliced.\n")
 			before := len(hr.stagesRun(old.ID))
 			hr.exec.mu.Lock()
 			hr.exec.realStages = map[state.State]*pipeline.Executor{
@@ -783,6 +786,11 @@ func TestGenerateNamesLostTranscriptText(t *testing.T) {
 					if err != nil || string(got) != tc.wantText+"\n" {
 						t.Errorf("restored text = %q, %v", got, err)
 					}
+				}
+				// Only a restored partial transcript drops the repair made from it.
+				restored := tc.second != nil && tc.second.FromIncompleteRaw && tc.want == ""
+				if _, err := os.Stat(repaired); restored != errors.Is(err, os.ErrNotExist) {
+					t.Errorf("repaired layer after the job: %v, restored %v", err, restored)
 				}
 			}
 			local, err := hr.db.GetServerJob(t.Context(), 215)

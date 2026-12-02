@@ -108,7 +108,8 @@ func settingDiffers(recorded, want string) bool {
 }
 
 // RestorePartialTranscripts lets Generate recover a read-along's marked chapters
-// before QA. The sweep handles missing and unreadable transcripts itself.
+// before QA, dropping their repaired and corrected text (the QA rounds find any
+// loop again). The sweep handles missing and unreadable transcripts itself.
 func RestorePartialTranscripts(ctx context.Context, workDir string, m audio.Manifest) error {
 	prov := readASRProvenance(workDir)
 	for _, c := range m.Chapters {
@@ -123,6 +124,10 @@ func RestorePartialTranscripts(ctx context.Context, workDir string, m audio.Mani
 		if err != nil || full.FromIncompleteRaw {
 			continue // keep the surviving text and its warning
 		}
+		// A clip repair or spelling pass made from the partial text is stale, and
+		// the text readers would prefer it. As an adopt does, drop it before the
+		// layers, the JSON last, so a stop between them restores again.
+		removeChapterDerived(workDir, c.Chapter)
 		if err := writeChapterLayers(workDir, full); err != nil {
 			return err
 		}

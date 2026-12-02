@@ -4777,7 +4777,8 @@ internal/
             records ended_at (release), the retention's clock. A generate job continues a done
             read-along run at qa_sweep with goal "" (continueReadalongRun via
             ContinueChapters, decision 7). Before that sweep it restores a chapter
-            marked from_incomplete_raw if the complete raw is available. Otherwise
+            marked from_incomplete_raw if the complete raw is available, dropping
+            its repaired and corrected text (made from the partial one). Otherwise
             the sweep names it. A chapters job clears a read-along run rather than
             refusing it as a whole run.
             v2.7.0 (bridge#24): every job end here (release) closes the Handler's end
