@@ -4803,8 +4803,8 @@ internal/
             read-along run at qa_sweep with goal "" (continueReadalongRun via
             ContinueChapters, decision 7). Before that sweep it restores a chapter
             marked from_incomplete_raw if the complete raw is available, dropping
-            its repaired and corrected text (made from the partial one; a removal
-            that fails does not stop the restore). Alignment applies the same restore
+            its repaired and corrected text (made from the partial one; a stale
+            file that can't be removed keeps the chapter partial and named). Alignment applies the same restore
             before it reads the chapter's words, but only to a chapter with no
             repaired or corrected text, since nothing in the read-along flow makes
             those again; one that has them aligns as it is. A chapter that stays

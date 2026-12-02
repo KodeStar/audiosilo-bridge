@@ -304,26 +304,57 @@ func TestQASweepRecognizesLegacyPartial(t *testing.T) {
 	}
 }
 
-// A stale repaired layer that can't be removed does not hold back Generate's restore of
-// a partial chapter whose complete raw is back: the full transcript replaces the
-// partial one, as it did before the restore checked the cleanup.
-func TestRestorePartialGoesOnWhenCleanupFails(t *testing.T) {
-	book, _ := lostFixture(t, 1, 1)
-	work := book.WorkDir
-	partial := transcript.Transcript{Schema: transcript.Schema, Chapter: 1, Segments: []transcript.Segment{{Text: " cut short", End: 1}}, FromIncompleteRaw: true}
-	if err := transcript.WriteNormalized(filepath.Join(work, transcript.JSONDir), partial); err != nil {
-		t.Fatal(err)
-	}
-	// A non-empty directory where the repaired text goes: os.Remove fails on it.
-	stuck := filepath.Join(work, transcript.RepairedDir, transcript.TextName(1))
-	if err := os.MkdirAll(filepath.Join(stuck, "x"), 0o750); err != nil {
-		t.Fatal(err)
-	}
-	if err := RestorePartialTranscripts(t.Context(), work, audio.Manifest{Chapters: []audio.Chapter{{Chapter: 1}}}); err != nil {
-		t.Fatal(err)
-	}
-	tr, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), 1)
-	if err != nil || tr.FromIncompleteRaw || transcript.PlainText(tr) == transcript.PlainText(partial) {
-		t.Fatalf("chapter 1 = %+v, %v, want the complete raw's transcript", tr, err)
+// Generate's restore of a partial chapter whose complete raw is back goes on past a
+// removal that leaves nothing a reader takes (a directory at the repaired path), but a
+// stale repaired file that can't be removed keeps the chapter marked partial, so the
+// warning names it rather than the book shipping that text unnamed.
+func TestRestorePartialWhenCleanupFails(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		dir      bool // a non-empty directory at the repaired path, else a file in a read-only dir
+		restored bool
+	}{
+		{"directory left behind", true, true},
+		{"stale file left behind", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !tc.dir && os.Geteuid() == 0 {
+				t.Skip("root removes files from a read-only directory")
+			}
+			book, _ := lostFixture(t, 1, 1)
+			work := book.WorkDir
+			partial := transcript.Transcript{Schema: transcript.Schema, Chapter: 1, Segments: []transcript.Segment{{Text: " cut short", End: 1}}, FromIncompleteRaw: true}
+			if err := transcript.WriteNormalized(filepath.Join(work, transcript.JSONDir), partial); err != nil {
+				t.Fatal(err)
+			}
+			repairedDir := filepath.Join(work, transcript.RepairedDir)
+			stuck := filepath.Join(repairedDir, transcript.TextName(1))
+			if tc.dir {
+				if err := os.MkdirAll(filepath.Join(stuck, "x"), 0o750); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				if err := transcript.WriteText(repairedDir, 1, "cut short spliced"); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Chmod(repairedDir, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(repairedDir, 0o750) })
+			}
+			if err := RestorePartialTranscripts(t.Context(), work, audio.Manifest{Chapters: []audio.Chapter{{Chapter: 1}}}); err != nil {
+				t.Fatal(err)
+			}
+			tr, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := !tr.FromIncompleteRaw && transcript.PlainText(tr) != transcript.PlainText(partial); got != tc.restored {
+				t.Fatalf("chapter 1 = %+v, restored %v, want %v", tr, got, tc.restored)
+			}
+			if _, err := os.Stat(stuck); !tc.dir && err != nil {
+				t.Error("the stale repaired file is gone")
+			}
+		})
 	}
 }

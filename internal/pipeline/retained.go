@@ -143,6 +143,11 @@ func restorePartialChapter(workDir string, prov asrProvenance, chapter int, tr t
 		return tr, err
 	}
 	removeChapterDerived(workDir, chapter)
+	// A stale layer that could not be removed is still the text readers take, so
+	// the chapter stays marked partial and the job's warning names it.
+	if hasChapterDerived(workDir, chapter) {
+		return tr, nil
+	}
 	// The shared writer commits the JSON last (the text it writes again is the same).
 	if err := writeChapterLayers(workDir, full); err != nil {
 		return tr, err
