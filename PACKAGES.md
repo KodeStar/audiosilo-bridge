@@ -353,6 +353,8 @@ internal/
             /mlx AND whisper.cpp -ojf) + Complete (resume/skip test, ports
             transcript_is_complete) + writers (transcripts-json/ normalized,
             transcripts-text/ concatenated text). NEVER writes transcripts-raw/.
+            The optional from_incomplete_raw (bridge#165) marks a transcript sanitizing
+            derived from an incomplete raw; a document without it still reads.
             Phase 1d: EncodeOpenAI, the openai adapter's inverse through its own
             types (round-trip tested): chapter_detecting renders its re-timed raws
             with it (the pipeline writes them, not this package).
@@ -1272,10 +1274,11 @@ internal/
             transcript its chapter has (sanitizedChapter). When sanitizing can only
             use an incomplete raw, it marks the normalized transcript
             from_incomplete_raw, so alignment uses the surviving words and reports the
-            loss. qa_sweep's metric lost_text names the chapters it goes on without
-            (no transcript and no complete raw) and the marked ones (qa.Report.Partial,
-            never in qa_report.json); the last sweep's is a whole run's
-            LostTextWarning. A chapter the manifest has no length for is swept, re-run
+            loss; one cut short past normalizing leaves the chapter lost (no
+            transcript written), as readChapterTranscript has it. qa_sweep's metric
+            lost_text names the chapters it goes on without (no transcript and no
+            complete raw) and the marked ones (qa.Report.Partial, never in
+            qa_report.json); the last sweep's is a whole run's LostTextWarning. A chapter the manifest has no length for is swept, re-run
             and clipped by its FLAC's (flacLength; a stop while it runs stops the
             stage), else by the transcripts' last end (qa.loadChapters,
             repair.adoptLength, clipEnd for a tail). A clip's is measured before the dispatch

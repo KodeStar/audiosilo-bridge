@@ -104,6 +104,9 @@ func TestALostChapterStopsNoBook(t *testing.T) {
 		{"raws of 1 and 3, 2's incomplete, at sanitizing", []int{1, 3}, []state.State{state.Sanitizing, state.QASweep}, func(t *testing.T, work string) {
 			seedRaw(t, work, 2, incomplete)
 		}, "chapter 2"},
+		{"raws of 1 and 3, 2's cut short past reading, at sanitizing", []int{1, 3}, []state.State{state.Sanitizing, state.QASweep}, func(t *testing.T, work string) {
+			seedRaw(t, work, 2, incomplete[:len(incomplete)/2])
+		}, "chapter 2"},
 		{"every raw incomplete, at sanitizing", nil, []state.State{state.Sanitizing, state.QASweep}, func(t *testing.T, work string) {
 			for ch := 1; ch <= 3; ch++ {
 				seedRaw(t, work, ch, incomplete)
