@@ -280,8 +280,8 @@ func TestAlignBacksOffAndPoorMatch(t *testing.T) {
 	}
 }
 
-// A lost chapter counts the unaligned text at an end only when it plays at or
-// before the first aligned sentence's chapter, or at or after the last's: front
+// A lost chapter counts the unaligned text at an end only when it plays before
+// the first aligned sentence's chapter, or at or after the last's: front
 // and back matter beside whole chapters never count, and with nothing lost the
 // coverage is the read body's.
 func TestTextCoverageWithAndWithoutTranscriptLoss(t *testing.T) {
@@ -301,8 +301,9 @@ func TestTextCoverageWithAndWithoutTranscriptLoss(t *testing.T) {
 	}{
 		{"nothing lost", 150, 250, nil, 0.7},
 		{"lost before the first sentence's chapter", 150, 250, []int{1}, 0.35}, // 70 of 200
-		{"first sentence's chapter partial", 150, 250, []int{2}, 0.35},
-		{"last sentence's chapter partial", 150, 250, []int{3}, 0.0636}, // 70 of 1100
+		{"first sentence's chapter partial", 150, 250, []int{2}, 0.7},          // its lost end is inside the body
+		{"last sentence's chapter partial", 150, 250, []int{3}, 0.0636},        // 70 of 1100
+		{"both sentences' chapter partial", 150, 160, []int{2}, 0.0636},        // its end only
 		{"lost after the last sentence's chapter", 150, 250, []int{4}, 0.0636},
 		{"lost at both ends", 150, 250, []int{1, 4}, 0.0583}, // 70 of 1200
 		{"lost between whole chapters", 50, 350, []int{2, 3}, 0.7},

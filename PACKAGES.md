@@ -444,8 +444,9 @@ internal/
             Text coverage (TextCoverage, both alignment passes) counts sentence
             characters from the first aligned sentence to the last. A chapter with a
             missing or partial transcript also counts the unaligned text before the
-            first when it plays at or before that sentence's chapter, and after the
-            last when at or after the last's (one between is inside the body already).
+            first when it plays before that sentence's chapter, and after the last
+            when at or after the last's (one between is inside the body already; a
+            partial one loses only its end).
             workdir.go names the stage's work-dir files (readalong/request.json,
             words.json, heal/, map.json, align_report.json) so scratch can
             name them too. testdata/alice.readalong.json is a regenerated spike map.

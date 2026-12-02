@@ -115,10 +115,12 @@ func round4(x float64) float64 { return math.Round(x*10000) / 10000 }
 // first and last aligned sentences bound the read body, so front and back matter
 // the narrator didn't read don't count against it. lost is the chapters whose
 // transcript text is missing or partial: the text before the first aligned
-// sentence counts when one of them plays at or before that sentence's chapter
-// (it may be that chapter's narration), and the text after the last when one
-// plays at or after the last's. A lost chapter between the two is already inside
-// the body. With nothing lost it is the body coverage the map has always carried.
+// sentence counts when one of them plays before that sentence's chapter (it may
+// be that chapter's narration), and the text after the last when one plays at or
+// after the last's. A partial transcript keeps its chapter's start and loses its
+// end, so the first aligned sentence's own chapter lost nothing before it. A lost
+// chapter between the two is already inside the body. With nothing lost it is the
+// body coverage the map has always carried.
 func TextCoverage(res Result, tl Timeline, lost []int) float64 {
 	type sent struct {
 		chars   int
@@ -164,9 +166,9 @@ func TextCoverage(res Result, tl Timeline, lost []int) float64 {
 	return round4(float64(aligned) / float64(max(total, 1)))
 }
 
-// lostAtEnds reports whether a lost chapter plays at or before the first aligned
-// span's chapter (lead) and at or after the last's (tail), in timeline order. A
-// lost chapter the timeline doesn't place counts at both ends.
+// lostAtEnds reports whether a lost chapter plays before the first aligned span's
+// chapter (lead) and at or after the last's (tail), in timeline order. A lost
+// chapter the timeline doesn't place counts at both ends.
 func lostAtEnds(res Result, tl Timeline, lost []int) (lead, tail bool) {
 	if len(lost) == 0 {
 		return false, false
@@ -186,7 +188,7 @@ func lostAtEnds(res Result, tl Timeline, lost []int) (lead, tail bool) {
 		if k < 0 {
 			return true, true
 		}
-		lead = lead || k <= firstAt
+		lead = lead || k < firstAt
 		tail = tail || k >= lastAt
 	}
 	return lead, tail
