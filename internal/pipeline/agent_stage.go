@@ -1064,7 +1064,7 @@ const autoAcceptTailReason = "already repaired via clip splice - splice present 
 
 // autoAcceptIncompleteReason is the reason on a pipeline-authored accept of a chapter whose
 // latest retranscribe or clip decode came back cut short (autoAcceptIncompleteRepairs).
-const autoAcceptIncompleteReason = "re-transcription came back incomplete - original kept, named in the job's warning"
+const autoAcceptIncompleteReason = "repair decode came back incomplete - existing text kept, named in the job's warning"
 
 // acceptedLedgerName is the work-dir file recording every chapter qa_adjudicating accepted
 // (agent or auto) across rounds, so an accepted chapter is never re-adjudicated in a later
@@ -1174,10 +1174,10 @@ func writeRepairOutcomes(workDir string, outcomes map[int]repairOutcome) error {
 // clipWindowOutOfRange is the retranscribe DISPATCH pre-check: it reports whether a clip plan
 // entry's supplied clip_start_sec is out of range for its chapter (at or past duration -
 // qa.ClipStartFloorSec) and returns the action-named rejection note. It runs BEFORE any repair
-// call so an out-of-range window never reaches the repair layer, where the destructive stale-
-// layer cleanup (removeChapterDerived) runs BEFORE the repair's own no-op guard - so a bad
-// number would silently drop a stale-verdict chapter's derived text - and where the shared
-// unlocatable bucketing would emit a tail-worded locator-miss note for a mid entry. A tail_clip
+// call so an out-of-range window never reaches the repair layer, where clipChapter's
+// destructive stale-layer cleanup (removeChapterDerived) also follows the repair's own
+// no-op, so a bad number would silently drop a stale-verdict chapter's derived text, and
+// where the shared unlocatable bucketing would emit a tail-worded locator-miss note for a mid entry. A tail_clip
 // clip_start_sec of 0 means "derive from the transcript" and is never out of range; an unknown
 // (<= 0) chapter duration cannot bound the window (qa.ClipStartInRange). The repair layer keeps
 // its own guards as defense in depth for a value that still slips through a persisted plan.
@@ -1212,8 +1212,9 @@ func clipOutcomeString(res repair.ClipResult) string {
 
 // retranscribeStalledMarker is the work-dir file the retranscribing stage writes (and
 // INCREMENTS) each time a repair round made no progress (it neither spliced nor adopted
-// any chapter) and removes when a round DID make progress. Its integer value is the count
-// of consecutive no-progress rounds. It is the pipeline's QA-loop convergence signal:
+// any chapter, and no clip came back incomplete) and removes when a round DID make
+// progress. Its integer value is the count of consecutive no-progress rounds. It is the
+// pipeline's QA-loop convergence signal:
 // qaAdjudicate reads it (retranscribeStalledCount) and parks ParkQANoConverge only at
 // count >= 2 - TWO consecutive no-progress rounds - rather than burning another paid agent
 // round on a book the repairs cannot move. The FIRST no-progress round (count 1) still gets
@@ -1305,20 +1306,32 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 		r.Progress(0, 1)
 	}
 	rep, reportErr := qa.LoadReport(book.WorkDir)
-	var incomplete []qa.PlanEntry
+	// The mechanical accepts come before the guards. A final round that only accepts,
+	// an incomplete decode among them, costs no agent round: a short clip must not park
+	// a book its other repairs finished. Chapters accepted in earlier rounds stay in the
+	// report, so this counts every accept the round makes with no agent.
+	var (
+		autoEntries []qa.PlanEntry
+		autoSet     map[int]bool
+		ledger      map[int]acceptedEntry
+	)
+	incomplete, remaining := 0, 0
 	if reportErr == nil {
-		incomplete = autoAcceptIncompleteRepairs(rep, book.WorkDir)
+		autoEntries, autoSet, ledger, incomplete = e.qaAutoAccepts(rep, book.WorkDir)
+		for _, ch := range qa.AllowedChapters(rep) {
+			if !autoSet[ch] {
+				remaining++
+			}
+		}
 	}
-	// A final round that only needs to accept incomplete decodes costs no
-	// agent round. A short clip must not park a book its splice finished.
+	acceptOnly := incomplete > 0 && remaining == 0
 	round := 1
 	if e.db != nil {
 		done, err := e.db.CountStageSuccesses(ctx, book.ID, string(state.QAAdjudicating))
 		if err != nil {
 			return scheduler.StageResult{}, fmt.Errorf("qa_adjudicating: count rounds: %w", err)
 		}
-		allIncomplete := len(incomplete) > 0 && len(incomplete) == len(qa.AllowedChapters(rep))
-		if done >= maxQARounds && !allIncomplete {
+		if done >= maxQARounds && !acceptOnly {
 			// Round-cap park: clear the stall marker too, so ANY ParkQANoConverge at this
 			// stage leaves a clean slate - a user Retry then gets one fresh round.
 			_ = os.Remove(retranscribeStalledPath(book.WorkDir))
@@ -1346,7 +1359,9 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 	// adjudication parks. Two consecutive no-op rounds mean the repairs genuinely cannot
 	// move the book. When we DO park, delete the marker so a user Retry gets a fresh loop
 	// (see the done==0 reset above - cleared on both, so a Retry never inherits it).
-	if retranscribeStalledCount(book.WorkDir) >= 2 {
+	// A round that only accepts, an incomplete decode among them, runs no agent and ends
+	// the loop, so the stall guard has nothing to save there.
+	if !acceptOnly && retranscribeStalledCount(book.WorkDir) >= 2 {
 		stuck := qaStalledEntries(book.WorkDir)
 		_ = os.Remove(retranscribeStalledPath(book.WorkDir))
 		return scheduler.StageResult{}, scheduler.ParkWithCode(state.ParkQANoConverge, qaStalledMsg(stuck))
@@ -1355,56 +1370,6 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 		r.Note(fmt.Sprintf("adjudicating round %d: %s", round, countNoun(len(qa.FlaggedChapters(rep)), "flagged chapter")))
 	}
 
-	autoEntries := e.autoAcceptRepairedTails(rep, book.WorkDir)
-	autoSet := make(map[int]bool, len(autoEntries))
-	for _, en := range autoEntries {
-		autoSet[en.Chapter] = true
-	}
-	for _, en := range incomplete {
-		if autoSet[en.Chapter] {
-			continue
-		}
-		autoEntries = append(autoEntries, en)
-		autoSet[en.Chapter] = true
-	}
-	// Fold the durable accepted-chapters ledger into the mechanical-accept set: any flagged
-	// chapter accepted in a PRIOR round (agent or auto) is accepted mechanically again this
-	// round and excluded from the set the agent must adjudicate. This is what stops the agent
-	// re-verifying the SAME already-accepted chapters every round at full cost (the round-cap
-	// burner). Folded into autoEntries/autoSet so the merged plan, the prompt's do-not-
-	// disposition list, and the remaining-count all treat a ledger accept exactly like an
-	// auto-accept.
-	ledger := loadAcceptedLedger(book.WorkDir)
-	for _, ch := range qa.AllowedChapters(rep) {
-		if autoSet[ch] {
-			continue
-		}
-		le, ok := ledger[ch]
-		if !ok {
-			continue
-		}
-		// A mechanical acceptance inherited the repair geometry that produced it. Do not
-		// carry one unless autoAcceptRepairedTails independently proved that the current
-		// report's findings are covered by the current successful repair. (A valid one
-		// was already folded into autoSet above.) Agent-authored accepts remain durable
-		// because they may attest genuine audio independently of a splice.
-		if le.Source == "auto" {
-			delete(ledger, ch)
-			continue
-		}
-		autoEntries = append(autoEntries, qa.PlanEntry{
-			Chapter: ch,
-			Action:  qa.ActionAccept,
-			Reason:  fmt.Sprintf("%s (accepted round %d)", le.Reason, le.Round),
-		})
-		autoSet[ch] = true
-	}
-	remaining := 0
-	for _, ch := range qa.AllowedChapters(rep) {
-		if !autoSet[ch] {
-			remaining++
-		}
-	}
 	if r.Progress != nil && remaining > 0 {
 		r.Progress(0, remaining)
 	}
@@ -1691,6 +1656,59 @@ func (e *Executor) runQAAdjudicatePartition(ctx context.Context, book store.Book
 		return nil, usage, err
 	}
 	return fragment, usage, nil
+}
+
+// qaAutoAccepts gathers the round's accepts that need no agent: a chapter a current
+// splice already repaired (autoAcceptRepairedTails), one whose latest repair decode came
+// back incomplete (autoAcceptIncompleteRepairs), and the agent's accepts from earlier
+// rounds in the durable ledger. incomplete counts the chapters with an incomplete repair.
+// The ledger comes back with its stale auto entries dropped, ready for this round's.
+func (e *Executor) qaAutoAccepts(rep *qa.Report, workDir string) (entries []qa.PlanEntry, set map[int]bool, ledger map[int]acceptedEntry, incomplete int) {
+	entries = e.autoAcceptRepairedTails(rep, workDir)
+	set = make(map[int]bool, len(entries))
+	for _, en := range entries {
+		set[en.Chapter] = true
+	}
+	incompleteEntries := autoAcceptIncompleteRepairs(rep, workDir)
+	for _, en := range incompleteEntries {
+		if set[en.Chapter] {
+			continue
+		}
+		entries = append(entries, en)
+		set[en.Chapter] = true
+	}
+	// Fold the durable accepted-chapters ledger into the mechanical-accept set: any flagged
+	// chapter accepted in a PRIOR round (agent or auto) is accepted mechanically again this
+	// round and excluded from the set the agent must adjudicate. This is what stops the agent
+	// re-verifying the SAME already-accepted chapters every round at full cost (the round-cap
+	// burner). Folded into entries/set so the merged plan, the prompt's do-not-disposition
+	// list, and the remaining-count all treat a ledger accept exactly like an auto-accept.
+	ledger = loadAcceptedLedger(workDir)
+	for _, ch := range qa.AllowedChapters(rep) {
+		if set[ch] {
+			continue
+		}
+		le, ok := ledger[ch]
+		if !ok {
+			continue
+		}
+		// A mechanical acceptance inherited the repair geometry that produced it. Do not
+		// carry one unless autoAcceptRepairedTails independently proved that the current
+		// report's findings are covered by the current successful repair. (A valid one
+		// was already folded into set above.) Agent-authored accepts remain durable
+		// because they may attest genuine audio independently of a splice.
+		if le.Source == "auto" {
+			delete(ledger, ch)
+			continue
+		}
+		entries = append(entries, qa.PlanEntry{
+			Chapter: ch,
+			Action:  qa.ActionAccept,
+			Reason:  fmt.Sprintf("%s (accepted round %d)", le.Reason, le.Round),
+		})
+		set[ch] = true
+	}
+	return entries, set, ledger, len(incompleteEntries)
 }
 
 // An incomplete decode leaves the existing text in place. Accept that chapter

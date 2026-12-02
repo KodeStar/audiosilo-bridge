@@ -2104,17 +2104,45 @@ func TestQAAdjudicateAcceptsIncompleteRepair(t *testing.T) {
 		action  qa.PlanAction
 		outcome string
 		rounds  int
-		agent   bool
-		warning string
+		// accepted: chapter 3 is flagged too, accepted by the agent in an earlier round
+		// (it stays in the report, as every accepted chapter does).
+		accepted bool
+		agent    bool
+		warning  string
+		// stall is the no-progress rounds before this one (1 when zero); park: the stall
+		// guard parks the round.
+		stall int
+		park  bool
 	}{
-		{qa.ActionRetranscribe, outcomeIncomplete, 1, false, "The repair re-transcription came back incomplete for chapter 2, so the first transcript was kept."},
-		{qa.ActionMidClip, outcomeIncomplete, maxQARounds, false, "The clip repair came back incomplete for chapter 2, so the existing text was kept."},
-		{qa.ActionTailClip, outcomeIncomplete, 1, false, "The clip repair came back incomplete for chapter 2, so the existing text was kept."},
-		{qa.ActionRetranscribe, outcomeKept, 1, true, ""},
+		{qa.ActionRetranscribe, outcomeIncomplete, 1, false, false, "The repair re-transcription came back incomplete for chapter 2, so the first transcript was kept.", 0, false},
+		{qa.ActionMidClip, outcomeIncomplete, maxQARounds, false, false, "The clip repair came back incomplete for chapter 2, so the existing text was kept.", 0, false},
+		{qa.ActionMidClip, outcomeIncomplete, maxQARounds, true, false, "The clip repair came back incomplete for chapter 2, so the existing text was kept.", 0, false},
+		{qa.ActionTailClip, outcomeIncomplete, 1, false, false, "The clip repair came back incomplete for chapter 2, so the existing text was kept.", 0, false},
+		{qa.ActionRetranscribe, outcomeKept, 1, false, true, "", 0, false},
+		// Two no-progress rounds, the second an incomplete re-transcription: accepting
+		// costs no agent round, so the stall guard does not park it.
+		{qa.ActionRetranscribe, outcomeIncomplete, 1, false, false, "The repair re-transcription came back incomplete for chapter 2, so the first transcript was kept.", 2, false},
+		// With work left for the agent the guard still parks.
+		{qa.ActionRetranscribe, outcomeKept, 1, false, false, "", 2, true},
 	} {
-		t.Run(string(tc.action)+"/"+tc.outcome, func(t *testing.T) {
+		name := string(tc.action) + "/" + tc.outcome
+		if tc.accepted {
+			name += "/with earlier accept"
+		}
+		if tc.stall > 1 {
+			name += "/stalled"
+		}
+		stall := max(tc.stall, 1)
+		t.Run(name, func(t *testing.T) {
 			work := t.TempDir()
-			seedQAReport(t, work, []int{2})
+			flagged := []int{2}
+			if tc.accepted {
+				flagged = append(flagged, 3)
+				if err := writeAcceptedLedger(work, map[int]acceptedEntry{3: {Round: 1, Reason: "genuine repetition", Source: "agent"}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			seedQAReport(t, work, flagged)
 			seedText(t, work, 2)
 			fake := newFakeRunner()
 			fake.act = func(f *fakeRunner, req agent.Request, attempt int) (agent.Result, error) {
@@ -2133,7 +2161,7 @@ func TestQAAdjudicateAcceptsIncompleteRepair(t *testing.T) {
 				}
 			}
 			// The retranscribe round left the chapter as it was: one no-progress round.
-			if err := os.WriteFile(filepath.Join(work, retranscribeStalledMarker), []byte("1\n"), 0o644); err != nil {
+			if err := os.WriteFile(filepath.Join(work, retranscribeStalledMarker), fmt.Appendf(nil, "%d\n", stall), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			if err := writeRepairOutcomes(work, map[int]repairOutcome{2: {Chapter: 2, Action: string(tc.action), Outcome: tc.outcome, Round: 1}}); err != nil {
@@ -2143,6 +2171,16 @@ func TestQAAdjudicateAcceptsIncompleteRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 			res, err := exe.Execute(t.Context(), book, state.QAAdjudicating, scheduler.StageReport{})
+			if tc.park {
+				var pe *scheduler.ParkError
+				if !errors.As(err, &pe) || pe.Code != state.ParkQANoConverge {
+					t.Fatalf("err = %v, want a %s park", err, state.ParkQANoConverge)
+				}
+				if fake.count(string(state.QAAdjudicating)) > 0 {
+					t.Error("the agent ran before the stall park")
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("qa_adjudicating: %v", err)
 			}
@@ -2154,7 +2192,7 @@ func TestQAAdjudicateAcceptsIncompleteRepair(t *testing.T) {
 			}
 			if !tc.agent {
 				plan, err := qa.LoadPlan(work)
-				if err != nil || len(plan.Entries) != 1 || plan.Entries[0].Action != qa.ActionAccept || plan.Entries[0].Reason != autoAcceptIncompleteReason {
+				if err != nil || len(plan.Entries) != len(flagged) || plan.Entries[0].Chapter != 2 || plan.Entries[0].Action != qa.ActionAccept || plan.Entries[0].Reason != autoAcceptIncompleteReason {
 					t.Errorf("plan = %+v, %v, want chapter 2 accepted", plan, err)
 				}
 			}

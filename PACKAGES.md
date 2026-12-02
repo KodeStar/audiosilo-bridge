@@ -887,7 +887,8 @@ internal/
             park) and on the done==0 reset (a Retry/purge-rewind must not inherit a stale
             marker), so a Retry always gets exactly ONE fresh agent round before it can
             re-park. A mid_clip splice increments spliced (it reuses the tail buckets), so
-            an interior repair counts as progress too; (2) a WIDENED residual auto-accept -
+            an interior repair counts as progress too, as does a clip that came back
+            incomplete (the next round accepts it with no agent); (2) a WIDENED residual auto-accept -
             tailOnlyChapters (via spanCovered) accepts a repaired chapter whose
             cross-segment / multi-loop hits are residuals the recorded splice window covers:
             the window is [clip_start, clip_end] for a MID splice (both bounds constrain the
@@ -1274,8 +1275,10 @@ internal/
             warning on generate and read-along results). Tail and mid clips must pass
             the same completeness check before a splice or cleanup of old text.
             A short clip records "incomplete" and keeps the existing layers. QA
-            accepts the chapter and the job warning names it. A final round where
-            every remaining finding has an incomplete repair needs no agent.
+            accepts the chapter and the job warning names it. A round whose every
+            chapter is accepted with no agent (a current splice, the ledger, or an
+            incomplete repair, at least one of them incomplete) runs past the round
+            cap and the stall guard (qaAutoAccepts, computed before the guards).
             The original for either kind of repair comes from readChapterTranscript:
             missing or unreadable is rebuilt from the raw through sanitize's own
             normalizeRaw + writeChapterLayers (the text, then the JSON, so a rebuild
