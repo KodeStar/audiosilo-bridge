@@ -240,7 +240,7 @@ type hooks struct {
 
 func (e *hooks) Execute(ctx context.Context, b store.Book, st state.State, r scheduler.StageReport) (scheduler.StageResult, error) {
 	e.mu.Lock()
-	real := e.realStages[st]
+	realExec := e.realStages[st]
 	gate := e.block[string(st)]
 	park := e.parks[string(st)] > 0
 	if park {
@@ -266,8 +266,8 @@ func (e *hooks) Execute(ctx context.Context, b store.Book, st state.State, r sch
 		}
 		return scheduler.StageResult{}, scheduler.ParkWithCode(state.ParkAgentValidationExhausted, "the fact pass kept failing its checks")
 	}
-	if real != nil {
-		return real.Execute(ctx, b, st, r)
+	if realExec != nil {
+		return realExec.Execute(ctx, b, st, r)
 	}
 	e.mu.Lock()
 	windowed, inspectErr := e.windowed, e.inspectErr
