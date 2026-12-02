@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -1063,8 +1064,8 @@ type adjudicatePromptData struct {
 const autoAcceptTailReason = "already repaired via clip splice - splice present in transcripts-repaired"
 
 // autoAcceptIncompleteReason is the reason on a pipeline-authored accept of a chapter whose
-// latest retranscribe came back cut short (autoAcceptIncompleteRetranscribes).
-const autoAcceptIncompleteReason = "re-transcription came back incomplete - original kept, named in the job's warning"
+// latest retranscribe or clip decode came back cut short (autoAcceptIncompleteRepairs).
+const autoAcceptIncompleteReason = "repair decode came back incomplete - existing text kept, named in the job's warning"
 
 // acceptedLedgerName is the work-dir file recording every chapter qa_adjudicating accepted
 // (agent or auto) across rounds, so an accepted chapter is never re-adjudicated in a later
@@ -1121,16 +1122,16 @@ func writeAcceptedLedger(workDir string, ledger map[int]acceptedEntry) error {
 // against evidence it could not see. This file surfaces exactly that evidence.
 //
 // Like qa_accepted.json it records DURABLE mechanical facts and is deliberately NOT cleared on
-// the done==0 reset or a Retry: a re-run under the SAME decode params reproduces the same
-// outcomes, and the decode-params reconcile (ensureRetranscribeDecodeParams) already
-// invalidates stale fresh raws when the params change. It is context for the agent; the one
-// mechanical reader is autoAcceptIncompleteRetranscribes (and IncompleteRepairWarning).
+// the done==0 reset or a Retry (except an incomplete clip, dropIncompleteClipOutcomes): a
+// re-run under the SAME decode params reproduces the same outcomes, and the decode-params reconcile (ensureRetranscribeDecodeParams) already
+// invalidates stale fresh raws when the params change. It also identifies incomplete repairs
+// for QA and job warnings, and older adoptions for markLegacyPartial.
 const repairOutcomesName = "repair_outcomes.json"
 
 // repairOutcome records one chapter's LATEST repair attempt: the action the plan queued, the
 // mechanical result it produced, the QA round it ran in, and the clip window bounds when the
 // action carried them (a directed tail_clip or a mid_clip). Outcome is one of adopted | kept |
-// incomplete (retranscribe), spliced | redegenerated | skipped_known_failed | unlocatable (clip).
+// incomplete (chapter or clip), spliced | redegenerated | skipped_known_failed | unlocatable (clip).
 type repairOutcome struct {
 	Chapter      int     `json:"chapter"`
 	Action       string  `json:"action"`
@@ -1140,7 +1141,7 @@ type repairOutcome struct {
 	ClipEndSec   float64 `json:"clip_end_sec,omitempty"`
 }
 
-// A retranscribe's repairOutcome.Outcome values (retranscribeChapter).
+// Full-chapter outcomes. A clip decode can also come back incomplete.
 const (
 	outcomeAdopted    = "adopted"
 	outcomeKept       = "kept"
@@ -1174,10 +1175,10 @@ func writeRepairOutcomes(workDir string, outcomes map[int]repairOutcome) error {
 // clipWindowOutOfRange is the retranscribe DISPATCH pre-check: it reports whether a clip plan
 // entry's supplied clip_start_sec is out of range for its chapter (at or past duration -
 // qa.ClipStartFloorSec) and returns the action-named rejection note. It runs BEFORE any repair
-// call so an out-of-range window never reaches the repair layer, where the destructive stale-
-// layer cleanup (removeChapterDerived) runs BEFORE the repair's own no-op guard - so a bad
-// number would silently drop a stale-verdict chapter's derived text - and where the shared
-// unlocatable bucketing would emit a tail-worded locator-miss note for a mid entry. A tail_clip
+// call so an out-of-range window never reaches the repair layer, where clipChapter's
+// destructive stale-layer cleanup (removeChapterDerived) also follows the repair's own
+// no-op, so a bad number would silently drop a stale-verdict chapter's derived text, and
+// where the shared unlocatable bucketing would emit a tail-worded locator-miss note for a mid entry. A tail_clip
 // clip_start_sec of 0 means "derive from the transcript" and is never out of range; an unknown
 // (<= 0) chapter duration cannot bound the window (qa.ClipStartInRange). The repair layer keeps
 // its own guards as defense in depth for a value that still slips through a persisted plan.
@@ -1193,10 +1194,12 @@ func clipWindowOutOfRange(entry qa.PlanEntry, duration float64) (string, bool) {
 }
 
 // clipOutcomeString maps a clip repair's ClipResult to its repair_outcomes.json outcome
-// string. It mirrors recordClipOutcome's bucketing (spliced / skipped_known_failed /
-// unlocatable / else redegenerated) so the durable record and the metrics counters agree.
+// string. It mirrors recordClipOutcome's bucketing (incomplete / spliced /
+// skipped_known_failed / unlocatable / else redegenerated) so the durable record and the metrics counters agree.
 func clipOutcomeString(res repair.ClipResult) string {
 	switch {
+	case res.Incomplete:
+		return outcomeIncomplete
 	case res.Spliced:
 		return "spliced"
 	case res.SkippedKnownFailed:
@@ -1210,8 +1213,9 @@ func clipOutcomeString(res repair.ClipResult) string {
 
 // retranscribeStalledMarker is the work-dir file the retranscribing stage writes (and
 // INCREMENTS) each time a repair round made no progress (it neither spliced nor adopted
-// any chapter) and removes when a round DID make progress. Its integer value is the count
-// of consecutive no-progress rounds. It is the pipeline's QA-loop convergence signal:
+// any chapter, and no clip came back incomplete) and removes when a round DID make
+// progress. Its integer value is the count of consecutive no-progress rounds. It is the
+// pipeline's QA-loop convergence signal:
 // qaAdjudicate reads it (retranscribeStalledCount) and parks ParkQANoConverge only at
 // count >= 2 - TWO consecutive no-progress rounds - rather than burning another paid agent
 // round on a book the repairs cannot move. The FIRST no-progress round (count 1) still gets
@@ -1285,7 +1289,8 @@ const maxQARounds = 5
 
 // qaAdjudicate hands the QA sweep's findings to the agent, which writes a qa_plan.json
 // dispositioning every flagged chapter (retranscribe / tail_clip / accept). It caps at
-// maxQARounds (a plan that keeps re-queuing does not converge), stages only the flagged
+// maxQARounds (a plan that keeps re-queuing does not converge; a round that only accepts,
+// an incomplete repair among them, runs past it), stages only the flagged
 // chapters' transcripts, validates the plan against the report, and reports
 // RetranscribeNeeded so the state machine branches to retranscribing or
 // spelling_research.
@@ -1302,32 +1307,55 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 	if r.Progress != nil {
 		r.Progress(0, 1)
 	}
-	// Round cap FIRST: CountStageSuccesses is completed rounds (the current run is still
-	// open, so not counted). maxQARounds completed rounds without convergence -> park.
-	round := 1
+	done := 0
 	if e.db != nil {
-		done, err := e.db.CountStageSuccesses(ctx, book.ID, string(state.QAAdjudicating))
+		n, err := e.db.CountStageSuccesses(ctx, book.ID, string(state.QAAdjudicating))
 		if err != nil {
 			return scheduler.StageResult{}, fmt.Errorf("qa_adjudicating: count rounds: %w", err)
 		}
-		if done >= maxQARounds {
-			// Round-cap park: clear the stall marker too, so ANY ParkQANoConverge at this
-			// stage leaves a clean slate - a user Retry then gets one fresh round.
-			_ = os.Remove(retranscribeStalledPath(book.WorkDir))
-			return scheduler.StageResult{}, scheduler.ParkWithCode(state.ParkQANoConverge, QANoConvergeMsg)
-		}
+		done = n
 		// done==0 reset path: clear the stall marker for lifecycle parity - a Retry (which
 		// resets the stage_runs rows) or a purge-rewind must not inherit a stale marker, so
 		// the first round after a reset always runs the agent (the documented one-fresh-round
-		// contract) instead of parking on the previous life's signal.
+		// contract) instead of parking on the previous life's signal. A clip that came back
+		// incomplete in the previous life is tried again too (dropIncompleteClipOutcomes).
 		if done == 0 {
 			_ = os.Remove(retranscribeStalledPath(book.WorkDir))
+			// A failed rewrite only leaves the clip accepted, as before: no reason to stop.
+			if err := dropIncompleteClipOutcomes(book.WorkDir); err != nil {
+				e.log.Warn("qa_adjudicating: could not drop incomplete clip outcomes", "err", err)
+			}
 		}
-		round = done + 1
 	}
-	rep, err := qa.LoadReport(book.WorkDir)
-	if err != nil {
-		return scheduler.StageResult{}, fmt.Errorf("qa_adjudicating: load report (qa_sweep must run first): %w", err)
+	rep, reportErr := qa.LoadReport(book.WorkDir)
+	// The mechanical accepts come before the guards. A final round that only accepts,
+	// an incomplete decode among them, costs no agent round: a short clip must not park
+	// a book its other repairs finished. Chapters accepted in earlier rounds stay in the
+	// report, so this counts every accept the round makes with no agent.
+	var (
+		autoEntries []qa.PlanEntry
+		autoSet     map[int]bool
+		ledger      map[int]acceptedEntry
+	)
+	incomplete, remaining := 0, 0
+	if reportErr == nil {
+		autoEntries, autoSet, ledger, incomplete = e.qaAutoAccepts(rep, book.WorkDir)
+		for _, ch := range qa.AllowedChapters(rep) {
+			if !autoSet[ch] {
+				remaining++
+			}
+		}
+	}
+	acceptOnly := incomplete > 0 && remaining == 0
+	if done >= maxQARounds && !acceptOnly {
+		// Round-cap park: clear the stall marker too, so ANY ParkQANoConverge at this
+		// stage leaves a clean slate - a user Retry then gets one fresh round.
+		_ = os.Remove(retranscribeStalledPath(book.WorkDir))
+		return scheduler.StageResult{}, scheduler.ParkWithCode(state.ParkQANoConverge, QANoConvergeMsg)
+	}
+	round := done + 1
+	if reportErr != nil {
+		return scheduler.StageResult{}, fmt.Errorf("qa_adjudicating: load report (qa_sweep must run first): %w", reportErr)
 	}
 	// Stall guard: park only after TWO consecutive no-progress repair rounds (marker count
 	// >= 2). The first no-progress round (count 1) is NOT a stall - it is the round that
@@ -1339,7 +1367,12 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 	// adjudication parks. Two consecutive no-op rounds mean the repairs genuinely cannot
 	// move the book. When we DO park, delete the marker so a user Retry gets a fresh loop
 	// (see the done==0 reset above - cleared on both, so a Retry never inherits it).
-	if retranscribeStalledCount(book.WorkDir) >= 2 {
+	// A round that only accepts, an incomplete decode among them, runs no agent and ends
+	// the loop, so the stall guard has nothing to save there. It clears the marker as a
+	// park does, so nothing after the loop inherits a count it skipped.
+	if acceptOnly {
+		_ = os.Remove(retranscribeStalledPath(book.WorkDir))
+	} else if retranscribeStalledCount(book.WorkDir) >= 2 {
 		stuck := qaStalledEntries(book.WorkDir)
 		_ = os.Remove(retranscribeStalledPath(book.WorkDir))
 		return scheduler.StageResult{}, scheduler.ParkWithCode(state.ParkQANoConverge, qaStalledMsg(stuck))
@@ -1348,53 +1381,6 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 		r.Note(fmt.Sprintf("adjudicating round %d: %s", round, countNoun(len(qa.FlaggedChapters(rep)), "flagged chapter")))
 	}
 
-	autoEntries := e.autoAcceptRepairedTails(rep, book.WorkDir)
-	autoSet := make(map[int]bool, len(autoEntries))
-	for _, en := range autoEntries {
-		autoSet[en.Chapter] = true
-	}
-	for _, en := range autoAcceptIncompleteRetranscribes(rep, book.WorkDir, autoSet) {
-		autoEntries = append(autoEntries, en)
-		autoSet[en.Chapter] = true
-	}
-	// Fold the durable accepted-chapters ledger into the mechanical-accept set: any flagged
-	// chapter accepted in a PRIOR round (agent or auto) is accepted mechanically again this
-	// round and excluded from the set the agent must adjudicate. This is what stops the agent
-	// re-verifying the SAME already-accepted chapters every round at full cost (the round-cap
-	// burner). Folded into autoEntries/autoSet so the merged plan, the prompt's do-not-
-	// disposition list, and the remaining-count all treat a ledger accept exactly like an
-	// auto-accept.
-	ledger := loadAcceptedLedger(book.WorkDir)
-	for _, ch := range qa.AllowedChapters(rep) {
-		if autoSet[ch] {
-			continue
-		}
-		le, ok := ledger[ch]
-		if !ok {
-			continue
-		}
-		// A mechanical acceptance inherited the repair geometry that produced it. Do not
-		// carry one unless autoAcceptRepairedTails independently proved that the current
-		// report's findings are covered by the current successful repair. (A valid one
-		// was already folded into autoSet above.) Agent-authored accepts remain durable
-		// because they may attest genuine audio independently of a splice.
-		if le.Source == "auto" {
-			delete(ledger, ch)
-			continue
-		}
-		autoEntries = append(autoEntries, qa.PlanEntry{
-			Chapter: ch,
-			Action:  qa.ActionAccept,
-			Reason:  fmt.Sprintf("%s (accepted round %d)", le.Reason, le.Round),
-		})
-		autoSet[ch] = true
-	}
-	remaining := 0
-	for _, ch := range qa.AllowedChapters(rep) {
-		if !autoSet[ch] {
-			remaining++
-		}
-	}
 	if r.Progress != nil && remaining > 0 {
 		r.Progress(0, remaining)
 	}
@@ -1683,6 +1669,140 @@ func (e *Executor) runQAAdjudicatePartition(ctx context.Context, book store.Book
 	return fragment, usage, nil
 }
 
+// qaAutoAccepts gathers the round's accepts that need no agent: a chapter a current
+// splice already repaired (autoAcceptRepairedTails), one whose latest repair decode came
+// back incomplete (autoAcceptIncompleteRepairs), and the agent's accepts from earlier
+// rounds in the durable ledger. incomplete counts the chapters with an incomplete repair.
+// The ledger comes back with its stale auto entries dropped, ready for this round's.
+func (e *Executor) qaAutoAccepts(rep *qa.Report, workDir string) (entries []qa.PlanEntry, set map[int]bool, ledger map[int]acceptedEntry, incomplete int) {
+	entries = e.autoAcceptRepairedTails(rep, workDir)
+	set = make(map[int]bool, len(entries))
+	for _, en := range entries {
+		set[en.Chapter] = true
+	}
+	incompleteEntries := autoAcceptIncompleteRepairs(rep, workDir)
+	for _, en := range incompleteEntries {
+		if set[en.Chapter] {
+			continue
+		}
+		entries = append(entries, en)
+		set[en.Chapter] = true
+	}
+	// Fold the durable accepted-chapters ledger into the mechanical-accept set: any flagged
+	// chapter accepted in a PRIOR round (agent or auto) is accepted mechanically again this
+	// round and excluded from the set the agent must adjudicate. This is what stops the agent
+	// re-verifying the SAME already-accepted chapters every round at full cost (the round-cap
+	// burner). Folded into entries/set so the merged plan, the prompt's do-not-disposition
+	// list, and the remaining-count all treat a ledger accept exactly like an auto-accept.
+	ledger = loadAcceptedLedger(workDir)
+	for _, ch := range qa.AllowedChapters(rep) {
+		if set[ch] {
+			continue
+		}
+		le, ok := ledger[ch]
+		if !ok {
+			continue
+		}
+		// A mechanical acceptance inherited the repair geometry that produced it. Do not
+		// carry one unless autoAcceptRepairedTails independently proved that the current
+		// report's findings are covered by the current successful repair. (A valid one
+		// was already folded into set above.) Agent-authored accepts remain durable
+		// because they may attest genuine audio independently of a splice.
+		if le.Source == "auto" {
+			delete(ledger, ch)
+			continue
+		}
+		entries = append(entries, qa.PlanEntry{
+			Chapter: ch,
+			Action:  qa.ActionAccept,
+			Reason:  fmt.Sprintf("%s (accepted round %d)", le.Reason, le.Round),
+		})
+		set[ch] = true
+	}
+	return entries, set, ledger, len(incompleteEntries)
+}
+
+// dropIncompleteClipOutcomes forgets the clip decodes that came back cut short, at the
+// first QA round of a run (a Retry, or the book asked for again). A cut-short clip raw is
+// usually transient, so the window is decoded again, as the stage retry did when a short
+// clip failed it; the run that saw it finished with the chapter named in its warning.
+func dropIncompleteClipOutcomes(workDir string) error {
+	outcomes := loadRepairOutcomes(workDir)
+	n := len(outcomes)
+	maps.DeleteFunc(outcomes, func(_ int, oc repairOutcome) bool {
+		clip, _ := incompleteRepair(oc)
+		return clip
+	})
+	if len(outcomes) == n {
+		return nil
+	}
+	if err := writeRepairOutcomes(workDir, outcomes); err != nil {
+		return fmt.Errorf("drop incomplete clip outcomes: %w", err)
+	}
+	return nil
+}
+
+// An incomplete decode leaves the existing text in place. Accept that chapter
+// when QA sees it again so a short chapter or clip decode cannot requeue it.
+func autoAcceptIncompleteRepairs(rep *qa.Report, workDir string) []qa.PlanEntry {
+	outcomes := loadRepairOutcomes(workDir)
+	var out []qa.PlanEntry
+	for _, ch := range qa.AllowedChapters(rep) {
+		if _, ok := incompleteRepair(outcomes[ch]); ok {
+			out = append(out, qa.PlanEntry{Chapter: ch, Action: qa.ActionAccept, Reason: autoAcceptIncompleteReason})
+		}
+	}
+	return out
+}
+
+// incompleteRepair reports whether a chapter's latest repair decode came back cut short,
+// and whether that repair was a clip (tail or mid) rather than a whole-chapter retranscribe.
+func incompleteRepair(oc repairOutcome) (clip, ok bool) {
+	if oc.Outcome != outcomeIncomplete {
+		return false, false
+	}
+	switch qa.PlanAction(oc.Action) {
+	case qa.ActionRetranscribe:
+		return false, true
+	case qa.ActionMidClip, qa.ActionTailClip:
+		return true, true
+	}
+	return false, false
+}
+
+// IncompleteRepairWarning names the chapters whose latest repair re-transcription or clip
+// decode came back cut short, so their existing text was kept; "" for none. A finished job
+// adds it to its warning.
+func IncompleteRepairWarning(workDir string) string {
+	var chapters, clips []int
+	for ch, oc := range loadRepairOutcomes(workDir) {
+		clip, ok := incompleteRepair(oc)
+		if !ok {
+			continue
+		}
+		if clip {
+			clips = append(clips, ch)
+		} else {
+			chapters = append(chapters, ch)
+		}
+	}
+	var warnings []string
+	if len(chapters) > 0 {
+		slices.Sort(chapters)
+		warnings = append(warnings, "The repair re-transcription came back incomplete for "+namedChapters(chapters)+", so the first transcript was kept.")
+	}
+	if len(clips) > 0 {
+		slices.Sort(clips)
+		warnings = append(warnings, "The clip repair came back incomplete for "+namedChapters(clips)+", so the existing text was kept.")
+	}
+	return strings.Join(warnings, " ")
+}
+
+// JoinWarnings joins a job's warning sentences, skipping empty ones.
+func JoinWarnings(ws ...string) string {
+	return strings.Join(slices.DeleteFunc(ws, func(w string) bool { return w == "" }), " ")
+}
+
 // autoAcceptRepairedTails returns an accept entry for every flagged chapter whose only
 // findings are tail-related (or tail-residuals the chapter's splice covers) AND which a
 // prior tail_clip round already repaired using the current clip geometry (both
@@ -1693,47 +1813,6 @@ func (e *Executor) runQAAdjudicatePartition(ctx context.Context, book store.Book
 // direct fsutil.IsFile check) - so there is no per-chapter reload. An unreadable ledger
 // degrades to no verdicts (only pure tail_rate/end_fade chapters could qualify, but none
 // then has the required ledger entry, so nothing auto-accepts - conservative).
-// autoAcceptIncompleteRetranscribes accepts each flagged chapter (not in skip) whose latest
-// repair was a retranscribe that came back cut short: the original stands, as for a kept
-// one, which the adjudicator accepts as exhausted. Accepting it here finishes the book as a
-// kept one does, with the chapter named in the job's warning (IncompleteRepairWarning),
-// where re-queuing a decode that keeps coming back cut short would park it
-// ParkQANoConverge after two rounds that cannot move it.
-func autoAcceptIncompleteRetranscribes(rep *qa.Report, workDir string, skip map[int]bool) []qa.PlanEntry {
-	outcomes := loadRepairOutcomes(workDir)
-	var out []qa.PlanEntry
-	for _, ch := range qa.FlaggedChapters(rep) {
-		oc, ok := outcomes[ch]
-		if skip[ch] || !ok || oc.Action != string(qa.ActionRetranscribe) || oc.Outcome != outcomeIncomplete {
-			continue
-		}
-		out = append(out, qa.PlanEntry{Chapter: ch, Action: qa.ActionAccept, Reason: autoAcceptIncompleteReason})
-	}
-	return out
-}
-
-// IncompleteRepairWarning names the chapters whose latest repair re-transcription came
-// back cut short, so their first transcript was kept; "" for none. A finished job adds
-// it to its warning.
-func IncompleteRepairWarning(workDir string) string {
-	var chapters []int
-	for ch, oc := range loadRepairOutcomes(workDir) {
-		if oc.Action == string(qa.ActionRetranscribe) && oc.Outcome == outcomeIncomplete {
-			chapters = append(chapters, ch)
-		}
-	}
-	if len(chapters) == 0 {
-		return ""
-	}
-	slices.Sort(chapters)
-	return "The repair re-transcription came back incomplete for " + namedChapters(chapters) + ", so the first transcript was kept."
-}
-
-// JoinWarnings joins a job's warning sentences, skipping empty ones.
-func JoinWarnings(ws ...string) string {
-	return strings.Join(slices.DeleteFunc(ws, func(w string) bool { return w == "" }), " ")
-}
-
 func (e *Executor) autoAcceptRepairedTails(rep *qa.Report, workDir string) []qa.PlanEntry {
 	byCh, err := repair.TailVerdictsByChapter(workDir)
 	if err != nil {
@@ -2064,7 +2143,7 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 	// clip-cutter resolution are excluded) and count only entries processed THIS run
 	// (done - completed), so a resume is not charged for prior work.
 	loopStart := time.Now()
-	var retranscribed, adopted, kept, spliced, redegen, skippedKnownFailed, unlocatable, accepted int
+	var retranscribed, adopted, kept, spliced, incompleteClips, redegen, skippedKnownFailed, unlocatable, accepted int
 	// skippedNew / unlocatableNew count free (no-ASR) outcomes processed THIS run (!wasDone):
 	// a known-failed skip and a tail unlocatable no-op each tick progress (display is right to
 	// advance) but did NO productive ASR work, so both are excluded from the rate sample below
@@ -2091,6 +2170,8 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 	// from the rate-sample tallies.
 	recordClipOutcome := func(res repair.ClipResult, wasDone bool) {
 		switch {
+		case res.Incomplete:
+			incompleteClips++
 		case res.Spliced:
 			spliced++
 		case res.SkippedKnownFailed:
@@ -2231,7 +2312,9 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 	// unlocatable/known-failed feedback drives the next disposition) before the loop is
 	// declared stuck. A mid_clip splice increments spliced (it reuses the tail buckets), so
 	// an interior repair counts as progress too.
-	madeProgress := spliced > 0 || adopted > 0
+	// An incomplete clip has a terminal disposition too. Let the next
+	// adjudication accept it even after an earlier stalled round.
+	madeProgress := spliced > 0 || adopted > 0 || incompleteClips > 0
 	if madeProgress {
 		_ = os.Remove(retranscribeStalledPath(book.WorkDir))
 	} else {
@@ -2247,6 +2330,7 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 			"adopted":                    adopted,
 			"kept":                       kept,
 			"clips_spliced":              spliced,
+			"clips_incomplete":           incompleteClips,
 			"clips_redegenerated":        redegen,
 			"clips_skipped_known_failed": skippedKnownFailed,
 			"clips_unlocatable":          unlocatable,
@@ -2478,6 +2562,9 @@ const unreadableSuffix = ".unreadable"
 // filesystem without hard links, SMB/CIFS and some NAS or FUSE shares).
 var linkAside = os.Link
 
+// errIncompleteClip is clipChapter's transcribe callback refusing a cut-short clip raw.
+var errIncompleteClip = errors.New("incomplete clip transcript")
+
 // readChapterTranscript reads a chapter's normalized transcript for a stage (the
 // original a repair is judged against, the words read-along aligns), stage naming
 // it in the error and the log. One that is missing or can't be read is rebuilt from
@@ -2608,6 +2695,7 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 	if cut == nil {
 		return repair.ClipResult{Chapter: chapter}, scheduler.ParkWithCode(state.ParkMediaToolsUnavailable, MediaToolsUnavailableMsg)
 	}
+	obsolete := verdictExists && !versionCurrent
 	transcribe := func(ctx context.Context, clipPath string) ([]byte, error) {
 		outDir := filepath.Join(book.WorkDir, repair.ClipsDir)
 		// The backend names the raw from the audio stem (asr.RawOutputName), so the read
@@ -2621,7 +2709,20 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 		if terr != nil {
 			return nil, terr
 		}
-		return os.ReadFile(filepath.Join(outDir, asr.RawOutputName(clipPath))) //nolint:gosec // path derives from the book's work dir
+		raw, err := os.ReadFile(filepath.Join(outDir, asr.RawOutputName(clipPath))) //nolint:gosec // path derives from the book's work dir
+		if err != nil {
+			return nil, err
+		}
+		if !transcript.Complete(raw) {
+			return nil, errIncompleteClip
+		}
+		// A retry of an obsolete verdict invalidates its layers before the
+		// splice writes a new verdict, once the replacement raw is complete.
+		if obsolete {
+			removeChapterDerived(book.WorkDir, chapter)
+			obsolete = false
+		}
+		return raw, nil
 	}
 	req.WorkDir = book.WorkDir
 	req.Chapter = chapter
@@ -2634,14 +2735,22 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 	}
 	req.Transcribe = transcribe
 	req.DecodeTag = decodeTag
-	// A failed or obsolete verdict must not leave an older repaired/corrected layer
-	// looking like durable evidence. In particular, upgrading a legacy tail splice
-	// can re-degenerate under the new geometry; remove the stale preferred layers
-	// immediately before that retry so failure safely falls back to the raw text.
-	if verdictExists && !versionCurrent {
+	res, err := splice(ctx, req)
+	if errors.Is(err, errIncompleteClip) {
+		// A stop during the decode is a pause, not an outcome to accept the chapter on.
+		if ctx.Err() != nil {
+			return repair.ClipResult{Chapter: chapter}, ctx.Err()
+		}
+		if r.Note != nil {
+			r.Note(fmt.Sprintf("%s transcription came back incomplete for chapter %d, so the chapter was kept", label, chapter))
+		}
+		return repair.ClipResult{Chapter: chapter, Incomplete: true}, nil
+	}
+	if obsolete && !res.Spliced && err == nil {
+		// A no-op can return without decoding the window. A failed attempt (a stop,
+		// a cut or decode error) keeps the layers for the next one to decide.
 		removeChapterDerived(book.WorkDir, chapter)
 	}
-	res, err := splice(ctx, req)
 	if err != nil {
 		return repair.ClipResult{Chapter: chapter}, fmt.Errorf("retranscribing: %s chapter %d: %w", label, chapter, err)
 	}
@@ -2762,8 +2871,21 @@ func clipVerdictSuccessful(v repair.TailVerdict, ok bool) bool {
 
 // removeChapterDerived drops a chapter's stale repaired and corrected text so a later
 // correcting run re-derives them from the adopted raw (both are idempotent re-derives,
-// so removing them is always safe).
+// so removing them is safe where a correcting run follows; read-along alone has none,
+// see hasChapterDerived).
 func removeChapterDerived(workDir string, chapter int) {
-	_ = os.Remove(filepath.Join(workDir, transcript.RepairedDir, transcript.TextName(chapter)))
-	_ = os.Remove(filepath.Join(workDir, spelling.CorrectedDir, transcript.TextName(chapter)))
+	for _, dir := range chapterDerivedDirs {
+		_ = os.Remove(filepath.Join(workDir, dir, transcript.TextName(chapter)))
+	}
+}
+
+// chapterDerivedDirs holds the text layers made from a chapter's transcript, which the
+// text readers prefer to it.
+var chapterDerivedDirs = []string{transcript.RepairedDir, spelling.CorrectedDir}
+
+// hasChapterDerived reports whether a chapter has a repaired or corrected text layer.
+func hasChapterDerived(workDir string, chapter int) bool {
+	return slices.ContainsFunc(chapterDerivedDirs, func(dir string) bool {
+		return fsutil.IsFile(filepath.Join(workDir, dir, transcript.TextName(chapter)))
+	})
 }

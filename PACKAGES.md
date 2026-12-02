@@ -884,10 +884,12 @@ internal/
             relocates its clip_start), so the fingerprint changed every round, the fixed
             point never fired, and the book burned its whole round budget (~$1.5/round). The
             marker is DELETED on ANY qa_adjudicating park (the stall park and the round-cap
-            park) and on the done==0 reset (a Retry/purge-rewind must not inherit a stale
+            park), on a round that only accepts (it ends the loop), and on the done==0 reset
+            (a Retry/purge-rewind must not inherit a stale
             marker), so a Retry always gets exactly ONE fresh agent round before it can
             re-park. A mid_clip splice increments spliced (it reuses the tail buckets), so
-            an interior repair counts as progress too; (2) a WIDENED residual auto-accept -
+            an interior repair counts as progress too, as does a clip that came back
+            incomplete (the next round accepts it with no agent); (2) a WIDENED residual auto-accept -
             tailOnlyChapters (via spanCovered) accepts a repaired chapter whose
             cross-segment / multi-loop hits are residuals the recorded splice window covers:
             the window is [clip_start, clip_end] for a MID splice (both bounds constrain the
@@ -1268,10 +1270,23 @@ internal/
             goal). A fresh raw must pass transcript.Complete before either adoption
             rule runs; one that doesn't is recorded as outcome "incomplete" (counted
             kept, the original stands). The next qa_adjudicating accepts such a
-            chapter with no agent (autoAcceptIncompleteRetranscribes), so the book
+            chapter with no agent (autoAcceptIncompleteRepairs), so the book
             finishes as a kept one does rather than parking qa_no_converge, and the
             job's warning names it (IncompleteRepairWarning, joined to the lost-text
-            warning on generate and read-along results). Its original (and clipChapter's) comes from readChapterTranscript:
+            warning on generate and read-along results). Tail and mid clips must pass
+            the same completeness check before a splice or cleanup of old text.
+            A short clip records "incomplete" and keeps the existing layers, as does
+            an attempt that fails or is stopped first (a stop is never "incomplete"). QA
+            accepts the chapter for the rest of the run and the job warning names it;
+            the first QA round after the rounds start again (a Retry after a
+            round-cap park, or a rewind that supersedes the QA rounds) drops that
+            outcome so the window is decoded again (dropIncompleteClipOutcomes; a
+            whole-chapter retranscribe that came back incomplete stays accepted).
+            A round whose every chapter is accepted with no agent (a current splice,
+            the ledger, or an incomplete repair, at least one of them incomplete)
+            runs past the round cap and the stall guard (qaAutoAccepts, computed
+            before the guards).
+            The original for either kind of repair comes from readChapterTranscript:
             missing or unreadable is rebuilt from the raw through sanitize's own
             normalizeRaw + writeChapterLayers (the text, then the JSON, so a rebuild
             stopped between them runs again; an unreadable file kept aside as
@@ -1286,7 +1301,11 @@ internal/
             without sanitizing. A raw that isn't complete never replaces the
             transcript its chapter has (sanitizedChapter). When sanitizing can only
             use an incomplete raw, it marks the normalized transcript
-            from_incomplete_raw, so alignment uses the surviving words and reports the
+            from_incomplete_raw. For an older unmarked adoption, QA and alignment
+            check that the incomplete raw reproduces the saved transcript exactly.
+            The retained repair raw must match byte for byte. If scratch cleanup
+            removed it, the recorded adoption and the order of the raw and JSON
+            writes provide the evidence. Alignment uses the surviving words and reports the
             loss; one cut short past normalizing leaves the chapter lost (no
             transcript written), as readChapterTranscript has it. qa_sweep's metric
             lost_text names the chapters it goes on without (no transcript and no
@@ -4786,8 +4805,12 @@ internal/
             read-along run at qa_sweep with goal "" (continueReadalongRun via
             ContinueChapters, decision 7). Before that sweep it restores a chapter
             marked from_incomplete_raw if the complete raw is available, dropping
-            its repaired and corrected text (made from the partial one). Otherwise
-            the sweep names it. A chapters job clears a read-along run rather than
+            its repaired and corrected text (made from the partial one; a stale
+            file that can't be removed keeps the chapter partial and named). Alignment applies the same restore
+            before it reads the chapter's words, but only to a chapter with no
+            repaired or corrected text, since nothing in the read-along flow makes
+            those again; one that has them aligns as it is. A chapter that stays
+            partial is named in the job's warning. A chapters job clears a read-along run rather than
             refusing it as a whole run.
             v2.7.0 (bridge#24): every job end here (release) closes the Handler's end
             signal (endSignal/signalEnd), and the give-way waits (awaitChaptersGivingWay,

@@ -1,16 +1,20 @@
 package pipeline
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
+	"github.com/kodestar/audiosilo-bridge/internal/qa"
+	"github.com/kodestar/audiosilo-bridge/internal/repair"
 	"github.com/kodestar/audiosilo-bridge/internal/transcript"
 )
 
@@ -120,19 +124,90 @@ func RestorePartialTranscripts(ctx context.Context, workDir string, m audio.Mani
 		if err != nil || !tr.FromIncompleteRaw {
 			continue
 		}
-		full, _, err := sanitizedChapter(workDir, prov, c.Chapter)
-		if err != nil || full.FromIncompleteRaw {
-			continue // keep the surviving text and its warning
-		}
-		// A clip repair or spelling pass made from the partial text is stale, and
-		// the text readers would prefer it. As an adopt does, drop it before the
-		// layers, the JSON last, so a stop between them restores again.
-		removeChapterDerived(workDir, c.Chapter)
-		if err := writeChapterLayers(workDir, full); err != nil {
+		if _, err := restorePartialChapter(workDir, prov, c.Chapter, tr); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// restorePartialChapter rebuilds the layers of a marked chapter if its full raw
+// is back. Until the JSON is committed, a retry still sees the mark.
+func restorePartialChapter(workDir string, prov asrProvenance, chapter int, tr transcript.Transcript) (transcript.Transcript, error) {
+	full, found, err := sanitizedChapter(workDir, prov, chapter)
+	if err != nil || !found || full.FromIncompleteRaw {
+		return tr, nil
+	}
+	// Keep the preferred text until the new base text is on disk.
+	if err := transcript.WriteText(filepath.Join(workDir, transcript.TextDir), chapter, transcript.PlainText(full)); err != nil {
+		return tr, err
+	}
+	removeChapterDerived(workDir, chapter)
+	// A stale layer that could not be removed is still the text readers take, so
+	// the chapter stays marked partial and the job's warning names it.
+	if hasChapterDerived(workDir, chapter) {
+		return tr, nil
+	}
+	// The shared writer commits the JSON last (the text it writes again is the same).
+	if err := writeChapterLayers(workDir, full); err != nil {
+		return tr, err
+	}
+	return full, nil
+}
+
+// An older adoption copied the fresh raw into the chapter and normalized it.
+// The repair outcome survives scratch cleanup. If the outcome is missing or
+// superseded, identical retained raw copies can still identify the adoption.
+func (e *Executor) markLegacyPartial(workDir string, chapter int, outcome repairOutcome) bool {
+	name := transcript.RawName(chapter)
+	freshPath := filepath.Join(workDir, repair.RetranscribeDir, name)
+	adopted := outcome.Action == string(qa.ActionRetranscribe) && outcome.Outcome == outcomeAdopted
+	// A raw damaged after the transcript was written cannot establish its
+	// origin. Without the fresh copy, require the recorded adoption and the
+	// original write order as well as an exact normalized match.
+	// The fresh copy is read only for a raw that isn't complete: every chapter a
+	// current adoption replaced has a complete raw, and each QA sweep comes here.
+	fi, ferr := os.Stat(freshPath)
+	if ferr != nil && (!adopted || !errors.Is(ferr, os.ErrNotExist)) {
+		return false
+	}
+	rawPath := filepath.Join(workDir, transcript.RawDir, name)
+	// A retained copy of another size (a kept or cut-short re-run) can't match, so
+	// the raw is not read for it.
+	ri, err := os.Stat(rawPath)
+	if err != nil || (ferr == nil && ri.Size() != fi.Size()) {
+		return false
+	}
+	raw, err := os.ReadFile(rawPath) //nolint:gosec // the chapter's immutable raw
+	if err != nil || transcript.Complete(raw) {
+		return false
+	}
+	if ferr == nil {
+		fresh, err := os.ReadFile(freshPath) //nolint:gosec // the chapter's repair scratch
+		if err != nil || !bytes.Equal(raw, fresh) {
+			return false
+		}
+	}
+	jsonDir := filepath.Join(workDir, transcript.JSONDir)
+	tr, err := transcript.ReadNormalized(jsonDir, chapter)
+	if err != nil || tr.FromIncompleteRaw || tr.Chapter != chapter {
+		return false
+	}
+	if ferr != nil {
+		ji, jerr := os.Stat(filepath.Join(jsonDir, transcript.JSONName(chapter)))
+		if jerr != nil || ri.ModTime().After(ji.ModTime()) {
+			return false
+		}
+	}
+	derived, err := transcript.Normalize(raw, transcript.Meta{Chapter: chapter, Backend: tr.Backend, Model: tr.Model, Language: tr.Language})
+	if err != nil || !reflect.DeepEqual(derived, tr) {
+		return false
+	}
+	tr.FromIncompleteRaw = true
+	if err := transcript.WriteNormalized(jsonDir, tr); err != nil {
+		e.log.Warn("could not save the partial transcript mark", "chapter", chapter, "err", err)
+	}
+	return true // the current run can still report the loss if the mark could not be saved
 }
 
 // SeedTranscription installs just the immutable inputs a fresh run needs

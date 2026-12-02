@@ -22,6 +22,7 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/pipeline"
 	"github.com/kodestar/audiosilo-bridge/internal/readalong"
 	"github.com/kodestar/audiosilo-bridge/internal/scheduler"
+	"github.com/kodestar/audiosilo-bridge/internal/spelling"
 	"github.com/kodestar/audiosilo-bridge/internal/state"
 	"github.com/kodestar/audiosilo-bridge/internal/store"
 	"github.com/kodestar/audiosilo-bridge/internal/transcript"
@@ -631,6 +632,119 @@ func TestReadalongResumedJobTranscriptWarning(t *testing.T) {
 	}
 }
 
+// A done read-along goes straight back to alignment. Give chapter 1 a
+// surviving fragment and check which words reach the new map and job result.
+func TestReadalongRealignsPartialChapter(t *testing.T) {
+	const opening = "The last train pulled into the station after midnight."
+	const ending = "Quiet gulls circled high above the harbour at sunrise."
+	const short = `{"segments":[{"end":1,"text":"The last"}]}`
+	const warn = "The full transcript was unavailable for chapter 1."
+	for _, tc := range []struct {
+		name                                            string
+		marked, adopted, fullRaw, restored, textBlocked bool
+		// layers: chapter 1 has repaired and corrected text, which nothing in the
+		// read-along flow makes again, so alignment keeps it and the partial words.
+		layers  bool
+		warning string
+	}{
+		{"full raw returned", true, false, true, true, false, false, ""},
+		{"full raw beside repaired text", true, false, true, false, false, true, warn},
+		{"base text cannot be written", true, false, true, false, true, false, warn},
+		{"raw still short", true, false, false, false, false, true, warn},
+		{"unmarked older adoption", false, true, false, false, false, true, warn},
+		{"unmarked transcript and complete raw", false, false, true, false, false, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hr := readalongHarness(t)
+			mustWrite(t, filepath.Join(hr.root, "Author", "Book", "Book.epub"), string(epubBytes(t, opening+" "+ending, false)))
+			old := seedEarlier(hr, state.GoalReadalong, state.Done, "")
+			work := old.WorkDir
+			for i, sentence := range []string{opening, ending} {
+				ch := i + 1
+				seg := transcript.Segment{Text: sentence, End: 9}
+				for j, word := range strings.Fields(sentence) {
+					seg.Words = append(seg.Words, transcript.Word{W: word, Start: float64(j), End: float64(j + 1)})
+				}
+				full, err := transcript.EncodeOpenAI(transcript.Transcript{Segments: []transcript.Segment{seg}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw := string(full)
+				if ch == 1 && !tc.fullRaw {
+					raw = short
+				}
+				mustWrite(t, filepath.Join(work, transcript.RawDir, transcript.RawName(ch)), raw)
+				// Chapter 1's saved transcript always came from the short raw.
+				src := string(full)
+				if ch == 1 {
+					src = short
+				}
+				tr, err := transcript.Normalize([]byte(src), transcript.Meta{Chapter: ch})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tr.FromIncompleteRaw = ch == 1 && tc.marked
+				if err := transcript.WriteNormalized(filepath.Join(work, transcript.JSONDir), tr); err != nil {
+					t.Fatal(err)
+				}
+				mustWrite(t, filepath.Join(work, audio.ChaptersDir, audio.ChapterFileName(ch)), "audio")
+			}
+			if tc.adopted {
+				mustWrite(t, filepath.Join(work, "repair_outcomes.json"), `{"1":{"chapter":1,"action":"retranscribe","outcome":"adopted"}}`)
+			}
+			if tc.layers {
+				for _, dir := range []string{transcript.RepairedDir, spelling.CorrectedDir} {
+					mustWrite(t, filepath.Join(work, dir, transcript.TextName(1)), dir)
+				}
+			}
+			if tc.textBlocked {
+				mustWrite(t, filepath.Join(work, transcript.TextDir), "blocked")
+			}
+			before := len(hr.stagesRun(old.ID))
+			hr.exec.mu.Lock()
+			hr.exec.realStages = map[state.State]*pipeline.Executor{state.ReadalongAligning: pipeline.NewExecutor(pipeline.Config{DB: hr.db, DataDir: t.TempDir(), FFmpeg: "/usr/bin/true"})}
+			hr.exec.mu.Unlock()
+			hr.srv.addKind(210, ReadalongKind, "Author/Book", `{}`)
+			stop := hr.runner(hr.h, hr.h.ReadalongJob())
+			defer stop()
+			waitDone(hr, 210)
+			if stages := hr.stagesRun(old.ID)[before:]; !slices.Equal(stages, []string{string(state.ReadalongAligning)}) {
+				t.Fatalf("reused stages = %v", stages)
+			}
+			rep, err := pipeline.ReadReadalongReport(work)
+			if err != nil || rep.Warning != tc.warning || hr.readalongResult(210).Warning != tc.warning {
+				t.Fatalf("report = %+v, %v", rep, err)
+			}
+			wantText := "The last"
+			if tc.restored {
+				wantText = opening
+				if rep.FirstPassCoverage != 1 || rep.AlignedSentences != 2 {
+					t.Errorf("restored words were not aligned: %+v", rep)
+				}
+				got, err := os.ReadFile(filepath.Join(work, transcript.TextDir, transcript.TextName(1)))
+				if err != nil || string(got) != opening+"\n" {
+					t.Errorf("text = %q, %v", got, err)
+				}
+			}
+			tr, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), 1)
+			if err != nil || tr.FromIncompleteRaw != (tc.warning != "") || transcript.PlainText(tr) != wantText {
+				t.Fatalf("chapter 1 = %+v, %v", tr, err)
+			}
+			for _, dir := range []string{transcript.RepairedDir, spelling.CorrectedDir} {
+				got, err := os.ReadFile(filepath.Join(work, dir, transcript.TextName(1)))
+				if !tc.layers {
+					if !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("unexpected %s: %v", dir, err)
+					}
+				} else if err != nil || string(got) != dir {
+					t.Errorf("%s = %q, %v", dir, got, err)
+				}
+			}
+		})
+	}
+}
+
 // A read-along that went on from a whole run keeps its notes for the next
 // read-along after a Reconcile rewind superseded its fact pass's success: with its
 // transcripts swept, the read-along goes on in the same engine book from
@@ -746,17 +860,18 @@ func TestGenerateNamesLostTranscriptText(t *testing.T) {
 		name                string
 		second              *transcript.Transcript // chapter 2's transcript, nil for none
 		raw, want, wantText string
-		incomplete          bool // chapter 2's last repair re-transcription came back cut short
+		incompleteRepair    string // action of the last cut-short repair, if any
 	}{
-		{"lost chapter", nil, "", warning, "", false},
-		{"partial chapter, no raw", new(normalized(2, true)), "", warning, sentence, false},
-		{"partial chapter, incomplete raw", new(normalized(2, true)), partialRaw, warning, sentence, false},
-		{"partial chapter, unreadable segments", new(normalized(2, true)), `{"text":"","segments":[1]}`, warning, sentence, false},
-		{"partial chapter, complete raw", new(normalized(2, true)), completeRaw, "", "Restored chapter.", false},
-		{"missing chapter, complete raw", nil, completeRaw, "", "Restored chapter.", false},
-		{"whole chapter, complete raw", new(normalized(2, false)), completeRaw, "", sentence, false},
-		{"whole chapter, incomplete raw", new(normalized(2, false)), partialRaw, "", sentence, false},
-		{"whole chapter, incomplete repair", new(normalized(2, false)), "", "The repair re-transcription came back incomplete for chapter 2, so the first transcript was kept.", sentence, true},
+		{"lost chapter", nil, "", warning, "", ""},
+		{"partial chapter, no raw", new(normalized(2, true)), "", warning, sentence, ""},
+		{"partial chapter, incomplete raw", new(normalized(2, true)), partialRaw, warning, sentence, ""},
+		{"partial chapter, unreadable segments", new(normalized(2, true)), `{"text":"","segments":[1]}`, warning, sentence, ""},
+		{"partial chapter, complete raw", new(normalized(2, true)), completeRaw, "", "Restored chapter.", ""},
+		{"missing chapter, complete raw", nil, completeRaw, "", "Restored chapter.", ""},
+		{"whole chapter, complete raw", new(normalized(2, false)), completeRaw, "", sentence, ""},
+		{"whole chapter, incomplete raw", new(normalized(2, false)), partialRaw, "", sentence, ""},
+		{"whole chapter, incomplete repair", new(normalized(2, false)), "", "The repair re-transcription came back incomplete for chapter 2, so the first transcript was kept.", sentence, "retranscribe"},
+		{"whole chapter, incomplete clip", new(normalized(2, false)), "", "The clip repair came back incomplete for chapter 2, so the existing text was kept.", sentence, "mid_clip"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -774,8 +889,8 @@ func TestGenerateNamesLostTranscriptText(t *testing.T) {
 			if tc.raw != "" {
 				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(2)), tc.raw)
 			}
-			if tc.incomplete {
-				mustWrite(t, filepath.Join(old.WorkDir, "repair_outcomes.json"), `{"2":{"chapter":2,"action":"retranscribe","outcome":"incomplete","round":1}}`)
+			if tc.incompleteRepair != "" {
+				mustWrite(t, filepath.Join(old.WorkDir, "repair_outcomes.json"), fmt.Sprintf(`{"2":{"chapter":2,"action":%q,"outcome":"incomplete","round":1}}`, tc.incompleteRepair))
 			}
 			// A clip repair made from the transcript; stale once a partial one is restored.
 			repaired := filepath.Join(old.WorkDir, transcript.RepairedDir, transcript.TextName(2))
@@ -795,7 +910,7 @@ func TestGenerateNamesLostTranscriptText(t *testing.T) {
 			}
 			if tc.wantText != "" {
 				tr, err := transcript.ReadNormalized(jsonDir, 2)
-				if err != nil || transcript.PlainText(tr) != tc.wantText || tr.FromIncompleteRaw != (tc.want != "" && !tc.incomplete) {
+				if err != nil || transcript.PlainText(tr) != tc.wantText || tr.FromIncompleteRaw != (tc.want != "" && tc.incompleteRepair == "") {
 					t.Errorf("chapter 2 = %+v, %v, want %q, warning %q", tr, err, tc.wantText, tc.want)
 				}
 				if tc.wantText == "Restored chapter." {
