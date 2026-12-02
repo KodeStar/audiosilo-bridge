@@ -257,6 +257,16 @@ func TestReadalongPoorMatch(t *testing.T) {
 	}
 }
 
+// The refusal's percent is rounded down, never one under a 4-place coverage.
+func TestErrNoMatchPercent(t *testing.T) {
+	t.Parallel()
+	for cov, want := range map[float64]string{0.29: "29%", 0.57: "57%", 0.4999: "49%", 0: "0%"} {
+		if got := errNoMatch(cov, "").Error(); got != "the ebook and the narration don't match: "+want+" lined up" {
+			t.Errorf("errNoMatch(%v) = %q, want %s", cov, got, want)
+		}
+	}
+}
+
 // An ebook replaced while the book was aligned fails the job (run it again) and
 // writes nothing.
 func TestReadalongEbookChangedMidRun(t *testing.T) {

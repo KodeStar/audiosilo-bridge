@@ -47,9 +47,11 @@ const (
 	errReadalongGenerated describeFailure = "A generate job is working on this book; make the read-along once it has finished."
 )
 
-// errNoMatch is a map whose text coverage is under minReadalongCoverage.
+// errNoMatch is a map whose text coverage is under minReadalongCoverage. The
+// percent is rounded down; the epsilon keeps a 4-place coverage like 0.29 (which
+// times 100 is 28.999...) from saying one less, as the server's notice does.
 func errNoMatch(coverage float64, warning string) error {
-	msg := fmt.Sprintf("the ebook and the narration don't match: %d%% lined up", int(math.Floor(100*coverage)))
+	msg := fmt.Sprintf("the ebook and the narration don't match: %d%% lined up", int(math.Floor(100*coverage+1e-9)))
 	if warning != "" {
 		msg += ". " + warning
 	}
