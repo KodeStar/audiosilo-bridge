@@ -74,7 +74,8 @@ web access.
   exhausted chapters explicitly (`outcome` `kept` or `skipped_known_failed`).
 {{if gt .Round 1}}- On this re-entry round, ACCEPT residuals that a prior round already repaired
   rather than re-queuing them - repeated retranscription of a chapter that keeps
-  collapsing at the same point does not improve it. Converge; do not loop.
+  collapsing at the same point does not improve it. Converge; do not loop. An
+  `incomplete` retranscribe repaired nothing, so this does not cover it: re-queue it.
 - If `repair_outcomes.json` says a `tail_clip` was `unlocatable`, the mechanical locator
   could NOT find the loop (it needs a long 6-gram run; a short repeat like a 3x phrase is below its reach).
   Re-queue that chapter WITH an explicit `clip_start_sec` - the repair stage cuts exactly
