@@ -107,6 +107,33 @@ func settingDiffers(recorded, want string) bool {
 	return recorded != "" && want != "" && recorded != want
 }
 
+// RestorePartialTranscripts lets Generate recover a read-along's marked chapters
+// before QA. The sweep handles missing and unreadable transcripts itself.
+func RestorePartialTranscripts(ctx context.Context, workDir string, m audio.Manifest) error {
+	prov := readASRProvenance(workDir)
+	for _, c := range m.Chapters {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		tr, err := transcript.ReadNormalized(filepath.Join(workDir, transcript.JSONDir), c.Chapter)
+		if err != nil || !tr.FromIncompleteRaw {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(c.Chapter))) //nolint:gosec // the retained chapter's raw layer
+		if err != nil || !transcript.Complete(raw) {
+			continue // keep the surviving text and its warning
+		}
+		full, err := normalizeRaw(raw, prov, c.Chapter)
+		if err != nil {
+			continue // even a raw with the required fields can have invalid segments
+		}
+		if err := writeChapterLayers(workDir, full); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SeedTranscription installs just the immutable inputs a fresh run needs
 // after ASR. Agent outputs, filing history and stage sentinels start fresh.
 func SeedTranscription(ctx context.Context, src, dst string, m audio.Manifest) error {

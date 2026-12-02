@@ -48,8 +48,12 @@ const (
 )
 
 // errNoMatch is a map whose text coverage is under minReadalongCoverage.
-func errNoMatch(coverage float64) error {
-	return describeFailure(fmt.Sprintf("the ebook and the narration don't match: %d%% lined up", int(math.Floor(100*coverage))))
+func errNoMatch(coverage float64, warning string) error {
+	msg := fmt.Sprintf("the ebook and the narration don't match: %d%% lined up", int(math.Floor(100*coverage)))
+	if warning != "" {
+		msg += ". " + warning
+	}
+	return describeFailure(msg)
 }
 
 // ReadalongJob runs readalong.align. It shares the generate handler's parts: the
@@ -484,7 +488,8 @@ func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, 
 	} else if old.Goal != state.GoalReadalong || state.State(old.State) != state.Done {
 		return false, nil
 	}
-	if m, err := audio.ReadManifest(old.WorkDir); err != nil || m.Style == audio.StyleWindows {
+	m, err := audio.ReadManifest(old.WorkDir)
+	if err != nil || m.Style == audio.StyleWindows {
 		return false, nil
 	}
 	if swept, err := h.o.DB.GenerateBookSwept(ctx, old.ID); err != nil || swept {
@@ -498,6 +503,9 @@ func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, 
 	}
 	if !current {
 		return false, nil
+	}
+	if err := pipeline.RestorePartialTranscripts(ctx, old.WorkDir, m); err != nil {
+		return false, fmt.Errorf("could not restore the book's read-along transcript: %w", err)
 	}
 	if err := h.clearEbookRun(ctx, eng, r, ebookRun); err != nil {
 		return false, err
@@ -525,8 +533,12 @@ func (h *Handler) finishReadalong(ctx context.Context, r *run, b store.Book) (an
 	if err != nil {
 		return nil, fmt.Errorf("the engine kept no read-along map for the book: %w", err)
 	}
+	rep, err := pipeline.ReadReadalongReport(b.WorkDir)
+	if err != nil {
+		rep = pipeline.ReadalongReport{} // the map can be used without the optional report
+	}
 	if m.Coverage.Text < minReadalongCoverage {
-		return nil, errNoMatch(m.Coverage.Text)
+		return nil, errNoMatch(m.Coverage.Text, rep.Warning)
 	}
 	if len(raw) > readalong.MaxMapBytes {
 		return nil, readalong.ErrMapTooBig
@@ -552,11 +564,7 @@ func (h *Handler) finishReadalong(ctx context.Context, r *run, b store.Book) (an
 	h.rescan(ctx, r)
 	res := ReadalongResult{LibraryID: r.lib.ID, Path: r.rel, File: r.place.prefix + readalongName, Coverage: m.Coverage,
 		Sections: len(m.Sections), Spans: m.Spans(), AudioGaps: len(m.AudioGaps), EbookSHA256: m.Ebook.SHA256,
-		Transcribed: h.transcribedForJob(ctx, r, b.ID)}
-	if rep, err := pipeline.ReadReadalongReport(b.WorkDir); err == nil {
-		res.HealWindows = rep.HealWindows
-		res.Warning = rep.Warning
-	}
+		Transcribed: h.transcribedForJob(ctx, r, b.ID), HealWindows: rep.HealWindows, Warning: rep.Warning}
 	h.doneJobs.Add(1)
 	r.rep.Progress(jobs.Progress{Step: string(state.Done), Code: jobs.SayFinished, Done: 1, Total: 1, Extra: extra})
 	return res, nil

@@ -267,27 +267,30 @@ func TestAlignBacksOffAndPoorMatch(t *testing.T) {
 	text := lorem(4, 120)
 	sec := section(0, text)
 	res := Align([]TextSection{sec}, words(text, 10))
-	if BodyCoverage(res) != 1 {
-		t.Fatalf("coverage %v", BodyCoverage(res))
+	if TextCoverage(res, false) != 1 {
+		t.Fatalf("coverage %v", TextCoverage(res, false))
 	}
 	if res.Sections[0].Spans[0].T0 != 10 {
 		t.Fatalf("first span %v", res.Sections[0].Spans[0])
 	}
 	// Another book's narration lines up nothing.
 	res = Align([]TextSection{sec}, words(lorem(5, 120), 0))
-	if res.AlignedSentences != 0 || BodyCoverage(res) != 0 {
+	if res.AlignedSentences != 0 || TextCoverage(res, false) != 0 {
 		t.Fatalf("aligned %d", res.AlignedSentences)
 	}
 }
 
-func TestBodyCoverageCountsTheReadBody(t *testing.T) {
+func TestTextCoverageWithAndWithoutTranscriptLoss(t *testing.T) {
 	res := Result{Sections: []SectionResult{
 		{Gaps: []Gap{{0, 100}}}, // front matter, not read
 		{Spans: []Span{{Start: 0, End: 50}, {Start: 80, End: 100}}, Gaps: []Gap{{50, 80}}},
 		{Gaps: []Gap{{0, 1000}}}, // back matter
 	}}
-	if got := BodyCoverage(res); got != 0.7 {
+	if got := TextCoverage(res, false); got != 0.7 {
 		t.Fatalf("body coverage %v, want 0.7", got)
+	}
+	if got := TextCoverage(res, true); got != 0.0583 { // 70 aligned characters of 1200
+		t.Fatalf("coverage with missing text %v, want 0.0583", got)
 	}
 }
 
@@ -581,7 +584,7 @@ func TestBuildMap(t *testing.T) {
 			Gaps: []Gap{{Start: 10, End: 14}}},
 		{Index: secs[1].Index, Href: secs[1].Href},
 	}}
-	m, err := Build(res, text, tl, "dir/Book One.epub", Generator{Version: "1.2.3", ASR: "whisper-large-v3-turbo", Now: time.Date(2026, 11, 2, 10, 11, 12, 0, time.FixedZone("x", 3600))})
+	m, err := Build(res, text, tl, "dir/Book One.epub", Generator{Version: "1.2.3", ASR: "whisper-large-v3-turbo", Now: time.Date(2026, 11, 2, 10, 11, 12, 0, time.FixedZone("x", 3600))}, false)
 	if err != nil {
 		t.Fatal(err)
 	}

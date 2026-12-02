@@ -2358,6 +2358,12 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	if err != nil {
 		return false, fmt.Errorf("retranscribing: read fresh chapter %d: %w", chapter, err)
 	}
+	if !transcript.Complete(freshRaw) {
+		if r.Note != nil {
+			r.Note(fmt.Sprintf("chapter %d kept because its new transcription was incomplete", chapter))
+		}
+		return false, nil
+	}
 	meta := transcript.Meta{Chapter: chapter, Backend: setup.Backend.ID(), Model: setup.Model, Language: setup.Language}
 	freshT, err := transcript.Normalize(freshRaw, meta)
 	if err != nil {

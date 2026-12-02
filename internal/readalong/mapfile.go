@@ -67,7 +67,7 @@ type MapGenerator struct {
 	ASR     string `json:"asr"`
 }
 
-// Coverage is the share of the read body's text lined up, and of the audio.
+// Coverage is the share of the ebook text lined up (see TextCoverage), and of the audio.
 type Coverage struct {
 	Text  float64 `json:"text"`
 	Audio float64 `json:"audio"`
@@ -110,10 +110,10 @@ func round2(x float64) float64 { return math.Round(x*100) / 100 }
 
 func round4(x float64) float64 { return math.Round(x*10000) / 10000 }
 
-// BodyCoverage is the share of the text lined up over the read body: the
-// sentences from the first aligned one to the last (front and back matter the
-// narrator didn't read don't count against it), by characters.
-func BodyCoverage(res Result) float64 {
+// TextCoverage counts aligned sentence characters. With a complete transcript,
+// the first and last aligned sentences bound the read body. With chapter text
+// missing, unaligned ends may belong to those chapters, so count the whole ebook.
+func TextCoverage(res Result, incompleteTranscript bool) float64 {
 	type sent struct {
 		chars   int
 		aligned bool
@@ -141,20 +141,16 @@ func BodyCoverage(res Result) float64 {
 			all = append(all, it.sent)
 		}
 	}
-	first, last := -1, -1
-	for k, s := range all {
-		if s.aligned {
-			if first < 0 {
-				first = k
-			}
-			last = k
+	if !incompleteTranscript {
+		for len(all) > 0 && !all[0].aligned {
+			all = all[1:]
+		}
+		for len(all) > 0 && !all[len(all)-1].aligned {
+			all = all[:len(all)-1]
 		}
 	}
-	if first < 0 {
-		return 0
-	}
 	total, aligned := 0, 0
-	for _, s := range all[first : last+1] {
+	for _, s := range all {
 		total += s.chars
 		if s.aligned {
 			aligned += s.chars
@@ -179,7 +175,7 @@ func AudioCoverage(res Result, duration float64) float64 {
 
 // Build writes the map of an alignment: CFIs from the text, times clamped to the
 // book and rounded, the coverage and the audio gaps.
-func Build(res Result, text *Text, tl Timeline, ebookPath string, gen Generator) (Map, error) {
+func Build(res Result, text *Text, tl Timeline, ebookPath string, gen Generator, incompleteTranscript bool) (Map, error) {
 	duration := tl.Duration()
 	m := Map{
 		Format:      Format,
@@ -188,7 +184,7 @@ func Build(res Result, text *Text, tl Timeline, ebookPath string, gen Generator)
 		Granularity: "sentence",
 		Generator:   MapGenerator{Name: "audiosilo-bridge", Version: gen.Version, Aligner: AlignerName, ASR: gen.ASR},
 		GeneratedAt: gen.Now.UTC().Format(time.RFC3339),
-		Coverage:    Coverage{Text: BodyCoverage(res), Audio: AudioCoverage(res, duration)},
+		Coverage:    Coverage{Text: TextCoverage(res, incompleteTranscript), Audio: AudioCoverage(res, duration)},
 		Sections:    []MapSection{},
 		AudioGaps:   []TimeRange{},
 	}
