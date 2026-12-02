@@ -6,10 +6,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/execfile"
+	"github.com/kodestar/audiosilo-bridge/internal/qa"
+	"github.com/kodestar/audiosilo-bridge/internal/repair"
 	"github.com/kodestar/audiosilo-bridge/internal/scheduler"
+	"github.com/kodestar/audiosilo-bridge/internal/spelling"
 	"github.com/kodestar/audiosilo-bridge/internal/state"
 	"github.com/kodestar/audiosilo-bridge/internal/store"
 	"github.com/kodestar/audiosilo-bridge/internal/transcript"
@@ -202,5 +206,100 @@ func TestSanitizeKeepsTheTranscriptOfAnIncompleteRaw(t *testing.T) {
 		if err != nil || !strings.Contains(string(text), want) {
 			t.Errorf("chapter %d's text = %q (%v), want %q", ch, text, err, want)
 		}
+	}
+}
+
+// Legacy adoption evidence can survive the normal cleanup of retranscribe/.
+// The warning follows the JSON if the raw later goes missing.
+func TestQASweepRecognizesLegacyPartial(t *testing.T) {
+	const partial = `{"segments":[{"start":0,"end":1,"text":" surviving words"}]}`
+	const complete = `{"text":" surviving words","segments":[{"start":0,"end":1,"text":" surviving words"}]}`
+	for _, tc := range []struct {
+		name, raw, fresh                         string
+		adopted, differentTiming, newerRaw, want bool
+	}{
+		{name: "recorded adoption", raw: partial, adopted: true, want: true},
+		{name: "retained identical repair", raw: partial, fresh: partial, want: true},
+		{name: "different word timing", raw: partial, adopted: true, differentTiming: true},
+		{name: "complete raw", raw: complete, adopted: true},
+		{name: "raw missing", adopted: true},
+		{name: "raw unparsable", raw: `{"segments":`, adopted: true},
+		{name: "raw changed since normalization", raw: partial, adopted: true, newerRaw: true},
+		{name: "different retained repair", raw: partial, fresh: complete},
+		{name: "no evidence of adoption", raw: partial},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			book, _ := lostFixture(t, 1)
+			work := book.WorkDir
+			rawPath := filepath.Join(work, transcript.RawDir, transcript.RawName(1))
+			if tc.raw != "" {
+				seedRaw(t, work, 1, []byte(tc.raw))
+			}
+			if tc.fresh != "" {
+				dir := filepath.Join(work, repair.RetranscribeDir)
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, transcript.RawName(1)), []byte(tc.fresh), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.adopted {
+				if err := writeRepairOutcomes(work, map[int]repairOutcome{1: {Chapter: 1, Action: string(qa.ActionRetranscribe), Outcome: outcomeAdopted}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			tr, err := transcript.Normalize([]byte(partial), transcript.Meta{Chapter: 1, Backend: "worker"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.differentTiming {
+				tr.Segments[0].End++
+			}
+			seedNormalized(t, work, tr)
+			if tc.newerRaw {
+				later := time.Now().Add(time.Hour)
+				if err := os.Chtimes(rawPath, later, later); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, dir := range []string{transcript.TextDir, transcript.RepairedDir, spelling.CorrectedDir} {
+				if err := transcript.WriteText(filepath.Join(work, dir), 1, dir); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exe := NewExecutor(Config{DataDir: t.TempDir()})
+			check := func() {
+				t.Helper()
+				res, err := exe.Execute(t.Context(), book, state.QASweep, scheduler.StageReport{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				wantWarning := ""
+				if tc.want {
+					wantWarning = "The full transcript was unavailable for chapter 1."
+				}
+				if got := LostTextWarning(res.Metrics); got != wantWarning {
+					t.Errorf("warning = %q, want %q", got, wantWarning)
+				}
+				got, err := transcript.ReadNormalized(filepath.Join(work, transcript.JSONDir), 1)
+				if err != nil || got.FromIncompleteRaw != tc.want || transcript.PlainText(got) != transcript.PlainText(tr) || got.Segments[0].End != tr.Segments[0].End {
+					t.Fatalf("transcript = %+v, %v", got, err)
+				}
+				for _, dir := range []string{transcript.TextDir, transcript.RepairedDir, spelling.CorrectedDir} {
+					got, err := os.ReadFile(filepath.Join(work, dir, transcript.TextName(1)))
+					if err != nil || string(got) != dir+"\n" {
+						t.Errorf("%s = %q, %v", dir, got, err)
+					}
+				}
+			}
+			check()
+			if tc.want {
+				if err := os.Remove(rawPath); err != nil {
+					t.Fatal(err)
+				}
+				check()
+			}
+		})
 	}
 }

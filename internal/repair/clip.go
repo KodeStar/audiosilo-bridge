@@ -93,8 +93,9 @@ type ClipSpliceRequest struct {
 type ClipResult struct {
 	Chapter     int
 	Located     bool    // a tail run was found (LocateTailRun ok AND phrase located in the word stream); false on the agent-directed run-less path even when spliced
-	Verdict     Verdict // the adjudication verdict (empty ONLY on the unlocatable no-op)
+	Verdict     Verdict // the adjudication verdict, empty when no clip was judged
 	Spliced     bool    // transcripts-repaired/chNNN.txt was written
+	Incomplete  bool    // the clip raw was cut short and the chapter was kept
 	ClipHealthy bool    // the fresh clip passed the max-6-gram-x1 health check
 	// SkippedKnownFailed is set when the effective window matched a prior
 	// CLIP-REDEGENERATED verdict for this chapter, so no cut/transcribe was attempted
@@ -119,7 +120,7 @@ type ClipResult struct {
 // chapter (>= ChapterEnd-1) - a bad number degrades to the same unlocatable no-op instead of
 // a hard ffmpeg failure.
 func (r ClipResult) Unlocatable() bool {
-	return !r.Located && !r.Spliced && !r.SkippedKnownFailed && r.Verdict == ""
+	return !r.Incomplete && !r.Located && !r.Spliced && !r.SkippedKnownFailed && r.Verdict == ""
 }
 
 // ClipAndSplice runs the full mechanical tail repair for one chapter: locate the tail

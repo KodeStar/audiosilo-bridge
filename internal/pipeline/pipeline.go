@@ -1243,10 +1243,16 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 	start := time.Now()
 	// qa.Run sweeps the chapters transcripts-json/ holds, so a missing one would go on
 	// unswept (readalong_aligning would then rebuild and align it).
-	var missing []int
+	var missing, lostText []int
+	outcomes := loadRepairOutcomes(book.WorkDir)
 	for _, ch := range manifest.Chapters {
+		if err := ctx.Err(); err != nil {
+			return scheduler.StageResult{}, err
+		}
 		if !fsutil.IsFile(filepath.Join(book.WorkDir, transcript.JSONDir, transcript.JSONName(ch.Chapter))) {
 			missing = append(missing, ch.Chapter)
+		} else if e.markLegacyPartial(book.WorkDir, ch.Chapter, outcomes[ch.Chapter]) {
+			lostText = append(lostText, ch.Chapter)
 		}
 	}
 	// With none left the raw layer rebuilds the book or nothing: what a half-done
@@ -1268,7 +1274,6 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 	}
 	// The chapters the book goes on without (no transcript and no complete raw), and
 	// below those with only part of their text: the job's result names them.
-	var lostText []int
 	for _, ch := range missing {
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
@@ -1324,6 +1329,7 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 	}
 	lostText = append(lostText, rep.Partial...)
 	slices.Sort(lostText)
+	lostText = slices.Compact(lostText)
 	retranscribe := false
 	if book.Goal == state.GoalReadalong {
 		if retranscribe, err = e.readalongSweep(ctx, book, rep, r); err != nil {

@@ -207,7 +207,7 @@ type freshRawBackend struct {
 }
 
 func (b freshRawBackend) Transcribe(_ context.Context, job asr.Job) error {
-	return os.WriteFile(filepath.Join(job.OutDir, transcript.RawName(job.Chapter)), []byte(b.raw), 0o600)
+	return os.WriteFile(filepath.Join(job.OutDir, asr.RawOutputName(job.Audio)), []byte(b.raw), 0o600)
 }
 
 func TestRetranscribeRejectsIncompleteFreshRaw(t *testing.T) {
@@ -252,7 +252,7 @@ func TestRetranscribeRejectsIncompleteFreshRaw(t *testing.T) {
 					t.Errorf("repair outcome = %+v, want incomplete", oc)
 				}
 				// One no-progress round, so the next adjudication accepts the chapter
-				// (autoAcceptIncompleteRetranscribes) before the stall guard parks it.
+				// (autoAcceptIncompleteRepairs) before the stall guard parks it.
 				if n := retranscribeStalledCount(work); n != 1 {
 					t.Errorf("stall count = %d, want 1", n)
 				}
@@ -699,9 +699,15 @@ func TestTailClipUpgradeClearsLegacyLayersBeforeFailedRetry(t *testing.T) {
 	verdicts := map[int]repair.TailVerdict{2: legacy}
 	exe := NewExecutor(Config{})
 	cut := func(context.Context, string, string, float64, float64) error { return nil }
-	res, err := exe.clipChapter(context.Background(), scheduler.StageReport{}, ASRSetup{}, cut, store.Book{ID: 1, WorkDir: work}, 2, verdicts, "tail-clip",
+	if err := os.MkdirAll(filepath.Join(work, repair.ClipsDir), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	res, err := exe.clipChapter(context.Background(), scheduler.StageReport{}, ASRSetup{Backend: newFakeBackend()}, cut, store.Book{ID: 1, WorkDir: work}, 2, verdicts, "tail-clip",
 		repair.ClipSpliceRequest{ChapterEnd: 10},
-		func(_ context.Context, req repair.ClipSpliceRequest) (repair.ClipResult, error) {
+		func(ctx context.Context, req repair.ClipSpliceRequest) (repair.ClipResult, error) {
+			if _, err := req.Transcribe(ctx, "t002.flac"); err != nil {
+				return repair.ClipResult{}, err
+			}
 			for _, dir := range []string{transcript.RepairedDir, spelling.CorrectedDir} {
 				if _, statErr := os.Stat(filepath.Join(work, dir, transcript.TextName(2))); !os.IsNotExist(statErr) {
 					t.Errorf("stale %s layer still present during retry: %v", dir, statErr)
@@ -747,6 +753,87 @@ func midSegLoopTranscript(chapter int) (transcript.Transcript, float64) {
 	}, 40
 }
 
+// A cut-short clip can contain plausible words. All three splice paths must
+// keep the chapter and its preferred text, even when retrying an old verdict.
+func TestIncompleteClipKeepsChapter(t *testing.T) {
+	const short = `{"segments":[{"start":3599,"end":3600,"text":" healthy ending"}]}`
+	for _, tc := range []struct {
+		name  string
+		entry qa.PlanEntry
+		raw   string
+	}{
+		{"located tail", qa.PlanEntry{Action: qa.ActionTailClip}, short},
+		{"directed tail", qa.PlanEntry{Action: qa.ActionTailClip, ClipStartSec: 12}, short},
+		{"mid", qa.PlanEntry{Action: qa.ActionMidClip, ClipStartSec: 12, ClipEndSec: 28}, short},
+		{"truncated JSON", qa.PlanEntry{Action: qa.ActionMidClip, ClipStartSec: 12, ClipEndSec: 28}, `{"text":`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			orig, dur := midSegLoopTranscript(2)
+			if tc.entry.ClipStartSec == 0 {
+				orig, dur = tailLoopTranscript(2)
+			}
+			writeManifestStruct(t, work, audio.Manifest{Style: audio.StyleMarkers, Chapters: []audio.Chapter{{Chapter: 2, Duration: dur}}})
+			seedNormalized(t, work, orig)
+			raw, err := transcript.EncodeOpenAI(orig)
+			if err != nil {
+				t.Fatal(err)
+			}
+			seedRaw(t, work, 2, raw)
+			entry := tc.entry
+			entry.Chapter = 2
+			seedPlan(t, work, entry)
+			legacy := repair.TailVerdict{Chapter: 2, Verdict: repair.VerdictBenign}
+			if err := repair.MergeTailVerdict(work, legacy); err != nil {
+				t.Fatal(err)
+			}
+			files := []string{
+				filepath.Join(work, transcript.RawDir, transcript.RawName(2)),
+				filepath.Join(work, transcript.JSONDir, transcript.JSONName(2)),
+				filepath.Join(work, repair.TailVerdictsName),
+			}
+			for _, dir := range []string{transcript.TextDir, transcript.RepairedDir, spelling.CorrectedDir} {
+				if err := transcript.WriteText(filepath.Join(work, dir), 2, dir); err != nil {
+					t.Fatal(err)
+				}
+				files = append(files, filepath.Join(work, dir, transcript.TextName(2)))
+			}
+			before := map[string][]byte{}
+			for _, path := range files {
+				before[path], err = os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.WriteFile(retranscribeStalledPath(work), []byte("1"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			exe := NewExecutor(Config{ASR: fakeASR(freshRawBackend{newFakeBackend(), tc.raw})})
+			exe.clipCutter = func(context.Context, string, string, float64, float64) error { return nil }
+			result, err := exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work}, state.Retranscribing, scheduler.StageReport{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertRetranscribeMetrics(t, result.Metrics, map[string]int{"clips_incomplete": 1, "clips_spliced": 0, "clips_unlocatable": 0, "clips_redegenerated": 0})
+			if oc := loadRepairOutcomes(work)[2]; oc.Outcome != outcomeIncomplete || oc.Action != string(entry.Action) {
+				t.Fatalf("repair outcome = %+v", oc)
+			}
+			if got := IncompleteRepairWarning(work); got != "The clip repair came back incomplete for chapter 2, so the existing text was kept." {
+				t.Errorf("warning = %q", got)
+			}
+			if retranscribeStalledCount(work) != 0 || fileExists(filepath.Join(work, repair.RepairsLogName)) {
+				t.Error("incomplete clip counted as a stall or a splice")
+			}
+			for path, want := range before {
+				got, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(got, want) {
+					t.Errorf("changed %s after incomplete clip: %v", path, err)
+				}
+			}
+		})
+	}
+}
+
 // TestRetranscribeMidClipSplices: a chapter with an INTERIOR degeneration loop is mid-
 // clipped - the agent-supplied [clip_start_sec, clip_end_sec] window is cut (fake cutter),
 // re-transcribed prompt-free (NoContext), and spliced between the intact head and tail,
@@ -760,6 +847,10 @@ func TestRetranscribeMidClipSplices(t *testing.T) {
 	seedFLACs(t, work, 2)
 	seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionMidClip, Reason: "interior loop", ClipStartSec: 12, ClipEndSec: 28})
 
+	// A successful new repair supersedes an earlier incomplete attempt.
+	if err := writeRepairOutcomes(work, map[int]repairOutcome{2: {Chapter: 2, Action: string(qa.ActionMidClip), Outcome: outcomeIncomplete}}); err != nil {
+		t.Fatal(err)
+	}
 	fake := newFakeBackend()
 	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(fake), Fallback: scheduler.NewStubExecutor(0, 0)})
 	exe.clipCutter = func(_ context.Context, _, dstFlac string, _, _ float64) error {
@@ -770,6 +861,9 @@ func TestRetranscribeMidClipSplices(t *testing.T) {
 		t.Fatalf("retranscribing: %v", err)
 	}
 	assertRetranscribeMetrics(t, res.Metrics, map[string]int{"clips_spliced": 1, "clips_redegenerated": 0})
+	if w := IncompleteRepairWarning(work); w != "" {
+		t.Errorf("warning after successful splice = %q", w)
+	}
 	body, err := os.ReadFile(filepath.Join(work, transcript.RepairedDir, transcript.TextName(2)))
 	if err != nil {
 		t.Fatalf("transcripts-repaired/ch002.txt missing after mid splice: %v", err)

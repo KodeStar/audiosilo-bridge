@@ -2101,14 +2101,18 @@ func TestSetAgentConcurrency(t *testing.T) {
 // retranscribe still goes to the agent.
 func TestQAAdjudicateAcceptsIncompleteRetranscribe(t *testing.T) {
 	for _, tc := range []struct {
+		action  qa.PlanAction
 		outcome string
+		rounds  int
 		agent   bool
 		warning string
 	}{
-		{outcomeIncomplete, false, "The repair re-transcription came back incomplete for chapter 2, so the first transcript was kept."},
-		{outcomeKept, true, ""},
+		{qa.ActionRetranscribe, outcomeIncomplete, 1, false, "The repair re-transcription came back incomplete for chapter 2, so the first transcript was kept."},
+		{qa.ActionMidClip, outcomeIncomplete, maxQARounds, false, "The clip repair came back incomplete for chapter 2, so the existing text was kept."},
+		{qa.ActionTailClip, outcomeIncomplete, 1, false, "The clip repair came back incomplete for chapter 2, so the existing text was kept."},
+		{qa.ActionRetranscribe, outcomeKept, 1, true, ""},
 	} {
-		t.Run(tc.outcome, func(t *testing.T) {
+		t.Run(string(tc.action)+"/"+tc.outcome, func(t *testing.T) {
 			work := t.TempDir()
 			seedQAReport(t, work, []int{2})
 			seedText(t, work, 2)
@@ -2119,21 +2123,23 @@ func TestQAAdjudicateAcceptsIncompleteRetranscribe(t *testing.T) {
 				return agent.Result{}, nil
 			}
 			db, exe, book := dbBackedQAExecutor(t, work, fake)
-			runID, err := db.StartStageRun(t.Context(), book.ID, string(state.QAAdjudicating), 1)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := db.FinishStageRun(t.Context(), runID, true, nil); err != nil {
-				t.Fatal(err)
+			for i := range tc.rounds {
+				runID, err := db.StartStageRun(t.Context(), book.ID, string(state.QAAdjudicating), i+1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := db.FinishStageRun(t.Context(), runID, true, nil); err != nil {
+					t.Fatal(err)
+				}
 			}
 			// The retranscribe round left the chapter as it was: one no-progress round.
 			if err := os.WriteFile(filepath.Join(work, retranscribeStalledMarker), []byte("1\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if err := writeRepairOutcomes(work, map[int]repairOutcome{2: {Chapter: 2, Action: string(qa.ActionRetranscribe), Outcome: tc.outcome, Round: 1}}); err != nil {
+			if err := writeRepairOutcomes(work, map[int]repairOutcome{2: {Chapter: 2, Action: string(tc.action), Outcome: tc.outcome, Round: 1}}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := db.StartStageRun(t.Context(), book.ID, string(state.QAAdjudicating), 2); err != nil {
+			if _, err := db.StartStageRun(t.Context(), book.ID, string(state.QAAdjudicating), tc.rounds+1); err != nil {
 				t.Fatal(err)
 			}
 			res, err := exe.Execute(t.Context(), book, state.QAAdjudicating, scheduler.StageReport{})
