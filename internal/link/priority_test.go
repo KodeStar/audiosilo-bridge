@@ -127,10 +127,7 @@ func TestWithdrawalOutlastsAHeartbeatInFlight(t *testing.T) {
 		_, _ = io.WriteString(w, `{"accepts":["claim_min_priority"]}`)
 	}))
 	t.Cleanup(srv.Close)
-	c, err := New(srv.URL, "tok", "test")
-	if err != nil {
-		t.Fatal(err)
-	}
+	c := newTestClient(t, srv, "tok", "test")
 	ctx := context.Background()
 	done := make(chan error, 1)
 	go func() { _, err := c.Heartbeat(ctx, Status{}); done <- err }()

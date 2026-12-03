@@ -35,7 +35,7 @@ func TestPodcastWireMirror(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	c, _ := New(server.URL, "token", "0.9.0")
+	c := newTestClient(t, server, "token", "0.9.0")
 	reply, err := c.Heartbeat(context.Background(), Status{})
 	if err != nil || reply.Libraries[0].LibraryKind() != "podcasts" {
 		t.Fatal(reply, err)
@@ -92,7 +92,7 @@ func TestRetentionRouteMirrorsAndRefusals(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	c, _ := New(server.URL, "paired", "test")
+	c := newTestClient(t, server, "paired", "test")
 	policy, err := c.PodcastRetention(context.Background(), 3, "Fixture Show", request.ShowID)
 	if err != nil || policy == nil || policy.Mode != "keep" || policy.Keep != 3 || policy.Days != 7 {
 		t.Fatal(policy, err)
@@ -102,7 +102,7 @@ func TestRetentionRouteMirrorsAndRefusals(t *testing.T) {
 		t.Fatal(got, err)
 	}
 	for _, bad := range []string{"", "session", "api", "cast"} {
-		c, _ := New(server.URL, bad, "test")
+		c := newTestClient(t, server, bad, "test")
 		if _, err := c.PodcastRetention(context.Background(), 3, "Fixture Show", request.ShowID); !errors.Is(err, ErrUnauthorized) {
 			t.Fatal("policy denial", err)
 		}

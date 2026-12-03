@@ -40,7 +40,7 @@ func TestRateLimitedRescanReplaysPOST(t *testing.T) {
 				_, _ = io.WriteString(w, `{"path":"A/B"}`)
 			}))
 			defer srv.Close()
-			c, _ := New(srv.URL, "tok", "dev")
+			c := newTestClient(t, srv, "tok", "dev")
 			var waits []time.Duration
 			c.wait = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
 			path, err := c.Rescan(t.Context(), 7, "A/B")
@@ -76,7 +76,7 @@ func TestRescanReplayWithTruncatedAnswer(t *testing.T) {
 				_, _ = io.WriteString(w, `{"path":"A/B"}`)
 			}))
 			defer srv.Close()
-			cl, _ := New(srv.URL, "", "dev")
+			cl := newTestClient(t, srv, "", "dev")
 			path, err := cl.Rescan(t.Context(), 7, "A/B")
 			if status == http.StatusOK {
 				if !errors.Is(err, io.ErrUnexpectedEOF) || calls.Load() != 1 {
@@ -123,7 +123,7 @@ func TestRateLimitedRequestWaits(t *testing.T) {
 				w.WriteHeader(http.StatusNoContent)
 			}))
 			defer srv.Close()
-			c, _ := New(srv.URL, "", "dev")
+			c := newTestClient(t, srv, "", "dev")
 			var waits []time.Duration
 			c.wait = func(ctx context.Context, d time.Duration) error {
 				waits = append(waits, d)
@@ -149,7 +149,7 @@ func TestRateLimitedHeartbeatCancelledDuringWait(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
 	defer srv.Close()
-	c, _ := New(srv.URL, "", "dev")
+	c := newTestClient(t, srv, "", "dev")
 	waiting := make(chan struct{})
 	c.wait = func(ctx context.Context, d time.Duration) error {
 		close(waiting)
@@ -189,7 +189,7 @@ func TestRateLimitedRequestStopsAtBound(t *testing.T) {
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
 	defer srv.Close()
-	c, _ := New(srv.URL, "", "dev")
+	c := newTestClient(t, srv, "", "dev")
 	_, err := c.Book(t.Context(), 1, "A/B")
 	busy, limited := RateLimited(err)
 	if !limited || !busy.RetryAfterSet || busy.RetryAfter != 0 ||
@@ -222,7 +222,7 @@ func TestPromptCallsLeaveALongLimit(t *testing.T) {
 	if _, limited := RateLimited(err); !limited || calls.Load() != 1 || time.Since(start) > 5*time.Second {
 		t.Fatalf("pair = %v after %d calls and %s", err, calls.Load(), time.Since(start))
 	}
-	c, _ := New(srv.URL, "tok", "dev")
+	c := newTestClient(t, srv, "tok", "dev")
 	var waits []time.Duration
 	c.wait = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
 	calls.Store(0)

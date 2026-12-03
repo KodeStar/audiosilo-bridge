@@ -67,7 +67,7 @@ func TestAudibleSyncWireMirror(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	c, _ := New(server.URL, "tok", "0.9.0")
+	c := newTestClient(t, server, "tok", "0.9.0")
 	ctx := context.Background()
 
 	pos := 1234.5

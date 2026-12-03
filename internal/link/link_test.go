@@ -48,16 +48,23 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, f.body)
 }
 
+func newTestClient(t *testing.T, srv *httptest.Server, token, version string) *Client {
+	t.Helper()
+	c, err := New(srv.URL+"/", token, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Closing a sibling test server clears idle connections on http.DefaultTransport.
+	c.httpc = srv.Client()
+	return c
+}
+
 func newFake(t *testing.T, status int, body string) (*fake, *Client) {
 	t.Helper()
 	f := &fake{t: t, status: status, body: body}
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	c, err := New(srv.URL+"/", "tok-123", "0.1.0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return f, c
+	return f, newTestClient(t, srv, "tok-123", "0.1.0")
 }
 
 func TestPairSendsNoCredential(t *testing.T) {

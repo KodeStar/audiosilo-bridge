@@ -652,7 +652,7 @@ func TestLiveOnTheBridgesClock(t *testing.T) {
 
 func TestStatus(t *testing.T) {
 	t.Parallel()
-	now := time.Now()
+	now := time.Unix(1_800_000_000, 0)
 	full := map[string]agentproto.CLI{
 		"claude": {Version: "2.1.300", Credential: "oauth_token"},
 		"codex":  {Version: "0.162.1", Credential: "api_key"},
@@ -669,7 +669,7 @@ func TestStatus(t *testing.T) {
 	}{
 		"fresh":           {backend: "claude", rj: &agentproto.Runner{Protocol: 1, HeartbeatAt: now, Slots: 1, CLIs: full}, available: true},
 		"fresh codex":     {backend: "codex", rj: &agentproto.Runner{Protocol: 1, HeartbeatAt: now, CLIs: full}, available: true},
-		"stale":           {backend: "claude", rj: &agentproto.Runner{Protocol: 1, HeartbeatAt: now.Add(-time.Minute), CLIs: full}, detail: "isn't running", problem: ProblemNotRunning},
+		"stale":           {backend: "claude", rj: &agentproto.Runner{Protocol: 1, HeartbeatAt: now.Add(-time.Minute), CLIs: full}, detail: "the agent container isn't running (its last heartbeat was 1m0s ago)", problem: ProblemNotRunning},
 		"from the future": {backend: "claude", rj: &agentproto.Runner{Protocol: 1, HeartbeatAt: now.Add(time.Hour), CLIs: full}, detail: "ahead of this Bridge's clock", problem: ProblemNotRunning},
 		"wrong protocol":  {backend: "claude", rj: &agentproto.Runner{Protocol: 2, HeartbeatAt: now, CLIs: full}, detail: "protocol 2", problem: ProblemOutdated},
 		"no credential": {backend: "claude", rj: &agentproto.Runner{Protocol: 1, HeartbeatAt: now,
@@ -699,6 +699,7 @@ func TestStatus(t *testing.T) {
 				}
 			}
 			r := New(Options{Dir: dir, Backend: tc.backend})
+			r.now = func() time.Time { return now }
 			st := r.Status()
 			if st.Available != tc.available || !strings.Contains(st.Detail, tc.detail) || st.Problem != tc.problem || st.Other != tc.other {
 				t.Fatalf("status = %+v", st)

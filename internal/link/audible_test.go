@@ -44,7 +44,7 @@ func TestRejectedAudibleTitles(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			c, _ := New(server.URL, "tok", "test")
+			c := newTestClient(t, server, "tok", "test")
 			got, err := c.RejectedAudibleTitles(t.Context(), "acct0001")
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("decisions: %v", err)
@@ -126,7 +126,7 @@ func TestAudibleWireMirror(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	c, _ := New(server.URL, "tok", "0.9.0")
+	c := newTestClient(t, server, "tok", "0.9.0")
 	ctx := context.Background()
 
 	users, err := c.Users(ctx)
@@ -273,7 +273,7 @@ func TestRateLimitedRetryAfter(t *testing.T) {
 		_, _ = w.Write([]byte(`{"error":"rate limit exceeded"}`))
 	}))
 	defer server.Close()
-	c, _ := New(server.URL, "tok", "0.9.0")
+	c := newTestClient(t, server, "tok", "0.9.0")
 	c.wait = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
 	for _, tc := range []struct {
 		header   string
@@ -327,11 +327,8 @@ func TestDeleteAudibleAccountStatus(t *testing.T) {
 				_, _ = w.Write([]byte(`{"code":"no_book"}`))
 			}))
 			defer ts.Close()
-			cl, err := New(ts.URL, "token", "test")
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = cl.DeleteAudibleAccount(t.Context(), "abcd1234")
+			cl := newTestClient(t, ts, "token", "test")
+			err := cl.DeleteAudibleAccount(t.Context(), "abcd1234")
 			var ae *APIError
 			switch code {
 			case http.StatusUnauthorized:
