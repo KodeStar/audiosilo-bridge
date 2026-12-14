@@ -139,7 +139,7 @@ func (c *ReadalongJob) Run(ctx context.Context, job jobs.Job, rep *jobs.Reporter
 // (Phase 3d): the book has no ebook of its own (none, or only the one made from
 // the narration, which is made again) and its library's option is on.
 func (r *run) narrationMode() bool {
-	return r.info != nil && r.info.ReadalongFromNarration && (!hasRealEbook(r.info) || r.info.Ebook.FromNarration())
+	return r.info != nil && r.info.ReadalongFromNarration && !hasRealEbook(r.info)
 }
 
 // hasRealEbook reports a book whose ebook is its own, not one made from the

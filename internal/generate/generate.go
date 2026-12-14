@@ -900,7 +900,7 @@ func (h *Handler) end(ctx context.Context, r *run, res any, err error) (any, err
 // chains a narration read-along to when it ends done: no ebook of its own, its
 // library's option on (the server checks again as it queues it).
 func (r *run) readalongFollows() bool {
-	return (r.job.Kind == Kind || r.job.Kind == ChaptersKind) && r.info != nil && r.info.ReadalongFromNarration && !hasRealEbook(r.info)
+	return (r.job.Kind == Kind || r.job.Kind == ChaptersKind) && r.narrationMode()
 }
 
 // transcriptsChanged tells Options.TranscriptsChanged.
