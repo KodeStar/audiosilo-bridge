@@ -2,9 +2,12 @@ package app
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"sync"
 	"time"
 
+	"github.com/kodestar/audiosilo-bridge/internal/link"
 	"github.com/kodestar/audiosilo-bridge/internal/timeutil"
 )
 
@@ -84,8 +87,9 @@ func (b *Bridge) transcriptsSettle() time.Duration {
 }
 
 // sendTranscripts sends the list once, and reports a failure worth trying again
-// at the next beat (a 400 refused the list itself: the same list would be
-// refused again, so it waits for the next change).
+// at the next beat (a 400 refused the list itself, and a proxy's 413 its size:
+// the same list would be refused again, so it waits for the next change rather
+// than going up again every beat).
 func (b *Bridge) sendTranscripts(ctx context.Context) (retry bool) {
 	cl := b.conn.Client()
 	if cl == nil || !b.narrationAccepted() {
@@ -99,5 +103,6 @@ func (b *Bridge) sendTranscripts(ctx context.Context) (retry bool) {
 		return false
 	}
 	b.log.Warn("bridge: telling the server which transcripts are kept failed", "err", err)
-	return !badRequest(err)
+	var apiErr *link.APIError
+	return !badRequest(err) && (!errors.As(err, &apiErr) || apiErr.Status != http.StatusRequestEntityTooLarge)
 }

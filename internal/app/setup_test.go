@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,9 +45,12 @@ type setupServer struct {
 	narration, refuseNarration bool
 	failAt                     map[int]int
 	// transcripts are the PUT /bridge/transcripts bodies taken; failTranscripts
-	// answers that many first ones 503.
-	transcripts     []string
-	failTranscripts int
+	// answers that many first ones transcriptsStatus (0: 503), and
+	// transcriptTries counts every PUT.
+	transcripts       []string
+	failTranscripts   int
+	transcriptsStatus int
+	transcriptTries   int
 	// libraries are the heartbeat reply's (none when nil).
 	libraries []link.Library
 	mu        sync.Mutex
@@ -64,9 +68,10 @@ func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.transcriptTries++
 		if f.failTranscripts > 0 {
 			f.failTranscripts--
-			w.WriteHeader(http.StatusServiceUnavailable)
+			w.WriteHeader(cmp.Or(f.transcriptsStatus, http.StatusServiceUnavailable))
 			return
 		}
 		f.transcripts = append(f.transcripts, string(raw))
@@ -1074,6 +1079,35 @@ func TestReportTranscripts(t *testing.T) {
 		b.beat(ctx)
 		waitFor(t, "the list after the failure", func() bool { return len(sent(f)) == 1 })
 		waitFor(t, "the failure cleared", func() bool { return !b.transcriptsFailed() })
+		b.bg.stop()
+	})
+	t.Run("a proxy's 413 waits for the next change", func(t *testing.T) {
+		f := &setupServer{kind: "new", narration: true, failTranscripts: 1, transcriptsStatus: http.StatusRequestEntityTooLarge,
+			libraries: libs}
+		b, ctx := pairedBridge(t, f)
+		b.transcriptsWait = time.Millisecond
+		seed(t, b)
+		b.beat(ctx)
+		tries := func() int {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.transcriptTries
+		}
+		waitFor(t, "the refused send", func() bool { return tries() == 1 })
+		waitFor(t, "the send settled", func() bool {
+			b.transcripts.mu.Lock()
+			defer b.transcripts.mu.Unlock()
+			return !b.transcripts.running
+		})
+		if b.transcriptsFailed() {
+			t.Fatal("a 413 is tried again at every beat")
+		}
+		drainKick(b)
+		b.beat(ctx)
+		time.Sleep(50 * time.Millisecond)
+		if n := tries(); n != 1 {
+			t.Fatalf("the next beat sent the list again (%d tries)", n)
+		}
 		b.bg.stop()
 	})
 	t.Run("not accepted", func(t *testing.T) {
