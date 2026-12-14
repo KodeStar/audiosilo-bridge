@@ -47,9 +47,11 @@ type setupServer struct {
 	// answers that many first ones 503.
 	transcripts     []string
 	failTranscripts int
-	mu              sync.Mutex
-	beats           []map[string]json.RawMessage
-	codes           []int
+	// libraries are the heartbeat reply's (none when nil).
+	libraries []link.Library
+	mu        sync.Mutex
+	beats     []map[string]json.RawMessage
+	codes     []int
 }
 
 func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -89,7 +91,7 @@ func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	f.beats = append(f.beats, body)
 	f.codes = append(f.codes, code)
-	claimPriority := f.claimPriority
+	claimPriority, libraries := f.claimPriority, f.libraries
 	f.mu.Unlock()
 	if code != http.StatusOK {
 		w.WriteHeader(code)
@@ -97,6 +99,9 @@ func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	reply := link.StatusReply{ServerTime: "now", Libraries: []link.Library{}}
+	if libraries != nil {
+		reply.Libraries = libraries
+	}
 	if f.kind != "old" {
 		reply.Accepts = []string{link.AcceptSetup}
 	}
@@ -997,43 +1002,69 @@ func TestHeartbeatReadalongNarration(t *testing.T) {
 
 // Phase 3d: the kept transcripts go to a server once it accepts
 // readalong_narration (the beat that first hears it), and again after a change;
-// never to one that doesn't.
+// never to one that doesn't. Only the books of the libraries the link names go:
+// a book of an earlier pairing's library 9 never does.
 func TestReportTranscripts(t *testing.T) {
 	seed := func(t *testing.T, b *Bridge) {
 		t.Helper()
 		ctx := context.Background()
-		bk, err := b.db.CreateBook(ctx, store.NewBook{SourcePath: "/lib/A/Book", WorkDir: "/w/a", Title: "Book", State: "done"})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := b.db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: 7, BookID: &bk.ID, LibraryID: 3, RelPath: "A/Book"}); err != nil {
-			t.Fatal(err)
-		}
-		if err := b.db.EndGenerateBook(ctx, store.StopGuard{JobID: 7, Attempt: 1}, time.Now()); err != nil {
-			t.Fatal(err)
+		for i, lib := range []int64{3, 9} {
+			bk, err := b.db.CreateBook(ctx, store.NewBook{SourcePath: fmt.Sprintf("/lib/%d/Book", lib), WorkDir: fmt.Sprintf("/w/%d", lib), Title: "Book", State: "done"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			id := int64(7 + i)
+			if err := b.db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: id, BookID: &bk.ID, LibraryID: lib, RelPath: "A/Book"}); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.db.EndGenerateBook(ctx, store.StopGuard{JobID: id, Attempt: 1}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
+	libs := []link.Library{{ID: 3, Name: "Books", Root: "/books", Kind: "books"}}
 	sent := func(f *setupServer) []string {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return slices.Clone(f.transcripts)
 	}
 	t.Run("accepted", func(t *testing.T) {
-		f := &setupServer{kind: "new", narration: true}
+		f := &setupServer{kind: "new", narration: true, libraries: libs}
 		b, ctx := pairedBridge(t, f)
 		b.transcriptsWait = time.Millisecond
 		seed(t, b)
 		b.beat(ctx)
 		waitFor(t, "the held transcripts", func() bool { return len(sent(f)) == 1 })
-		if got := sent(f)[0]; !strings.Contains(got, `"library_id":3,"path":"A/Book","until":"`) {
+		if got := sent(f)[0]; !strings.Contains(got, `"library_id":3,"path":"A/Book","until":"`) || strings.Contains(got, `"library_id":9`) {
 			t.Fatalf("sent %s", got)
 		}
 		b.reportTranscripts()
 		waitFor(t, "the list again", func() bool { return len(sent(f)) == 2 })
 		b.bg.stop()
 	})
+	t.Run("a changed library list sends it again", func(t *testing.T) {
+		f := &setupServer{kind: "new", narration: true}
+		b, ctx := pairedBridge(t, f)
+		b.transcriptsWait = time.Millisecond
+		seed(t, b)
+		b.beat(ctx)
+		waitFor(t, "the empty list", func() bool { return len(sent(f)) == 1 })
+		if got := sent(f)[0]; got != `{"books":[]}`+"\n" && got != `{"books":[]}` {
+			t.Fatalf("sent %q before library 3 was named", got)
+		}
+		drainKick(b)
+		f.mu.Lock()
+		f.libraries = libs
+		f.mu.Unlock()
+		b.beat(ctx)
+		waitFor(t, "the list for the new libraries", func() bool { return len(sent(f)) == 2 })
+		if got := sent(f)[1]; !strings.Contains(got, `"library_id":3`) {
+			t.Fatalf("sent %s", got)
+		}
+		b.bg.stop()
+	})
 	t.Run("a failed send goes again at the next beat", func(t *testing.T) {
-		f := &setupServer{kind: "new", narration: true, failTranscripts: 1}
+		f := &setupServer{kind: "new", narration: true, failTranscripts: 1, libraries: libs}
 		b, ctx := pairedBridge(t, f)
 		b.transcriptsWait = time.Millisecond
 		seed(t, b)

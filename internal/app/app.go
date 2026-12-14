@@ -675,9 +675,11 @@ func (b *Bridge) beat(ctx context.Context) {
 	if kick {
 		b.Kick() // send newly negotiated fields now
 	}
-	if narrationNow || narrationOn && b.transcriptsFailed() {
+	if narrationNow || narrationOn && (changed || b.transcriptsFailed()) {
 		// A server that has the route hears the list now; one whose last send
-		// failed (unreachable, a fault) hears it again once a beat goes through.
+		// failed (unreachable, a fault) hears it again once a beat goes through,
+		// and a changed library list (the list holds only its books) sends it
+		// again too.
 		b.reportTranscripts()
 	}
 	// Due runs every beat, a changed list or not, and a failed heartbeat too: it

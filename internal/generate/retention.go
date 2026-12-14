@@ -133,7 +133,9 @@ const maxHeldPath = 4096
 // HeldTranscripts are the books whose transcripts the retention keeps, each with
 // when they go (its last job's end + transcripts.retention_days): the finished
 // audio runs the sweep would delete later (Phase 3d, the server's read-along
-// estimate). At most link.MaxHeldTranscripts, the latest to go first.
+// estimate). Only books of the libraries the current link names (Options.
+// Libraries): a Bridge paired again never tells the new server another server's
+// library ids and paths. At most link.MaxHeldTranscripts, the latest to go first.
 func (h *Handler) HeldTranscripts(ctx context.Context) ([]link.HeldTranscript, error) {
 	keep := time.Duration(h.o.RetentionDays) * 24 * time.Hour
 	rows, err := h.o.DB.HeldTranscripts(ctx, h.now().Add(-keep))
@@ -144,6 +146,11 @@ func (h *Handler) HeldTranscripts(ctx context.Context) ([]link.HeldTranscript, e
 	for _, row := range rows {
 		if !finished(row.State, row.Status) || len(row.RelPath) > maxHeldPath || row.RelPath == "" {
 			continue
+		}
+		if h.o.Libraries != nil {
+			if _, ok := h.o.Libraries.Library(row.LibraryID); !ok {
+				continue
+			}
 		}
 		out = append(out, link.HeldTranscript{LibraryID: row.LibraryID, Path: row.RelPath, Until: row.EndedAt.Add(keep)})
 	}
