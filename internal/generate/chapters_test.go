@@ -1282,6 +1282,38 @@ func TestChaptersDetectKeepsAFinishedRun(t *testing.T) {
 	}
 }
 
+// A finished whole run's chapters are written as they are even when its
+// transcript was made under other ASR settings: a chapters run never replaces
+// that run (errChaptersKeepsRun), so its list can't be found again.
+func TestChaptersFromAWholeRunUnderOtherSettings(t *testing.T) {
+	t.Parallel()
+	hr := newHarness(t)
+	hr.exec.windowed = true
+	hr.srv.add(49, "Loose.m4b", `{}`)
+	stop := hr.runner(hr.h)
+	hr.waitFor("the generate job done", func() bool { s, _ := hr.srv.final(49); return s == link.StateDone })
+	stop()
+	whole := hr.engineBook(49)
+	mustWrite(t, filepath.Join(whole.WorkDir, "asr.json"), `{"model":"small","language":"en"}`)
+	chapters := filepath.Join(hr.root, AttachDir, "Loose.chapters.json")
+	if err := os.Remove(chapters); err != nil {
+		t.Fatal(err)
+	}
+	hr.srv.addKind(50, ChaptersKind, "Loose.m4b", `{}`)
+	stop2 := hr.runner(hr.h, hr.h.ChaptersJob())
+	defer stop2()
+	hr.waitFor("the chapters job ended", func() bool { s, _ := hr.srv.final(50); return s != "" })
+	if s, u := hr.srv.final(50); s != link.StateDone {
+		t.Fatalf("the chapters job ended %s (%q), want done", s, errOf(u))
+	}
+	if _, err := os.Stat(chapters); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := hr.db.GetBook(context.Background(), whole.ID); err != nil || got.State != string(state.Done) {
+		t.Fatalf("the whole run = %+v, %v", got, err)
+	}
+}
+
 // The early save never waits: while the library isn't writable the job goes on
 // relaying the engine book, and the chapters go in once it is.
 func TestEarlySaveNeverWaitsForTheLibrary(t *testing.T) {

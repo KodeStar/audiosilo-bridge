@@ -5385,7 +5385,9 @@ internal/
             have loaded (blank: none);
             SettingsMatch is that rule for the reuses that take the transcripts as
             they are (the read-along reuse table, a chapters or read-along run
-            continued, chapters an earlier run found; bridge#159). The scheduler learns local and remote rates
+            continued, chapters an earlier run found, except a finished whole run's,
+            which a chapters run never replaces, so its list is written as it is;
+            bridge#159). The scheduler learns local and remote rates
             separately and the heartbeat reads the current route on each beat.
   worker/   Phase 1b, `audiosilo-bridge worker`: client (token + protocol header on
             every call; the FLAC checked by size and sha256), Run (Select +
