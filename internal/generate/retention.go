@@ -120,12 +120,12 @@ func (h *Handler) skipForChain(r *run) {
 	if h.o.RetentionDays != 0 || r.job.LibraryID == nil {
 		return
 	}
-	bookID := r.bookID
+	bookID, job := r.bookID, r.job
 	h.mu.Lock()
 	if h.chainSkips == nil {
 		h.chainSkips = map[int64]chainSkip{}
 	}
-	h.chainSkips[bookID] = chainSkip{job: r.job, libraryID: *r.job.LibraryID, rel: r.rel}
+	h.chainSkips[bookID] = chainSkip{job: job, libraryID: *job.LibraryID, rel: r.rel}
 	h.mu.Unlock()
 	wait := h.chainWait
 	if wait <= 0 {
@@ -135,7 +135,11 @@ func (h *Handler) skipForChain(r *run) {
 		if timeutil.SleepCtx(ctx, wait) != nil {
 			return
 		}
-		h.purgeSkipped(ctx, func(id int64, _ chainSkip) bool { return id == bookID })
+		// This skip's own: a later job's end on the same engine book (a generate
+		// job that continued a chapters run) waits its own hour.
+		h.purgeSkipped(ctx, func(id int64, s chainSkip) bool {
+			return id == bookID && s.job.ID == job.ID && s.job.Attempt == job.Attempt
+		})
 	})
 }
 
@@ -182,9 +186,19 @@ func (h *Handler) dropSkip(bookID int64) {
 	h.mu.Unlock()
 }
 
+// chainPending reports a book whose transcripts a retention-0 end left to its
+// chained read-along (skipForChain), not purged yet.
+func (h *Handler) chainPending(bookID int64) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	_, ok := h.chainSkips[bookID]
+	return ok
+}
+
 // SweepTranscripts deletes the transcripts of every finished engine book whose
 // job ended at least retention ago and that wasn't swept yet (one the engine
-// holds is left for the next sweep), and returns how many it swept.
+// holds is left for the next sweep, and one left to its chained read-along to
+// that job's end or chainPurgeAfter), and returns how many it swept.
 func (h *Handler) SweepTranscripts(ctx context.Context, retention time.Duration) (int, error) {
 	defer h.transcriptsChanged()
 	books, err := h.o.DB.UnsweptGenerateBooks(ctx, h.now().Add(-retention))
@@ -197,7 +211,7 @@ func (h *Handler) SweepTranscripts(ctx context.Context, retention time.Duration)
 		if ctx.Err() != nil {
 			break
 		}
-		if !finished(b.State, b.Status) {
+		if !finished(b.State, b.Status) || h.chainPending(b.ID) {
 			continue
 		}
 		swept, err := h.purge(ctx, b)

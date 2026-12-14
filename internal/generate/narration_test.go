@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
+	"github.com/kodestar/audiosilo-bridge/internal/jobs"
 	"github.com/kodestar/audiosilo-bridge/internal/link"
 	"github.com/kodestar/audiosilo-bridge/internal/pipeline"
 	"github.com/kodestar/audiosilo-bridge/internal/readalong"
@@ -334,5 +335,55 @@ func TestCheckEbookUnchangedNarrationEbookLeft(t *testing.T) {
 		if err := checkEbookUnchanged(r, "sum"); !errors.Is(err, errNoReadalongEbook) {
 			t.Fatalf("option %v: %v", on, err)
 		}
+	}
+}
+
+// The retention sweep leaves a book whose transcripts a retention-0 end left to
+// its chained read-along: that job's end, or the skip's hour, purges them.
+func TestSweepLeavesAChainSkippedBook(t *testing.T) {
+	t.Parallel()
+	db, err := store.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	root := t.TempDir()
+	eng := holdEngine{held: map[int64]bool{}}
+	h := New(Options{DB: db, WorkRoot: root, Engine: func() Engine { return eng }, Poll: time.Millisecond})
+	wd := filepath.Join(root, "chained")
+	mustWrite(t, filepath.Join(wd, "transcripts-raw", "ch001.json"), "x")
+	b, err := db.CreateBook(ctx, store.NewBook{SourcePath: "/lib/chained", WorkDir: wd, Title: "chained"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.SetBookState(ctx, b.ID, "done", "", "", "")
+	_ = db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: 1, BookID: &b.ID, LibraryID: 1, RelPath: "chained"})
+	_ = db.EndGenerateBook(ctx, store.StopGuard{JobID: 1, Attempt: 1}, time.Now().Add(-time.Hour))
+	h.chainSkips = map[int64]chainSkip{b.ID: {job: jobs.Job{ID: 1, Attempt: 1}, libraryID: 1, rel: "chained"}}
+	if n, err := h.SweepTranscripts(ctx, 0); err != nil || n != 0 || !present(wd) {
+		t.Fatalf("a chain-skipped book: swept %d, %v, present %v", n, err, present(wd))
+	}
+	h.dropSkip(b.ID)
+	if n, err := h.SweepTranscripts(ctx, 0); err != nil || n != 1 || present(wd) {
+		t.Fatalf("once its skip ended: swept %d, %v", n, err)
+	}
+}
+
+// A skip's hour ends only that skip: a later job's end on the same engine book
+// (a generate job that continued a chapters run) waits its own.
+func TestChainSkipTimerEndsOnlyItsOwnSkip(t *testing.T) {
+	t.Parallel()
+	eng := holdEngine{held: map[int64]bool{}}
+	h := New(Options{Engine: func() Engine { return eng }})
+	h.chainWait = 10 * time.Millisecond
+	lib := int64(1)
+	h.skipForChain(&run{job: jobs.Job{ID: 1, Attempt: 1, LibraryID: &lib}, bookID: 5, rel: "A"})
+	h.mu.Lock()
+	h.chainSkips[5] = chainSkip{job: jobs.Job{ID: 2, Attempt: 1, LibraryID: &lib}, libraryID: lib, rel: "A"}
+	h.mu.Unlock()
+	time.Sleep(100 * time.Millisecond)
+	if !h.chainPending(5) {
+		t.Fatal("the first skip's hour ended the later one")
 	}
 }
