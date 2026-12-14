@@ -930,6 +930,8 @@ func (h *Handler) Abandon(ctx context.Context, job jobs.Job) {
 	}
 	bookID := *m.BookID
 	engineUp := h.o.Engine() != nil
+	// The job's end (and any purge below) changes the transcripts held.
+	defer h.transcriptsChanged()
 	// Released before Abandon returns, even with no engine yet (its first start
 	// may download ffmpeg): the runner records the job lost once Abandon returns,
 	// and a job waiting for this one's end must find the book stopped (bridge#65).
@@ -973,6 +975,7 @@ func (h *Handler) stopStartedStage(ctx context.Context, job jobs.Job, bookID int
 		return
 	}
 	h.purgeAtEnd(ctx, job, bookID)
+	h.transcriptsChanged()
 }
 
 // release ends a job's hold on its engine book: a job that didn't finish stops
