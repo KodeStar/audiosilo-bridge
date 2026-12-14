@@ -637,10 +637,14 @@ func (h *Handler) finishReadalong(ctx context.Context, r *run, b store.Book) (an
 	}
 	narrated := req.Narration != nil
 	var epub []byte
+	var still func(context.Context) error
 	if narrated {
-		if epub, err = h.narrationStill(ctx, r, b, m.Ebook.SHA256); err != nil {
+		if epub, err = narrationEbook(b, m.Ebook.SHA256); err != nil {
 			return nil, err
 		}
+		// Asked before every try of the save, which may wait in a park: a real
+		// ebook or the option going off meanwhile still writes nothing.
+		still = func(ctx context.Context) error { return h.narrationStill(ctx, r) }
 	} else if err := checkEbookUnchanged(r, m.Ebook.SHA256); err != nil {
 		return nil, err
 	}
@@ -649,6 +653,7 @@ func (h *Handler) finishReadalong(ctx context.Context, r *run, b store.Book) (an
 		what:     "the read-along",
 		wait:     true,
 		record:   true,
+		still:    still,
 		progress: jobs.Progress{Step: stepWriting, Code: jobs.SaySavingReadalong, Extra: extra},
 		files: func(p place) ([]attachFile, error) {
 			if !narrated {
@@ -685,20 +690,25 @@ func (h *Handler) finishReadalong(ctx context.Context, r *run, b store.Book) (an
 }
 
 // narrationStill re-reads the book's facts before a narration read-along is
-// written: a real ebook that came meanwhile, or the library's option turned off,
-// ends the job writing nothing. It returns the EPUB the engine made, whose digest
-// the map names (gone: the retention cleared it during a park).
-func (h *Handler) narrationStill(ctx context.Context, r *run, b store.Book, sum string) ([]byte, error) {
+// written (each try of the save): a real ebook that came meanwhile, or the
+// library's option turned off, ends the job writing nothing.
+func (h *Handler) narrationStill(ctx context.Context, r *run) error {
 	book, err := h.fetchBook(ctx, r)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	switch {
 	case hasRealEbook(book.Info):
-		return nil, errEbookArrived
+		return errEbookArrived
 	case book.Info == nil || !book.Info.ReadalongFromNarration:
-		return nil, errNarrationOff
+		return errNarrationOff
 	}
+	return nil
+}
+
+// narrationEbook is the EPUB the engine made from the narration, whose digest the
+// map names (gone: the retention cleared it during a park).
+func narrationEbook(b store.Book, sum string) ([]byte, error) {
 	raw, err := os.ReadFile(filepath.Join(b.WorkDir, readalong.NarrationPath)) //nolint:gosec // the engine book's work dir
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, errNarrationPurged

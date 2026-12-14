@@ -154,6 +154,39 @@ func TestReadalongFromNarrationRefusals(t *testing.T) {
 	}
 }
 
+// A real ebook that comes while the save waits in a book_not_writable park still
+// ends the job writing nothing once the folder can be written.
+func TestReadalongFromNarrationRealEbookDuringAPark(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through 0555")
+	}
+	hr := narrationHarness(t)
+	book := filepath.Join(hr.root, "Author", "Book")
+	hr.exec.afterAlign = func(store.Book) { _ = os.Chmod(book, 0o555) } //nolint:gosec // the test's own folder
+	t.Cleanup(func() { _ = os.Chmod(book, 0o755) })                     //nolint:gosec // as above
+	hr.srv.addKind(311, ReadalongKind, "Author/Book", `{}`)
+	stop := hr.runner(hr.h, hr.h.ReadalongJob())
+	defer stop()
+	hr.waitFor("the park", func() bool {
+		return hr.srv.saw(311, func(u link.Update, p map[string]any) bool {
+			park, _ := p["park"].(map[string]any)
+			return u.State != nil && *u.State == link.StateNeedsAttention && park["code"] == "book_not_writable"
+		})
+	})
+	hr.setBook("Author/Book", func(i *link.BookInfo) { i.Ebook = &link.Ebook{Path: "Author/Book/Book.epub", Size: 100} })
+	if err := os.Chmod(book, 0o755); err != nil { //nolint:gosec // as above
+		t.Fatal(err)
+	}
+	if err := hr.h.Retry(context.Background(), 311); err != nil {
+		t.Fatal(err)
+	}
+	hr.failedWith(311, string(errEbookArrived))
+	if _, err := os.Stat(filepath.Join(book, AttachDir)); err == nil {
+		t.Fatal("the narration read-along was written after the real ebook came")
+	}
+}
+
 // Q2: once a real ebook's map is written, the EPUB made from the narration goes;
 // a link at its name is never followed nor removed.
 func TestRealEbookRemovesTheNarrationEbook(t *testing.T) {

@@ -2204,6 +2204,11 @@ type saveSpec struct {
 	// files composes what is written once the book is located (bridge.json names
 	// the inputs where the book is now).
 	files func(p place) ([]attachFile, error)
+	// still (nil: none) is asked before every try, once a move is adopted, after
+	// a park too: an error ends the save with it, nothing written (a narration
+	// read-along whose book got a real ebook, or whose option went off, while
+	// the save waited).
+	still func(ctx context.Context) error
 }
 
 // save writes spec's files into the book's .audiosilo/ at the path it is at now
@@ -2217,6 +2222,11 @@ func (h *Handler) save(ctx context.Context, r *run, spec saveSpec) error {
 			return err
 		}
 		err := h.adoptMove(ctx, r, spec.record)
+		if err == nil && spec.still != nil {
+			if err := spec.still(ctx); err != nil {
+				return err
+			}
+		}
 		if err == nil {
 			err = h.saveOnce(r, spec)
 		}

@@ -4850,7 +4850,8 @@ internal/
             whose library has the option on (BookInfo.ReadalongFromNarration) runs
             in narration mode (no CheckEPUB; the request carries the server's
             chapters and Narration.File <prefix>readalong.epub). At done it looks at
-            the book again: a real ebook now fails it (errEbookArrived), the option
+            the book again before every try of the save (saveSpec.still, a park's
+            wait included): a real ebook now fails it (errEbookArrived), the option
             off fails it (errNarrationOff, nothing written); else it saves the EPUB
             first (skipped when the same bytes are there) and then the map. A map
             made from a REAL ebook removes the generated EPUB (regular files only,
