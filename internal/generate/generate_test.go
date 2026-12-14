@@ -574,6 +574,10 @@ func TestGenerateFolderBook(t *testing.T) {
 		b.Kind != "audio" || b.ContribMode != "local" || b.IdentitySources["title"] != "server" {
 		t.Fatalf("engine book = %+v", b)
 	}
+	// The mapping names the job's server, so the held list goes to it alone.
+	if m, err := hr.db.GetGenerateBook(context.Background(), 21); err != nil || m.ServerID != "srv" {
+		t.Fatalf("mapping = %+v, %v", m, err)
+	}
 	close(asr)
 
 	hr.waitFor("done", func() bool { s, _ := hr.srv.final(21); return s == link.StateDone })

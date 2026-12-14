@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -839,13 +840,15 @@ func TestStopGuardIgnoresAFinishedClaimOfAnotherServer(t *testing.T) {
 }
 
 // Phase 3d: the held transcripts are the unswept audio runs whose last job ended
-// after the cutoff, each under its latest job's book path; an open job, a swept
-// run, an expired one and an ebook run aren't.
+// after the cutoff, each under its latest job's book path, listed only to the
+// server whose job that was; an open job, a swept run, an expired one, an
+// ebook run, another server's run and one whose mapping names no server
+// (before migration 0023) aren't.
 func TestHeldTranscripts(t *testing.T) {
 	db := open(t)
 	ctx := context.Background()
 	end := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
-	book := func(source, kind string, jobs ...int64) Book {
+	book := func(server, source, kind string, jobs ...int64) Book {
 		t.Helper()
 		nb := NewBook{SourcePath: source, WorkDir: "/w" + source, Title: "B", Kind: kind}
 		if kind == "ebook" {
@@ -856,7 +859,8 @@ func TestHeldTranscripts(t *testing.T) {
 			t.Fatal(err)
 		}
 		for k, id := range jobs {
-			if err := db.PutGenerateBook(ctx, GenerateBook{ServerJobID: id, BookID: &b.ID, LibraryID: 1, RelPath: source[1:]}); err != nil {
+			g := GenerateBook{ServerJobID: id, BookID: &b.ID, LibraryID: 1, RelPath: source[1:], ServerID: server}
+			if err := db.PutGenerateBook(ctx, g); err != nil {
 				t.Fatal(err)
 			}
 			if err := db.EndGenerateBook(ctx, StopGuard{JobID: id, Attempt: 1}, end.Add(time.Duration(k)*time.Hour)); err != nil {
@@ -865,24 +869,58 @@ func TestHeldTranscripts(t *testing.T) {
 		}
 		return b
 	}
-	moved := book("/A/Old", "audio", 1, 2)
+	moved := book("srv-a", "/A/Old", "audio", 1, 2)
 	if err := db.SetGenerateBookPath(ctx, 2, "A/New"); err != nil {
 		t.Fatal(err)
 	}
-	book("/B/Ebook", "ebook", 3)
-	swept := book("/C/Swept", "audio", 4)
+	book("srv-a", "/B/Ebook", "ebook", 3)
+	swept := book("srv-a", "/C/Swept", "audio", 4)
 	if err := db.MarkGenerateBookSwept(ctx, swept.ID, end); err != nil {
 		t.Fatal(err)
 	}
-	open := book("/D/Open", "audio", 5)
-	if err := db.PutGenerateBook(ctx, GenerateBook{ServerJobID: 6, BookID: &open.ID, LibraryID: 1, RelPath: "D/Open"}); err != nil {
+	open := book("srv-a", "/D/Open", "audio", 5)
+	if err := db.PutGenerateBook(ctx, GenerateBook{ServerJobID: 6, BookID: &open.ID, LibraryID: 1, RelPath: "D/Open", ServerID: "srv-a"}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := db.HeldTranscripts(ctx, end.Add(-time.Minute))
+	book("srv-b", "/E/Other", "audio", 7)
+	book("", "/F/Unowned", "audio", 8)
+	got, err := db.HeldTranscripts(ctx, "srv-a", end.Add(-time.Minute))
 	if err != nil || len(got) != 1 || got[0].RelPath != "A/New" || !got[0].EndedAt.Equal(end.Add(time.Hour)) || got[0].LibraryID != 1 {
 		t.Fatalf("held = %+v, %v (moved book %d)", got, err, moved.ID)
 	}
-	if got, _ := db.HeldTranscripts(ctx, end.Add(time.Hour)); len(got) != 0 {
+	if got, err := db.HeldTranscripts(ctx, "srv-b", end.Add(-time.Minute)); err != nil || len(got) != 1 || got[0].RelPath != "E/Other" {
+		t.Fatalf("held for srv-b = %+v, %v", got, err)
+	}
+	if got, err := db.HeldTranscripts(ctx, "", end.Add(-time.Minute)); err != nil || len(got) != 0 {
+		t.Fatalf("held with no server = %+v, %v", got, err)
+	}
+	if got, _ := db.HeldTranscripts(ctx, "srv-a", end.Add(time.Hour)); len(got) != 0 {
 		t.Fatalf("an expired run is held: %+v", got)
+	}
+}
+
+// Migration 0023: a mapping recorded before it names no server, so the held
+// list never names it to any (HeldTranscripts).
+func TestMigrationGenerateBooksServer(t *testing.T) {
+	ctx := context.Background()
+	sqldb, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqldb.SetMaxOpenConns(1)
+	db := &DB{sql: sqldb}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := db.migrateTo(ctx, "0022_audible_removals.sql"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sqldb.ExecContext(ctx, `INSERT INTO generate_books (server_job_id, library_id, rel_path, created_at)
+		VALUES (9, 1, 'A/Book', '2026-11-01T00:00:00Z')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if g, err := db.GetGenerateBook(ctx, 9); err != nil || g.ServerID != "" || g.RelPath != "A/Book" {
+		t.Fatalf("migrated row = %+v, %v", g, err)
 	}
 }

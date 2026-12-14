@@ -1839,6 +1839,13 @@ internal/
             0022 (bridge#40) adds audible_removals: a local removal records the
             account id and the pairing in its delete transaction; the retry
             count and due time survive a restart.
+            0023 (Phase 3d) adds generate_books.server_id: the server whose job
+            the mapping records (jobs.Job.ServerID, run.generateBook), so
+            HeldTranscripts lists a book only to that server (a Bridge paired
+            again never names the old server's paths to the new one, even under
+            matching library ids). Older rows read '' and are never listed, the
+            safer choice over adopting the pairing in place: the server that ran
+            them is not known. They are still swept and reused.
   state/    per-book pipeline state machine: table-driven states/lanes/transitions,
             CanStart/NextState guards, the audit fix-loop cap. Pure, no I/O. M6 added
             ParkCode (typed park reasons - M7 added contrib_unavailable, core_needed,

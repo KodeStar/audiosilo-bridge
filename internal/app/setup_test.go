@@ -1007,19 +1007,26 @@ func TestHeartbeatReadalongNarration(t *testing.T) {
 
 // Phase 3d: the kept transcripts go to a server once it accepts
 // readalong_narration (the beat that first hears it), and again after a change;
-// never to one that doesn't. Only the books of the libraries the link names go:
-// a book of an earlier pairing's library 9 never does.
+// never to one that doesn't. Only the books of the libraries the link names go,
+// and only the paired server's: a book of an earlier pairing's library 9 never
+// does, nor one an earlier server's job ran in a library whose id matches (3),
+// nor one whose mapping names no server (before migration 0023).
 func TestReportTranscripts(t *testing.T) {
 	seed := func(t *testing.T, b *Bridge) {
 		t.Helper()
 		ctx := context.Background()
-		for i, lib := range []int64{3, 9} {
-			bk, err := b.db.CreateBook(ctx, store.NewBook{SourcePath: fmt.Sprintf("/lib/%d/Book", lib), WorkDir: fmt.Sprintf("/w/%d", lib), Title: "Book", State: "done"})
+		for i, s := range []struct {
+			lib            int64
+			server, folder string
+		}{{3, "srv-1", "A"}, {9, "srv-1", "A"}, {3, "srv-old", "Old"}, {3, "", "Older"}} {
+			bk, err := b.db.CreateBook(ctx, store.NewBook{SourcePath: fmt.Sprintf("/lib/%d/%s/Book", s.lib, s.folder),
+				WorkDir: fmt.Sprintf("/w/%d", i), Title: "Book", State: "done"})
 			if err != nil {
 				t.Fatal(err)
 			}
 			id := int64(7 + i)
-			if err := b.db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: id, BookID: &bk.ID, LibraryID: lib, RelPath: "A/Book"}); err != nil {
+			g := store.GenerateBook{ServerJobID: id, BookID: &bk.ID, LibraryID: s.lib, RelPath: s.folder + "/Book", ServerID: s.server}
+			if err := b.db.PutGenerateBook(ctx, g); err != nil {
 				t.Fatal(err)
 			}
 			if err := b.db.EndGenerateBook(ctx, store.StopGuard{JobID: id, Attempt: 1}, time.Now()); err != nil {
@@ -1040,7 +1047,8 @@ func TestReportTranscripts(t *testing.T) {
 		seed(t, b)
 		b.beat(ctx)
 		waitFor(t, "the held transcripts", func() bool { return len(sent(f)) == 1 })
-		if got := sent(f)[0]; !strings.Contains(got, `"library_id":3,"path":"A/Book","until":"`) || strings.Contains(got, `"library_id":9`) {
+		if got := sent(f)[0]; !strings.Contains(got, `"library_id":3,"path":"A/Book","until":"`) || strings.Contains(got, `"library_id":9`) ||
+			strings.Contains(got, "Old") {
 			t.Fatalf("sent %s", got)
 		}
 		b.reportTranscripts()

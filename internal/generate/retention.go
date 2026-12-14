@@ -241,14 +241,15 @@ func heldRowBytes(p string) int {
 // HeldTranscripts are the books whose transcripts the retention keeps, each with
 // when they go (its last job's end + transcripts.retention_days): the finished
 // audio runs the sweep would delete later (Phase 3d, the server's read-along
-// estimate). Only books of the libraries the current link names (Options.
-// Libraries), by id alone: engine books keep no server identity, so a Bridge
-// paired again with a server whose library ids match the old one's still lists
-// that one's books there. At most link.MaxHeldTranscripts, in a body under
+// estimate), for server serverID (the link the list goes on). Only that server's
+// jobs' books (store.DB.HeldTranscripts), so a Bridge paired again with another
+// server never lists the old one's paths there, even under matching library
+// ids, and of those only the libraries the current link names (Options.
+// Libraries). At most link.MaxHeldTranscripts, in a body under
 // link.MaxHeldTranscriptsBytes, the latest to go first (capHeld).
-func (h *Handler) HeldTranscripts(ctx context.Context) ([]link.HeldTranscript, error) {
+func (h *Handler) HeldTranscripts(ctx context.Context, serverID string) ([]link.HeldTranscript, error) {
 	keep := time.Duration(h.o.RetentionDays) * 24 * time.Hour
-	rows, err := h.o.DB.HeldTranscripts(ctx, h.now().Add(-keep))
+	rows, err := h.o.DB.HeldTranscripts(ctx, serverID, h.now().Add(-keep))
 	if err != nil {
 		return nil, err
 	}

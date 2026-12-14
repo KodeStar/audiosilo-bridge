@@ -95,7 +95,7 @@ func (b *Bridge) sendTranscripts(ctx context.Context) (retry bool) {
 	if cl == nil || !b.narrationAccepted() {
 		return false
 	}
-	books, err := b.gen.HeldTranscripts(ctx)
+	books, err := b.gen.HeldTranscripts(ctx, cl.ServerID())
 	if err == nil {
 		err = cl.PutTranscripts(ctx, books)
 	}

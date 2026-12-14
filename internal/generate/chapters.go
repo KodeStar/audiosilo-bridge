@@ -485,7 +485,7 @@ func (h *Handler) takeUp(ctx context.Context, eng Engine, r *run, id int64, writ
 // generateBook is r's job's mapping to an engine book, its book id left to the
 // caller (a continue's store write sets the book it takes up).
 func (r *run) generateBook() store.GenerateBook {
-	return store.GenerateBook{ServerJobID: r.job.ID, LibraryID: r.lib.ID, RelPath: r.rel}
+	return store.GenerateBook{ServerJobID: r.job.ID, LibraryID: r.lib.ID, RelPath: r.rel, ServerID: r.job.ServerID()}
 }
 
 // resumesAt is where an engine book stopped at asr or chapter_detecting goes on

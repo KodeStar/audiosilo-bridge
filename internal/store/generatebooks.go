@@ -17,9 +17,13 @@ type GenerateBook struct {
 	BookID      *int64
 	LibraryID   int64
 	RelPath     string
-	CreatedAt   string
-	EndedAt     string
-	SweptAt     string
+	// ServerID is the server whose job the mapping records (migration 0023; ''
+	// on older rows and for a job no runner claimed): HeldTranscripts lists a
+	// book only to its own server.
+	ServerID  string
+	CreatedAt string
+	EndedAt   string
+	SweptAt   string
 }
 
 // PutGenerateBook records (or replaces) the engine book of a server job: a book
@@ -47,11 +51,11 @@ type execer interface {
 // heard share_off: callers run it in a transaction, so the two land together.
 func putGenerateBook(ctx context.Context, ex execer, g GenerateBook) error {
 	if _, err := ex.ExecContext(ctx,
-		`INSERT INTO generate_books (server_job_id, book_id, library_id, rel_path, created_at, ended_at, swept_at)
-		 VALUES (?, ?, ?, ?, ?, '', '')
+		`INSERT INTO generate_books (server_job_id, book_id, library_id, rel_path, server_id, created_at, ended_at, swept_at)
+		 VALUES (?, ?, ?, ?, ?, ?, '', '')
 		 ON CONFLICT(server_job_id) DO UPDATE SET book_id = excluded.book_id, library_id = excluded.library_id,
-		     rel_path = excluded.rel_path, ended_at = '', swept_at = ''`,
-		g.ServerJobID, g.BookID, g.LibraryID, g.RelPath, timestamp(nowFn())); err != nil {
+		     rel_path = excluded.rel_path, server_id = excluded.server_id, ended_at = '', swept_at = ''`,
+		g.ServerJobID, g.BookID, g.LibraryID, g.RelPath, g.ServerID, timestamp(nowFn())); err != nil {
 		return err
 	}
 	return keepSharedOffLocal(ctx, ex, g.ServerJobID)
@@ -154,9 +158,9 @@ func (db *DB) GetGenerateBook(ctx context.Context, serverJobID int64) (GenerateB
 		bookID sql.NullInt64
 	)
 	err := db.sql.QueryRowContext(ctx,
-		`SELECT server_job_id, book_id, library_id, rel_path, created_at, ended_at, swept_at
+		`SELECT server_job_id, book_id, library_id, rel_path, server_id, created_at, ended_at, swept_at
 		   FROM generate_books WHERE server_job_id = ?`, serverJobID).
-		Scan(&g.ServerJobID, &bookID, &g.LibraryID, &g.RelPath, &g.CreatedAt, &g.EndedAt, &g.SweptAt)
+		Scan(&g.ServerJobID, &bookID, &g.LibraryID, &g.RelPath, &g.ServerID, &g.CreatedAt, &g.EndedAt, &g.SweptAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return GenerateBook{}, ErrNotFound
 	}
@@ -438,9 +442,16 @@ type HeldTranscript struct {
 
 // HeldTranscripts returns the audio engine books UnsweptGenerateBooks would sweep
 // only after cutoff: every job ended, the last after cutoff, not swept yet (the
-// list the server's read-along estimate reads, Phase 3d). The caller keeps the
-// finished ones. An ebook run holds no transcript of the narration.
-func (db *DB) HeldTranscripts(ctx context.Context, cutoff time.Time) ([]HeldTranscript, error) {
+// list the server's read-along estimate reads, Phase 3d), whose latest job was
+// server serverID's. Never a book of another server, nor one whose mapping
+// names none (rows from before migration 0023, a job no runner claimed): a
+// Bridge paired again never lists the old server's paths to the new one. The
+// caller keeps the finished ones. An ebook run holds no transcript of the
+// narration.
+func (db *DB) HeldTranscripts(ctx context.Context, serverID string, cutoff time.Time) ([]HeldTranscript, error) {
+	if serverID == "" {
+		return nil, nil
+	}
 	rows, err := db.sql.QueryContext(ctx,
 		`SELECT g.library_id, g.rel_path, e.last, b.state, b.status
 		   FROM (SELECT book_id, MAX(ended_at) AS last FROM generate_books
@@ -450,8 +461,8 @@ func (db *DB) HeldTranscripts(ctx context.Context, cutoff time.Time) ([]HeldTran
 		   JOIN generate_books g ON g.server_job_id = (
 		        SELECT server_job_id FROM generate_books WHERE book_id = e.book_id
 		         ORDER BY ended_at DESC, server_job_id DESC LIMIT 1)
-		  WHERE b.kind = 'audio'
-		  ORDER BY g.library_id, g.rel_path`, timestamp(cutoff))
+		  WHERE b.kind = 'audio' AND g.server_id = ?
+		  ORDER BY g.library_id, g.rel_path`, timestamp(cutoff), serverID)
 	if err != nil {
 		return nil, err
 	}
