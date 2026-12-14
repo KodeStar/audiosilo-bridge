@@ -218,7 +218,8 @@ func (h *Hub) Authenticate(ctx context.Context, token string) (int64, error) {
 	if l.model == "" {
 		// A worker greeted before this Bridge started says no hello again (it
 		// says one only after a refusal or a protocol change): its model is the
-		// one its last hello stored, or ConnectedModels would never name it.
+		// one its last hello stored (PairedModels' fallback when the store can't
+		// be read).
 		l.model = w.Model
 	}
 	h.mu.Unlock()
@@ -315,19 +316,32 @@ func (h *Hub) Connected() bool {
 	return h.connectedLocked(h.now())
 }
 
-// ConnectedModels are the models of the workers connected now, each once: what
-// a new run's segments would be decoded with on a worker (a kept transcript is
-// reused only under them, pipeline.ASRSettings).
-func (h *Hub) ConnectedModels() []string {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	now := h.now()
+// PairedModels are the models of every paired worker, each once, connected or
+// not: the one its last hello named (stored, so a Bridge restart keeps it). A
+// kept transcript a worker decoded is reused under them (pipeline.ASRSettings),
+// so neither a restart nor the only worker being offline for a while makes it
+// unusable (a reuse refused for that would clear it). A worker revoked, or whose
+// model changed, rules its segments out. The store unreadable: the models of
+// the workers heard from since the start.
+func (h *Hub) PairedModels(ctx context.Context) []string {
 	var out []string
-	for _, l := range h.live {
-		if l.model != "" && l.connected(now) && !slices.Contains(out, l.model) {
-			out = append(out, l.model)
+	add := func(m string) {
+		if m != "" && !slices.Contains(out, m) {
+			out = append(out, m)
 		}
 	}
+	ws, err := h.db.ListWorkers(ctx)
+	if err != nil {
+		h.log.Warn("workers: reading the paired workers' models failed", "err", err)
+	}
+	for _, w := range ws {
+		add(w.Model)
+	}
+	h.mu.Lock()
+	for _, l := range h.live {
+		add(l.model)
+	}
+	h.mu.Unlock()
 	slices.Sort(out)
 	return out
 }

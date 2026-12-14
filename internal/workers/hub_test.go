@@ -438,48 +438,54 @@ func TestCleanText(t *testing.T) {
 
 func discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
-// The connected workers' models are what a new run's segments would be decoded
-// with on a worker: each once, and none once its worker stops answering.
-func TestConnectedModels(t *testing.T) {
+// The paired workers' models are what a new run's segments would be decoded
+// with on a worker: each once, kept while a worker is offline, gone with a
+// revoked one.
+func TestPairedModels(t *testing.T) {
 	t.Parallel()
 	h, _, c := newHub(t)
 	ctx := context.Background()
-	if got := h.ConnectedModels(); len(got) != 0 {
+	if got := h.PairedModels(ctx); len(got) != 0 {
 		t.Fatalf("no worker: %v", got)
 	}
+	ids := map[string]int64{}
 	for _, w := range []struct{ name, model string }{{"a", "large-v3"}, {"b", "large-v3"}, {"c", "turbo"}} {
 		id, _ := pair(t, h, w.name)
+		ids[w.name] = id
 		if _, err := h.Hello(ctx, id, workerproto.Hello{Protocol: 1, Model: w.model}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := h.ConnectedModels(); !slices.Equal(got, []string{"large-v3", "turbo"}) {
-		t.Fatalf("connected = %v", got)
+	if got := h.PairedModels(ctx); !slices.Equal(got, []string{"large-v3", "turbo"}) {
+		t.Fatalf("paired = %v", got)
 	}
 	c.add(ConnectedWindow + time.Second)
-	if got := h.ConnectedModels(); len(got) != 0 {
-		t.Fatalf("after the window: %v", got)
+	if got := h.PairedModels(ctx); !slices.Equal(got, []string{"large-v3", "turbo"}) {
+		t.Fatalf("offline = %v", got)
+	}
+	if err := h.RevokeWorker(ctx, ids["c"]); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.PairedModels(ctx); !slices.Equal(got, []string{"large-v3"}) {
+		t.Fatalf("after a revoke = %v", got)
 	}
 }
 
-// A worker greeted before the Bridge restarted says no hello again: its next
-// call names the model its last hello stored.
-func TestConnectedModelsAfterARestart(t *testing.T) {
+// After a Bridge restart, before any worker has called (the first minute), the
+// paired workers' stored models still count.
+func TestPairedModelsAfterARestart(t *testing.T) {
 	t.Parallel()
 	h, db, c := newHub(t)
 	ctx := context.Background()
-	id, token := pair(t, h, "a")
+	id, _ := pair(t, h, "a")
 	if _, err := h.Hello(ctx, id, workerproto.Hello{Protocol: 1, Model: "large-v3"}); err != nil {
 		t.Fatal(err)
 	}
 	restarted := New(Options{DB: db, BridgeVersion: "0.2.0", Now: c.now})
-	if _, err := restarted.Authenticate(ctx, token); err != nil {
-		t.Fatal(err)
+	if restarted.Connected() {
+		t.Fatal("no worker has called the restarted hub")
 	}
-	if task, err := restarted.Claim(ctx, id, time.Millisecond); err != nil || task != nil {
-		t.Fatalf("claim = %v, %v", task, err)
-	}
-	if got := restarted.ConnectedModels(); !slices.Equal(got, []string{"large-v3"}) {
-		t.Fatalf("connected after a restart = %v", got)
+	if got := restarted.PairedModels(ctx); !slices.Equal(got, []string{"large-v3"}) {
+		t.Fatalf("paired after a restart = %v", got)
 	}
 }

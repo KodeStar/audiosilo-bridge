@@ -1989,8 +1989,8 @@ func TestKeptTranscriptionDecoders(t *testing.T) {
 		want ASRSettings
 		kept bool
 	}{
-		{"the worker connected", ASRSettings{Model: "large-v3", Language: "en", WorkerModels: []string{"worker-turbo"}}, true},
-		{"no worker connected", ASRSettings{Model: "large-v3", Language: "en"}, false},
+		{"the worker paired", ASRSettings{Model: "large-v3", Language: "en", WorkerModels: []string{"worker-turbo"}}, true},
+		{"the worker revoked", ASRSettings{Model: "large-v3", Language: "en"}, false},
 		{"the worker's model changed", ASRSettings{Model: "large-v3", Language: "en", WorkerModels: []string{"worker-large"}}, false},
 		{"settings not loaded", ASRSettings{}, false},
 		{"model not loaded", ASRSettings{Language: "en", WorkerModels: []string{"worker-turbo"}}, false},

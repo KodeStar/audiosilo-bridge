@@ -56,8 +56,9 @@ func manifestAtBook(m audio.Manifest, source string) (audio.Manifest, error) {
 // ASRSettings are the settings that shape a transcript: a kept one is reused
 // only by a run under the same ones. Model and Language are the configured
 // ones (blank: not loaded yet, and nothing is reused); WorkerModels are the
-// models of the ASR workers connected now, which decode a new run's segments
-// with their own.
+// models of the paired ASR workers (connected or not: a restart, or the only
+// worker offline a while, never rules out what they decoded), which decode a
+// new run's segments with their own.
 type ASRSettings struct {
 	Model        string
 	Language     string
@@ -65,7 +66,7 @@ type ASRSettings struct {
 }
 
 // decodes reports whether a segment decoded by model would be decoded by the
-// same model now: the Bridge's own, or a connected worker's.
+// same model now: the Bridge's own, or a paired worker's.
 func (s ASRSettings) decodes(model string) bool {
 	return model == s.Model || slices.Contains(s.WorkerModels, model)
 }
@@ -134,7 +135,7 @@ func readKeptProvenance(dir string) (asrProvenance, bool, error) {
 // predate the record: only a recorded setting that differs rules the transcript
 // out, or a record of segments decoded under two configured settings
 // (SettingsChanged), or a segment decoded by a model that wouldn't decode it now
-// (a worker's model changed, or that worker isn't connected).
+// (a worker's model changed, or that worker was revoked).
 func (p asrProvenance) matches(want ASRSettings) bool {
 	if want.Model == "" || want.Language == "" {
 		return false

@@ -86,14 +86,14 @@ func (s *engineState) sharer() generate.Sharer {
 }
 
 // asrSettings is the engine's transcript settings (unknown until it started),
-// with the models of the ASR workers connected now.
+// with the models of the paired ASR workers (Hub.PairedModels).
 func (b *Bridge) asrSettings() pipeline.ASRSettings {
 	e := b.engine.get()
 	if e == nil {
 		return pipeline.ASRSettings{}
 	}
 	s := e.exec.ASRSettings()
-	s.WorkerModels = b.hub.ConnectedModels()
+	s.WorkerModels = b.hub.PairedModels(context.Background())
 	return s
 }
 

@@ -106,7 +106,7 @@ type Options struct {
 	// transcripts when its job ends (else the daily sweep does, that much later).
 	RetentionDays int
 	// ASR reports the model and language a new run transcribes with and the
-	// connected workers' models, so a kept transcript made under others is not
+	// paired workers' models, so a kept transcript made under others is not
 	// reused (nil, or a blank field before the engine has started: nothing is).
 	ASR func() pipeline.ASRSettings
 	// TranscriptsChanged is told when the transcripts held may have changed (a
