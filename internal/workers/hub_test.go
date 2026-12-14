@@ -461,3 +461,25 @@ func TestConnectedModels(t *testing.T) {
 		t.Fatalf("after the window: %v", got)
 	}
 }
+
+// A worker greeted before the Bridge restarted says no hello again: its next
+// call names the model its last hello stored.
+func TestConnectedModelsAfterARestart(t *testing.T) {
+	t.Parallel()
+	h, db, c := newHub(t)
+	ctx := context.Background()
+	id, token := pair(t, h, "a")
+	if _, err := h.Hello(ctx, id, workerproto.Hello{Protocol: 1, Model: "large-v3"}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := New(Options{DB: db, BridgeVersion: "0.2.0", Now: c.now})
+	if _, err := restarted.Authenticate(ctx, token); err != nil {
+		t.Fatal(err)
+	}
+	if task, err := restarted.Claim(ctx, id, time.Millisecond); err != nil || task != nil {
+		t.Fatalf("claim = %v, %v", task, err)
+	}
+	if got := restarted.ConnectedModels(); !slices.Equal(got, []string{"large-v3"}) {
+		t.Fatalf("connected after a restart = %v", got)
+	}
+}

@@ -5369,7 +5369,9 @@ internal/
             raw made yet, the new settings simply replace the recorded ones). A reuse
             also needs each recorded segment's model to be one that would decode it
             now (the Bridge's own, or a connected worker's: Hub.ConnectedModels, the
-            model of its last hello), and settings that have loaded (blank: none);
+            model of its last hello, or, for a worker greeted before the Bridge
+            restarted, the one its last hello stored), and settings that have
+            loaded (blank: none);
             SettingsMatch is that rule for the reuses that take the transcripts as
             they are (the read-along reuse table, a chapters or read-along run
             continued, chapters an earlier run found; bridge#159). The scheduler learns local and remote rates

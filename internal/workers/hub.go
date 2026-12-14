@@ -213,7 +213,14 @@ func (h *Hub) Authenticate(ctx context.Context, token string) (int64, error) {
 		return 0, err
 	}
 	h.mu.Lock()
-	h.liveLocked(w.ID).name = w.Name
+	l := h.liveLocked(w.ID)
+	l.name = w.Name
+	if l.model == "" {
+		// A worker greeted before this Bridge started says no hello again (it
+		// says one only after a refusal or a protocol change): its model is the
+		// one its last hello stored, or ConnectedModels would never name it.
+		l.model = w.Model
+	}
 	h.mu.Unlock()
 	return w.ID, nil
 }
