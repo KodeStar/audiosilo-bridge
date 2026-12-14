@@ -226,6 +226,26 @@ func TestRealEbookRemovesTheNarrationEbook(t *testing.T) {
 	}
 }
 
+// A .audiosilo that is a link (swapped in after the map's write) is never
+// followed: the EPUB in the folder it points at stays.
+func TestRemoveNarrationEbookRefusesALinkedFolder(t *testing.T) {
+	t.Parallel()
+	hr := readalongHarness(t)
+	book := filepath.Join(t.TempDir(), "Book")
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	mustWrite(t, filepath.Join(elsewhere, narrationEbookName), "keep me")
+	if err := os.MkdirAll(book, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(book, AttachDir)); err != nil {
+		t.Fatal(err)
+	}
+	hr.h.removeNarrationEbook(&run{place: place{full: book, dir: book}, rel: "Book"})
+	if raw, err := os.ReadFile(filepath.Join(elsewhere, narrationEbookName)); err != nil || string(raw) != "keep me" {
+		t.Fatalf("the linked folder's EPUB: %q %v", raw, err)
+	}
+}
+
 // retention_days 0: a done generate job of a book the server makes a narration
 // read-along for next keeps its transcripts for that job; one of a book with a
 // real ebook (no read-along follows) deletes them as it ends.

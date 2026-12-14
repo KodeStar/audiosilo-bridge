@@ -225,8 +225,10 @@ in PACKAGES.md.
   and writable refuses a new write job (a resumed one parks and waits). Today the
   book writer is `generate` (its three jobs): `characters.json`, `recaps.json`,
   `description.json` (Phase 1c), `chapters.json` (Phase 1d), `readalong.json` (Phase
-  3c-1) and `bridge.json` in the book's `.audiosilo/` (a single-file book's prefixed
-  `<stem>.`). `librivox.fetch` (LibriVox L6) writes whole new book folders: its own
+  3c-1), `readalong.epub` (Phase 3d-1, the EPUB made from the narration; the one
+  file a job removes outright rather than to the trash: the Bridge's own, regular
+  files only, once a real ebook's map replaces it) and `bridge.json` in the book's
+  `.audiosilo/` (a single-file book's prefixed `<stem>.`). `librivox.fetch` (LibriVox L6) writes whole new book folders: its own
   dot staging folder beside the destination (removed outright on a cancel or a
   failure, or by the sweep once abandoned: it holds only the job's own downloads;
   a staging-named folder no state knows goes only while it holds nothing else,

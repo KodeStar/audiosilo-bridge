@@ -734,10 +734,14 @@ func sameFile(p, sum string) bool {
 // removeNarrationEbook deletes the EPUB made from the narration from the book's
 // .audiosilo/ once a map of its real ebook is written there (best effort: the
 // server's index reads the real ebook either way). Only a regular file goes,
-// through a root on the folder, never a link's target.
+// through a root on the folder (a real folder, never a link: os.OpenRoot would
+// follow one), never a link's target.
 func (h *Handler) removeNarrationEbook(r *run) {
 	adir := filepath.Join(r.place.dir, AttachDir)
 	name := r.place.prefix + narrationEbookName
+	if info, err := os.Lstat(adir); err != nil || !info.IsDir() {
+		return
+	}
 	root, err := os.OpenRoot(adir)
 	if err != nil {
 		return

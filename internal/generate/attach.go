@@ -251,7 +251,8 @@ type attachFile struct {
 // writeAttachFiles writes files into dir/.audiosilo/. The folder is made 0755 if
 // missing and refused when it is a link or not a folder; each file goes to a temp
 // file inside it, 0644, then is renamed into place, so the server never reads half
-// a file. Only the known JSON names are ever written there.
+// a file. Only the known names are ever written there (the JSON files, and
+// since Phase 3d the EPUB made from the narration).
 func writeAttachFiles(dir, prefix string, files []attachFile) error {
 	adir, err := attachFolder(dir)
 	if err != nil {
