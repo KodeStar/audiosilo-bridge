@@ -7,10 +7,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/jobs"
+	"github.com/kodestar/audiosilo-bridge/internal/link"
 	"github.com/kodestar/audiosilo-bridge/internal/pipeline"
 	"github.com/kodestar/audiosilo-bridge/internal/scratch"
 	"github.com/kodestar/audiosilo-bridge/internal/state"
@@ -99,6 +101,7 @@ func (h *Handler) purgeEnded(ctx context.Context, job jobs.Job, bookID int64) er
 // job ended at least retention ago and that wasn't swept yet (one the engine
 // holds is left for the next sweep), and returns how many it swept.
 func (h *Handler) SweepTranscripts(ctx context.Context, retention time.Duration) (int, error) {
+	defer h.transcriptsChanged()
 	books, err := h.o.DB.UnsweptGenerateBooks(ctx, h.now().Add(-retention))
 	if err != nil {
 		return 0, err
@@ -122,6 +125,33 @@ func (h *Handler) SweepTranscripts(ctx context.Context, retention time.Duration)
 		}
 	}
 	return n, errors.Join(errs...)
+}
+
+// maxHeldPath is the longest book path the server takes in the held list.
+const maxHeldPath = 4096
+
+// HeldTranscripts are the books whose transcripts the retention keeps, each with
+// when they go (its last job's end + transcripts.retention_days): the finished
+// audio runs the sweep would delete later (Phase 3d, the server's read-along
+// estimate). At most link.MaxHeldTranscripts, the latest to go first.
+func (h *Handler) HeldTranscripts(ctx context.Context) ([]link.HeldTranscript, error) {
+	keep := time.Duration(h.o.RetentionDays) * 24 * time.Hour
+	rows, err := h.o.DB.HeldTranscripts(ctx, h.now().Add(-keep))
+	if err != nil {
+		return nil, err
+	}
+	out := []link.HeldTranscript{}
+	for _, row := range rows {
+		if !finished(row.State, row.Status) || len(row.RelPath) > maxHeldPath || row.RelPath == "" {
+			continue
+		}
+		out = append(out, link.HeldTranscript{LibraryID: row.LibraryID, Path: row.RelPath, Until: row.EndedAt.Add(keep)})
+	}
+	if len(out) > link.MaxHeldTranscripts {
+		slices.SortStableFunc(out, func(a, b link.HeldTranscript) int { return b.Until.Compare(a.Until) })
+		out = out[:link.MaxHeldTranscripts]
+	}
+	return out, nil
 }
 
 // fromKeptTranscript starts a fresh generate or chapters job after ASR. The

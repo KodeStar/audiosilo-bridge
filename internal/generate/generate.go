@@ -109,6 +109,10 @@ type Options struct {
 	// connected workers' models, so a kept transcript made under others is not
 	// reused (nil, or a blank field before the engine has started: nothing is).
 	ASR func() pipeline.ASRSettings
+	// TranscriptsChanged is told when the transcripts held may have changed (a
+	// job ended, a sweep, a book moved), so the server's list (PUT
+	// /bridge/transcripts, Phase 3d) is sent again. nil: nothing is told.
+	TranscriptsChanged func()
 	// ContribCredential reports why no GitHub token resolves (contribute=issue
 	// needs one): nil when one does, else contrib.ErrNoCredential or
 	// contrib.ErrSignInUnrefreshed. A nil func counts as one resolving.
@@ -881,11 +885,29 @@ func (h *Handler) end(ctx context.Context, r *run, res any, err error) (any, err
 		// The engine made (or took up) the book, so it is up: the transcripts of
 		// a book whose retention is 0 days go now.
 		endCtx := context.WithoutCancel(ctx)
-		if h.release(endCtx, r.job, r.bookID, err != nil) {
+		// A done generate or chapters job of a book the server makes a read-along
+		// for from the narration next (Phase 3d's chain) leaves the transcripts to
+		// that job, whose end purges them.
+		if h.release(endCtx, r.job, r.bookID, err != nil) && (err != nil || !r.readalongFollows()) {
 			h.purgeAtEnd(endCtx, r.job, r.bookID)
 		}
+		h.transcriptsChanged()
 	}
 	return res, err
+}
+
+// readalongFollows reports a generate or chapters job whose book the server
+// chains a narration read-along to when it ends done: no ebook of its own, its
+// library's option on (the server checks again as it queues it).
+func (r *run) readalongFollows() bool {
+	return (r.job.Kind == Kind || r.job.Kind == ChaptersKind) && r.info != nil && r.info.ReadalongFromNarration && !hasRealEbook(r.info)
+}
+
+// transcriptsChanged tells Options.TranscriptsChanged.
+func (h *Handler) transcriptsChanged() {
+	if h.o.TranscriptsChanged != nil {
+		h.o.TranscriptsChanged()
+	}
 }
 
 // Abandon is the jobs runner telling the handler it ended a job without running
@@ -2289,6 +2311,7 @@ func (h *Handler) adoptMove(ctx context.Context, r *run, record bool) error {
 		return errors.New("the moved book leaves the library's folder")
 	}
 	h.o.Log.Info("generate: the book moved", "job", r.job.ID, "from", r.rel, "to", rel)
+	defer h.transcriptsChanged()
 	r.jobPath, r.rel, r.place, r.files = cur, rel, p, book.Files
 	if book.Info != nil {
 		r.info = book.Info

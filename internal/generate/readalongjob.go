@@ -2,17 +2,21 @@ package generate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
 	"github.com/kodestar/audiosilo-bridge/internal/jobs"
+	"github.com/kodestar/audiosilo-bridge/internal/link"
 	"github.com/kodestar/audiosilo-bridge/internal/mapping"
 	"github.com/kodestar/audiosilo-bridge/internal/metaops"
 	"github.com/kodestar/audiosilo-bridge/internal/pipeline"
@@ -36,6 +40,10 @@ const ReadalongKind = "readalong.align"
 // readalongName is the map's file in .audiosilo/.
 const readalongName = "readalong.json"
 
+// narrationEbookName is the EPUB made from the narration in .audiosilo/ (Phase
+// 3d), written before the map that names it.
+const narrationEbookName = "readalong.epub"
+
 // minReadalongCoverage is the share of the text that must line up for a map to be
 // written (decision 14): less is another edition, or another book.
 const minReadalongCoverage = 0.50
@@ -45,6 +53,10 @@ const (
 	errNoReadalongEbook   describeFailure = "this book has no ebook"
 	errEbookChanged       describeFailure = "the ebook changed while aligning; run it again"
 	errReadalongGenerated describeFailure = "A generate job is working on this book; make the read-along once it has finished."
+	// Phase 3d: the narration read-along's ends that write nothing.
+	errEbookArrived    describeFailure = "This book has an ebook now; make the read-along again."
+	errNarrationOff    describeFailure = "Read-along from the narration was turned off for this book's library; nothing was written."
+	errNarrationPurged describeFailure = "The ebook made from the narration is gone (its transcripts were cleared); run it again."
 )
 
 // errNoMatch is a map whose text coverage is under minReadalongCoverage. The
@@ -92,6 +104,9 @@ type ReadalongResult struct {
 	Transcribed bool               `json:"transcribed"`
 	EbookSHA256 string             `json:"ebook_sha256"`
 	Warning     string             `json:"warning,omitempty"`
+	// FromNarration: the map is of an EPUB made from the narration (Phase 3d),
+	// written beside it as readalong.epub.
+	FromNarration bool `json:"from_narration,omitempty"`
 }
 
 // Run checks the book as a generate job does (strictly: its library mapped and
@@ -120,11 +135,31 @@ func (c *ReadalongJob) Run(ctx context.Context, job jobs.Job, rep *jobs.Reporter
 	return h.runEngineBook(ctx, eng, r, mapped, resumed, nil)
 }
 
+// narrationMode reports whether the run makes the read-along from the narration
+// (Phase 3d): the book has no ebook of its own (none, or only the one made from
+// the narration, which is made again) and its library's option is on.
+func (r *run) narrationMode() bool {
+	return r.info != nil && r.info.ReadalongFromNarration && (!hasRealEbook(r.info) || r.info.Ebook.FromNarration())
+}
+
+// hasRealEbook reports a book whose ebook is its own, not one made from the
+// narration (decision 4: a real ebook always wins).
+func hasRealEbook(info *link.BookInfo) bool {
+	return info != nil && info.Ebook != nil && strings.TrimSpace(info.Ebook.Path) != "" && !info.Ebook.FromNarration()
+}
+
 // readalongEbook is the book's ebook as the server names it, through the checked
 // mapping: its path on the Bridge, a regular file of at most
-// readalong.MaxEbookBytes. errNoReadalongEbook when the server names none.
+// readalong.MaxEbookBytes. errNoReadalongEbook when the server names none of the
+// book's own (errNarrationOff for only one made from the narration, with the
+// option off).
 func (r *run) readalongEbook() (string, error) {
-	if r.info == nil || r.info.Ebook == nil || strings.TrimSpace(r.info.Ebook.Path) == "" {
+	if !hasRealEbook(r.info) {
+		if r.info != nil && r.info.Ebook.FromNarration() {
+			// Its only ebook is the one made from the narration, and the option
+			// that made it is off now (Q1: off stops new writes only).
+			return "", errNarrationOff
+		}
 		return "", errNoReadalongEbook
 	}
 	full, err := mapping.SafeJoin(r.mount, r.info.Ebook.Path)
@@ -155,13 +190,33 @@ func (h *Handler) readalongRequest(r *run, ebook string) pipeline.ReadalongReque
 	return req
 }
 
+// narrationRequest is a narration run's request: no ebook, the book's identity
+// and chapters as the server holds them, and the EPUB's name where the job
+// writes it.
+func (h *Handler) narrationRequest(r *run) pipeline.ReadalongRequest {
+	req := h.readalongRequest(r, "")
+	n := &pipeline.NarrationRequest{Title: r.info.Title, Authors: r.info.Authors, Narrators: r.info.Narrators,
+		File: r.place.prefix + narrationEbookName}
+	for _, c := range r.info.Chapters {
+		n.Chapters = append(n.Chapters, pipeline.NarrationChapter{Title: c.Title, Start: c.Start})
+	}
+	req.Narration = n
+	return req
+}
+
 // writeReadalongRequest writes the run's request into the engine book's work dir.
 func (h *Handler) writeReadalongRequest(r *run, workDir string) error {
-	ebook, err := r.readalongEbook()
-	if err != nil {
-		return err
+	var req pipeline.ReadalongRequest
+	if r.narrationMode() {
+		req = h.narrationRequest(r)
+	} else {
+		ebook, err := r.readalongEbook()
+		if err != nil {
+			return err
+		}
+		req = h.readalongRequest(r, ebook)
 	}
-	if err := pipeline.WriteReadalongRequest(workDir, h.readalongRequest(r, ebook)); err != nil {
+	if err := pipeline.WriteReadalongRequest(workDir, req); err != nil {
 		return fmt.Errorf("could not hand the engine the read-along request: %w", err)
 	}
 	r.readalongAsked = true
@@ -335,12 +390,14 @@ func (h *Handler) prepareContinue(ctx context.Context, b store.Book, to state.St
 // cleared for a new book (goal readalong, no series: nothing a later volume
 // carries on from).
 func (h *Handler) createReadalong(ctx context.Context, eng Engine, r *run) error {
-	ebook, err := r.readalongEbook()
-	if err != nil {
-		return err
-	}
-	if err := readalong.CheckEPUB(ebook); err != nil {
-		return pipeline.ReadalongEbookErr(err)
+	if !r.narrationMode() {
+		ebook, err := r.readalongEbook()
+		if err != nil {
+			return err
+		}
+		if err := readalong.CheckEPUB(ebook); err != nil {
+			return pipeline.ReadalongEbookErr(err)
+		}
 	}
 	// The map's times are the server's file lengths (decision 10): one it doesn't
 	// know would fail the alignment only after the whole transcription.
@@ -574,7 +631,17 @@ func (h *Handler) finishReadalong(ctx context.Context, r *run, b store.Book) (an
 	if len(raw) > readalong.MaxMapBytes {
 		return nil, readalong.ErrMapTooBig
 	}
-	if err := checkEbookUnchanged(r, m.Ebook.SHA256); err != nil {
+	req, err := pipeline.ReadReadalongRequest(b.WorkDir)
+	if err != nil {
+		return nil, fmt.Errorf("the engine kept no read-along request for the book: %w", err)
+	}
+	narrated := req.Narration != nil
+	var epub []byte
+	if narrated {
+		if epub, err = h.narrationStill(ctx, r, b, m.Ebook.SHA256); err != nil {
+			return nil, err
+		}
+	} else if err := checkEbookUnchanged(r, m.Ebook.SHA256); err != nil {
 		return nil, err
 	}
 	extra := map[string]any{"stage": string(state.Done), "source": r.source}
@@ -583,22 +650,104 @@ func (h *Handler) finishReadalong(ctx context.Context, r *run, b store.Book) (an
 		wait:     true,
 		record:   true,
 		progress: jobs.Progress{Step: stepWriting, Code: jobs.SaySavingReadalong, Extra: extra},
-		files: func(place) ([]attachFile, error) {
-			return []attachFile{{readalongName, raw}}, nil
+		files: func(p place) ([]attachFile, error) {
+			if !narrated {
+				return []attachFile{{readalongName, raw}}, nil
+			}
+			// The EPUB first (the map names it), and only when the one there isn't
+			// these bytes already: an unchanged file keeps its time, and a reader's
+			// sync by its digest keeps its place.
+			ebook := epub
+			if sameFile(filepath.Join(p.dir, AttachDir, p.prefix+narrationEbookName), m.Ebook.SHA256) {
+				ebook = nil
+			}
+			return []attachFile{{narrationEbookName, ebook}, {readalongName, raw}}, nil
 		},
 	})
 	if err != nil {
 		return nil, err
 	}
-	h.o.Log.Info("readalong: wrote the book's read-along", "job", r.job.ID, "path", r.rel, "coverage", m.Coverage.Text)
+	h.o.Log.Info("readalong: wrote the book's read-along", "job", r.job.ID, "path", r.rel, "coverage", m.Coverage.Text,
+		"from_narration", narrated)
+	if !narrated {
+		// The real ebook's map is there: the EPUB made from the narration before it
+		// came is no read-along's any more (Q2).
+		h.removeNarrationEbook(r)
+	}
 	r.rep.Progress(jobs.Progress{Step: stepRescanning, Code: jobs.SayRescanIt, Extra: extra})
 	h.rescan(ctx, r)
-	res := ReadalongResult{LibraryID: r.lib.ID, Path: r.rel, File: r.place.prefix + readalongName, Coverage: m.Coverage,
+	res := ReadalongResult{LibraryID: r.lib.ID, Path: r.rel, File: r.place.prefix + readalongName, FromNarration: narrated, Coverage: m.Coverage,
 		Sections: len(m.Sections), Spans: m.Spans(), AudioGaps: len(m.AudioGaps), EbookSHA256: m.Ebook.SHA256,
 		Transcribed: h.transcribedForJob(ctx, r, b.ID), HealWindows: rep.HealWindows, Warning: rep.Warning}
 	h.doneJobs.Add(1)
 	r.rep.Progress(jobs.Progress{Step: string(state.Done), Code: jobs.SayFinished, Done: 1, Total: 1, Extra: extra})
 	return res, nil
+}
+
+// narrationStill re-reads the book's facts before a narration read-along is
+// written: a real ebook that came meanwhile, or the library's option turned off,
+// ends the job writing nothing. It returns the EPUB the engine made, whose digest
+// the map names (gone: the retention cleared it during a park).
+func (h *Handler) narrationStill(ctx context.Context, r *run, b store.Book, sum string) ([]byte, error) {
+	book, err := h.fetchBook(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case hasRealEbook(book.Info):
+		return nil, errEbookArrived
+	case book.Info == nil || !book.Info.ReadalongFromNarration:
+		return nil, errNarrationOff
+	}
+	raw, err := os.ReadFile(filepath.Join(b.WorkDir, readalong.NarrationPath)) //nolint:gosec // the engine book's work dir
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, errNarrationPurged
+	} else if err != nil {
+		return nil, fmt.Errorf("the ebook made from the narration can't be read: %w", err)
+	}
+	if got := sha256.Sum256(raw); hex.EncodeToString(got[:]) != sum {
+		return nil, errNarrationPurged
+	}
+	return raw, nil
+}
+
+// sameFile reports a regular file (never a link) at p whose sha256 is sum.
+func sameFile(p, sum string) bool {
+	info, err := os.Lstat(p)
+	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	_, got, err := fsutil.FileSHA256(p)
+	return err == nil && got == sum
+}
+
+// removeNarrationEbook deletes the EPUB made from the narration from the book's
+// .audiosilo/ once a map of its real ebook is written there (best effort: the
+// server's index reads the real ebook either way). Only a regular file goes,
+// through a root on the folder, never a link's target.
+func (h *Handler) removeNarrationEbook(r *run) {
+	adir := filepath.Join(r.place.dir, AttachDir)
+	name := r.place.prefix + narrationEbookName
+	root, err := os.OpenRoot(adir)
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	info, err := root.Lstat(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return
+	}
+	if err == nil && !info.Mode().IsRegular() {
+		err = errors.New("not a regular file")
+	}
+	if err == nil {
+		err = root.Remove(name)
+	}
+	if err != nil {
+		h.o.Log.Warn("readalong: could not remove the ebook made from the narration", "job", r.job.ID, "path", r.rel, "err", err)
+		return
+	}
+	h.o.Log.Info("readalong: removed the ebook made from the narration; the book has its own", "job", r.job.ID, "path", r.rel)
 }
 
 // checkEbookUnchanged fails the job when the book's ebook (where the server has

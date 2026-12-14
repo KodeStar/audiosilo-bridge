@@ -154,6 +154,7 @@ internal/
   chapterdetect/ (Phase 1d: chapters from the narration; pure, imported by pipeline)
   epubcfi/ readalong/ (Phase 3c-1: foliate's CFIs in Go; the read-along aligner, map
                        writer and heal/snap planning; pure, imported by pipeline)
+  narration/ (Phase 3d-1: the byte-deterministic EPUB made from the transcript; a leaf)
   -- Phase 4a: Audible (from audiosilo-manager, with its history) --
   audible/    the Audible client: PKCE sign-in (paste-back), register, deregister,
               signed library + lastpositions, license, resumable capped download,

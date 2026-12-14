@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -421,6 +422,51 @@ func (db *DB) UnsweptGenerateBooks(ctx context.Context, cutoff time.Time) ([]Swe
 			return nil, err
 		}
 		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
+// HeldTranscript is an engine book whose transcripts the retention keeps: the
+// server's book (the latest job's mapping) and when that job ended.
+type HeldTranscript struct {
+	LibraryID int64
+	RelPath   string
+	EndedAt   time.Time
+	State     string
+	Status    string
+}
+
+// HeldTranscripts returns the audio engine books UnsweptGenerateBooks would sweep
+// only after cutoff: every job ended, the last after cutoff, not swept yet (the
+// list the server's read-along estimate reads, Phase 3d). The caller keeps the
+// finished ones. An ebook run holds no transcript of the narration.
+func (db *DB) HeldTranscripts(ctx context.Context, cutoff time.Time) ([]HeldTranscript, error) {
+	rows, err := db.sql.QueryContext(ctx,
+		`SELECT g.library_id, g.rel_path, e.last, b.state, b.status
+		   FROM (SELECT book_id, MAX(ended_at) AS last FROM generate_books
+		          WHERE book_id IS NOT NULL AND swept_at = ''
+		          GROUP BY book_id HAVING MIN(ended_at) != '' AND MAX(ended_at) > ?) e
+		   JOIN books b ON b.id = e.book_id
+		   JOIN generate_books g ON g.server_job_id = (
+		        SELECT server_job_id FROM generate_books WHERE book_id = e.book_id
+		         ORDER BY ended_at DESC, server_job_id DESC LIMIT 1)
+		  WHERE b.kind = 'audio'
+		  ORDER BY g.library_id, g.rel_path`, timestamp(cutoff))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []HeldTranscript
+	for rows.Next() {
+		var h HeldTranscript
+		var ended string
+		if err := rows.Scan(&h.LibraryID, &h.RelPath, &ended, &h.State, &h.Status); err != nil {
+			return nil, err
+		}
+		if h.EndedAt, err = time.Parse(timeLayout, ended); err != nil {
+			return nil, fmt.Errorf("generate_books.ended_at %q: %w", ended, err)
+		}
+		out = append(out, h)
 	}
 	return out, rows.Err()
 }

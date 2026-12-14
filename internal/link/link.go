@@ -108,6 +108,10 @@ type Status struct {
 	Setup *Setup `json:"setup,omitempty"`
 	// InternetReachable is absent before outbound work or negotiation.
 	InternetReachable *bool `json:"internet_reachable,omitempty"`
+	// ReadalongNarration: this Bridge makes a read-along from the narration of a
+	// book with no ebook (Phase 3d; the server's GET /server lists it in
+	// bridge.features). Sent only once a reply accepts it, as the blocks above.
+	ReadalongNarration bool `json:"readalong_narration,omitempty"`
 }
 
 // Optional protocol features named in the heartbeat reply's accepts.
@@ -115,6 +119,8 @@ const (
 	AcceptSetup             = "setup"
 	AcceptInternetReachable = "internet_reachable"
 	AcceptClaimMinPriority  = "claim_min_priority"
+	// AcceptReadalongNarration names Status.ReadalongNarration (Phase 3d).
+	AcceptReadalongNarration = "readalong_narration"
 )
 
 // Setup is the Bridge's setup checklist: what is done, what is left, whether it
@@ -281,15 +287,40 @@ type BookInfo struct {
 	WorkID      string   `json:"work_id"`
 	// Ebook is the book's ebook as the server indexed it (the reader's, the one a
 	// readalong.align job aligns; Phase 3c), nil when it has none or the server is
-	// older.
+	// older. Since Phase 3d it may be the one this Bridge made from the narration
+	// (Source EbookSourceTranscript); a real ebook always wins.
 	Ebook *Ebook `json:"ebook,omitempty"`
+	// ReadalongFromNarration is the library's option (Phase 3d): a book with no
+	// real ebook gets its read-along from the narration. Read live at every job
+	// start (false from an older server: no narration build).
+	ReadalongFromNarration bool `json:"readalong_from_narration,omitempty"`
+	// Chapters are the book's effective chapters as the player gets them, Start
+	// in whole-book seconds (Phase 3d; none from an older server).
+	Chapters []BookChapter `json:"chapters,omitempty"`
 }
 
-// Ebook is a book's ebook: its path relative to the library root and its size.
-type Ebook struct {
-	Path string `json:"path"`
-	Size int64  `json:"size"`
+// BookChapter is one of a book's chapters: its title and where it starts in the
+// whole book, in seconds.
+type BookChapter struct {
+	Title string  `json:"title"`
+	Start float64 `json:"start"`
 }
+
+// EbookSourceTranscript is Ebook.Source for the EPUB a Bridge made from the
+// narration (Phase 3d).
+const EbookSourceTranscript = "transcript"
+
+// Ebook is a book's ebook: its path relative to the library root and its size.
+// Source is EbookSourceTranscript for one made from the narration, "" for a
+// real one.
+type Ebook struct {
+	Path   string `json:"path"`
+	Size   int64  `json:"size"`
+	Source string `json:"source,omitempty"`
+}
+
+// FromNarration reports an ebook made from the narration (nil: none).
+func (e *Ebook) FromNarration() bool { return e != nil && e.Source == EbookSourceTranscript }
 
 // Attachments says which of a book's .audiosilo/ files the server indexed after
 // an attachments rescan.
@@ -304,6 +335,9 @@ type Attachments struct {
 	// Readalong: readalong.json, a read-along map whose head checked (Phase 3c; an
 	// older server sends none).
 	Readalong bool `json:"readalong"`
+	// NarrationEbook: readalong.epub, a readable EPUB made from the narration
+	// (Phase 3d; an older server sends none).
+	NarrationEbook bool `json:"narration_ebook"`
 }
 
 // LibraryBook is one book of a library's paged listing (GET
@@ -673,6 +707,36 @@ func (c *Client) RescanAttachments(ctx context.Context, libraryID int64, path st
 }
 
 // do makes a call whose caller only needs its decoded answer or error.
+// HeldTranscript is a book whose transcripts this Bridge keeps until Until
+// (Phase 3d): a read-along from the narration made before then needs no new
+// speech recognition.
+type HeldTranscript struct {
+	LibraryID int64
+	Path      string
+	Until     time.Time
+}
+
+// MaxHeldTranscripts bounds PutTranscripts' list (the server refuses more).
+const MaxHeldTranscripts = 20000
+
+// PutTranscripts replaces the server's list of the books whose transcripts this
+// Bridge keeps (PUT /bridge/transcripts, until in UTC to the second): the
+// estimate's hint, never the job's truth.
+func (c *Client) PutTranscripts(ctx context.Context, books []HeldTranscript) error {
+	type row struct {
+		LibraryID int64  `json:"library_id"`
+		Path      string `json:"path"`
+		Until     string `json:"until"`
+	}
+	rows := make([]row, 0, len(books))
+	for _, b := range books {
+		rows = append(rows, row{LibraryID: b.LibraryID, Path: b.Path, Until: b.Until.UTC().Format(time.RFC3339)})
+	}
+	return c.do(ctx, http.MethodPut, "/api/v1/bridge/transcripts", nil, struct {
+		Books []row `json:"books"`
+	}{rows}, nil)
+}
+
 func (c *Client) do(ctx context.Context, method, path string, q url.Values, body, out any) error {
 	_, err := c.doStatus(ctx, method, path, q, body, out)
 	return err

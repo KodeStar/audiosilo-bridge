@@ -19,6 +19,7 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/link"
 	"github.com/kodestar/audiosilo-bridge/internal/metaops"
+	"github.com/kodestar/audiosilo-bridge/internal/narration"
 	"github.com/kodestar/audiosilo-bridge/internal/pipeline"
 	"github.com/kodestar/audiosilo-bridge/internal/readalong"
 	"github.com/kodestar/audiosilo-bridge/internal/scheduler"
@@ -66,13 +67,27 @@ func writeAlignedMap(t *testing.T, b store.Book, coverage float64) {
 		t.Errorf("no read-along request in the work dir: %v", err)
 		return
 	}
-	ebook, err := os.ReadFile(req.Ebook)
+	var ebook []byte
+	file := filepath.Base(req.Ebook)
+	if req.Narration != nil {
+		// Phase 3d: the stage made the EPUB from the narration.
+		ebook, _, err = narration.Build(narration.Book{Title: req.Narration.Title, Words: []narration.Word{{W: "Hello.", Start: 1, End: 2}}})
+		if err == nil {
+			err = os.MkdirAll(filepath.Join(b.WorkDir, readalong.WorkDir), 0o750)
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(b.WorkDir, readalong.NarrationPath), ebook, 0o600)
+		}
+		file = req.Narration.File
+	} else {
+		ebook, err = os.ReadFile(req.Ebook)
+	}
 	if err != nil {
 		t.Errorf("the request's ebook: %v", err)
 		return
 	}
 	sum := sha256.Sum256(ebook)
-	m := readalong.Map{Format: readalong.Format, Ebook: readalong.MapEbook{File: filepath.Base(req.Ebook), SHA256: hex.EncodeToString(sum[:])},
+	m := readalong.Map{Format: readalong.Format, Ebook: readalong.MapEbook{File: file, SHA256: hex.EncodeToString(sum[:])},
 		Granularity: "sentence", Generator: readalong.MapGenerator{Name: "audiosilo-bridge", Version: req.Version, Aligner: readalong.AlignerName, ASR: "fake"},
 		GeneratedAt: "2026-10-29T12:00:00Z", Coverage: readalong.Coverage{Text: coverage, Audio: 0.9},
 		Sections:  []readalong.MapSection{{Href: "a.xhtml", Spans: []readalong.MapSpan{{CFI: "epubcfi(/6/2!/4/2,/1:0,/1:5)", Start: 1, End: 2}}}},

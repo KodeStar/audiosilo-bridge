@@ -39,16 +39,29 @@ type setupServer struct {
 	claimPriority  bool
 	internet       bool
 	refuseInternet bool
-	failAt         map[int]int
-	mu             sync.Mutex
-	beats          []map[string]json.RawMessage
-	codes          []int
+	// narration lists readalong_narration in accepts; refuseNarration answers
+	// a beat carrying it 400 (a server that lists it but can't read it).
+	narration, refuseNarration bool
+	failAt                     map[int]int
+	// transcripts are the PUT /bridge/transcripts bodies.
+	transcripts []string
+	mu          sync.Mutex
+	beats       []map[string]json.RawMessage
+	codes       []int
 }
 
 func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/bridge/pair" {
 		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, `{"token":"tok","server_id":"srv-1","server_name":"Home"}`)
+		return
+	}
+	if r.Method == http.MethodPut && r.URL.Path == "/api/v1/bridge/transcripts" {
+		raw, _ := io.ReadAll(r.Body)
+		f.mu.Lock()
+		f.transcripts = append(f.transcripts, string(raw))
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if r.URL.Path != "/api/v1/bridge/status" {
@@ -59,7 +72,8 @@ func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	_, hasSetup := body["setup"]
 	code := http.StatusOK
-	if hasSetup && f.kind != "new" || body["internet_reachable"] != nil && f.refuseInternet {
+	if hasSetup && f.kind != "new" || body["internet_reachable"] != nil && f.refuseInternet ||
+		body["readalong_narration"] != nil && f.refuseNarration {
 		code = http.StatusBadRequest
 	}
 	f.mu.Lock()
@@ -84,6 +98,9 @@ func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if claimPriority {
 		reply.Accepts = append(reply.Accepts, link.AcceptClaimMinPriority)
+	}
+	if f.narration {
+		reply.Accepts = append(reply.Accepts, link.AcceptReadalongNarration)
 	}
 	_ = json.NewEncoder(w).Encode(reply)
 }
@@ -913,4 +930,112 @@ func TestHeartbeatRefusalHoursEndApart(t *testing.T) {
 	if !setupOn || internetOn {
 		t.Fatalf("accepts setup %t, internet_reachable %t, want only setup", setupOn, internetOn)
 	}
+}
+
+// narrationSent reports, per beat, whether it said readalong_narration.
+func (f *setupServer) narrationSent() (got []bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, b := range f.beats {
+		got = append(got, string(b["readalong_narration"]) == "true")
+	}
+	return got
+}
+
+// Phase 3d: readalong_narration goes only to a server whose reply accepts it
+// (an older one refuses a field it doesn't know), and one that refuses it
+// anyway holds it off for the hour while setup still goes.
+func TestHeartbeatReadalongNarration(t *testing.T) {
+	t.Run("an older server never hears it", func(t *testing.T) {
+		f := &setupServer{kind: "new"}
+		b, ctx := pairedBridge(t, f)
+		b.beat(ctx)
+		b.beat(ctx)
+		if got := f.narrationSent(); slices.Contains(got, true) {
+			t.Fatalf("readalong_narration sent %v", got)
+		}
+	})
+	t.Run("sent once accepted", func(t *testing.T) {
+		f := &setupServer{kind: "new", narration: true}
+		b, ctx := pairedBridge(t, f)
+		b.beat(ctx) // accepts listed: the kick sends it at once
+		if !drainKick(b) {
+			t.Fatal("no kick for the newly accepted field")
+		}
+		b.beat(ctx)
+		if got := f.narrationSent(); !slices.Equal(got, []bool{false, true}) {
+			t.Fatalf("readalong_narration sent %v", got)
+		}
+	})
+	t.Run("refused alone", func(t *testing.T) {
+		f := &setupServer{kind: "new", narration: true, refuseNarration: true}
+		b, ctx := pairedBridge(t, f)
+		b.beat(ctx)
+		drainKick(b)
+		b.beat(ctx) // setup and narration: 400; without setup: 400; without narration: taken
+		b.beat(ctx)
+		with, codes := f.sent()
+		if got := f.narrationSent(); !slices.Equal(got, []bool{false, true, true, false, false}) ||
+			!slices.Equal(with, []bool{false, true, false, true, true}) || !slices.Equal(codes, []int{200, 400, 400, 200, 200}) {
+			t.Fatalf("narration %v, setup %v, codes %v", got, with, codes)
+		}
+		b.mu.Lock()
+		narrationAt, setupAt, accepts := b.narrationRefusedAt, b.setupRefusedAt, b.acceptsNarration
+		b.mu.Unlock()
+		if narrationAt.IsZero() || !setupAt.IsZero() || accepts {
+			t.Fatalf("narration refused at %v, setup refused at %v, accepts narration %t", narrationAt, setupAt, accepts)
+		}
+	})
+}
+
+// Phase 3d: the kept transcripts go to a server once it accepts
+// readalong_narration (the beat that first hears it), and again after a change;
+// never to one that doesn't.
+func TestReportTranscripts(t *testing.T) {
+	seed := func(t *testing.T, b *Bridge) {
+		t.Helper()
+		ctx := context.Background()
+		bk, err := b.db.CreateBook(ctx, store.NewBook{SourcePath: "/lib/A/Book", WorkDir: "/w/a", Title: "Book", State: "done"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: 7, BookID: &bk.ID, LibraryID: 3, RelPath: "A/Book"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.db.EndGenerateBook(ctx, store.StopGuard{JobID: 7, Attempt: 1}, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sent := func(f *setupServer) []string {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return slices.Clone(f.transcripts)
+	}
+	t.Run("accepted", func(t *testing.T) {
+		f := &setupServer{kind: "new", narration: true}
+		b, ctx := pairedBridge(t, f)
+		b.transcriptsWait = time.Millisecond
+		seed(t, b)
+		b.beat(ctx)
+		waitFor(t, "the held transcripts", func() bool { return len(sent(f)) == 1 })
+		if got := sent(f)[0]; !strings.Contains(got, `"library_id":3,"path":"A/Book","until":"`) {
+			t.Fatalf("sent %s", got)
+		}
+		b.reportTranscripts()
+		waitFor(t, "the list again", func() bool { return len(sent(f)) == 2 })
+		b.bg.stop()
+	})
+	t.Run("not accepted", func(t *testing.T) {
+		f := &setupServer{kind: "new"}
+		b, ctx := pairedBridge(t, f)
+		b.transcriptsWait = time.Millisecond
+		seed(t, b)
+		b.beat(ctx)
+		b.reportTranscripts()
+		time.Sleep(50 * time.Millisecond)
+		b.bg.stop()
+		if got := sent(f); len(got) != 0 {
+			t.Fatalf("an older server got %v", got)
+		}
+	})
 }

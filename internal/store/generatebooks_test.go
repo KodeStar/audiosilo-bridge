@@ -837,3 +837,52 @@ func TestStopGuardIgnoresAFinishedClaimOfAnotherServer(t *testing.T) {
 		t.Fatal("a later attempt of the claim's own server and pairing, finished, is not taken for another claim")
 	}
 }
+
+// Phase 3d: the held transcripts are the unswept audio runs whose last job ended
+// after the cutoff, each under its latest job's book path; an open job, a swept
+// run, an expired one and an ebook run aren't.
+func TestHeldTranscripts(t *testing.T) {
+	db := open(t)
+	ctx := context.Background()
+	end := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	book := func(source, kind string, jobs ...int64) Book {
+		t.Helper()
+		nb := NewBook{SourcePath: source, WorkDir: "/w" + source, Title: "B", Kind: kind}
+		if kind == "ebook" {
+			nb.EbookPath = source + ".epub"
+		}
+		b, err := db.CreateBook(ctx, nb)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k, id := range jobs {
+			if err := db.PutGenerateBook(ctx, GenerateBook{ServerJobID: id, BookID: &b.ID, LibraryID: 1, RelPath: source[1:]}); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.EndGenerateBook(ctx, StopGuard{JobID: id, Attempt: 1}, end.Add(time.Duration(k)*time.Hour)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return b
+	}
+	moved := book("/A/Old", "audio", 1, 2)
+	if err := db.SetGenerateBookPath(ctx, 2, "A/New"); err != nil {
+		t.Fatal(err)
+	}
+	book("/B/Ebook", "ebook", 3)
+	swept := book("/C/Swept", "audio", 4)
+	if err := db.MarkGenerateBookSwept(ctx, swept.ID, end); err != nil {
+		t.Fatal(err)
+	}
+	open := book("/D/Open", "audio", 5)
+	if err := db.PutGenerateBook(ctx, GenerateBook{ServerJobID: 6, BookID: &open.ID, LibraryID: 1, RelPath: "D/Open"}); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.HeldTranscripts(ctx, end.Add(-time.Minute))
+	if err != nil || len(got) != 1 || got[0].RelPath != "A/New" || !got[0].EndedAt.Equal(end.Add(time.Hour)) || got[0].LibraryID != 1 {
+		t.Fatalf("held = %+v, %v (moved book %d)", got, err, moved.ID)
+	}
+	if got, _ := db.HeldTranscripts(ctx, end.Add(time.Hour)); len(got) != 0 {
+		t.Fatalf("an expired run is held: %+v", got)
+	}
+}
