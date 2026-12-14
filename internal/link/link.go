@@ -715,8 +715,12 @@ type HeldTranscript struct {
 	Until     time.Time
 }
 
-// MaxHeldTranscripts bounds PutTranscripts' list (the server refuses more).
-const MaxHeldTranscripts = 20000
+// MaxHeldTranscripts bounds PutTranscripts' list, and MaxHeldTranscriptsBytes
+// its body (the server refuses more, either way the whole list).
+const (
+	MaxHeldTranscripts      = 20000
+	MaxHeldTranscriptsBytes = 16 << 20
+)
 
 // PutTranscripts replaces the server's list of the books whose transcripts this
 // Bridge keeps (PUT /bridge/transcripts, until in UTC to the second): the

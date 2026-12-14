@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -335,6 +336,38 @@ func TestCheckEbookUnchangedNarrationEbookLeft(t *testing.T) {
 		if err := checkEbookUnchanged(r, "sum"); !errors.Is(err, errNoReadalongEbook) {
 			t.Fatalf("option %v: %v", on, err)
 		}
+	}
+}
+
+// The held list stays under the server's bounds, its rows and its body: past
+// either, the latest to go are kept.
+func TestCapHeld(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	held := func() []link.HeldTranscript {
+		return []link.HeldTranscript{
+			{LibraryID: 1, Path: "A", Until: at},
+			{LibraryID: 1, Path: "B & C", Until: at.Add(2 * time.Hour)},
+			{LibraryID: 1, Path: "D", Until: at.Add(time.Hour)},
+		}
+	}
+	paths := func(hs []link.HeldTranscript) []string {
+		var out []string
+		for _, h := range hs {
+			out = append(out, h.Path)
+		}
+		return out
+	}
+	if got := paths(capHeld(held(), 3, 1<<20)); !slices.Equal(got, []string{"A", "B & C", "D"}) {
+		t.Fatalf("within both bounds: %v", got)
+	}
+	if got := paths(capHeld(held(), 2, 1<<20)); !slices.Equal(got, []string{"B & C", "D"}) {
+		t.Fatalf("past the rows: %v", got)
+	}
+	// Room for the two latest rows only (JSON escapes the & in "B & C").
+	two := heldRowBytes("B & C") + heldRowBytes("D")
+	if got := paths(capHeld(held(), 3, two)); !slices.Equal(got, []string{"B & C", "D"}) {
+		t.Fatalf("past the bytes: %v", got)
 	}
 }
 

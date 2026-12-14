@@ -2,6 +2,7 @@ package generate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -229,12 +230,22 @@ func (h *Handler) SweepTranscripts(ctx context.Context, retention time.Duration)
 // maxHeldPath is the longest book path the server takes in the held list.
 const maxHeldPath = 4096
 
+// heldRowBytes bounds one row of PutTranscripts' body: the path as JSON encodes
+// it, and the rest of the row ({"library_id":<int64>,"path":,"until":"<RFC 3339
+// UTC>"},).
+func heldRowBytes(p string) int {
+	raw, _ := json.Marshal(p)
+	return len(raw) + 80
+}
+
 // HeldTranscripts are the books whose transcripts the retention keeps, each with
 // when they go (its last job's end + transcripts.retention_days): the finished
 // audio runs the sweep would delete later (Phase 3d, the server's read-along
 // estimate). Only books of the libraries the current link names (Options.
-// Libraries): a Bridge paired again never tells the new server another server's
-// library ids and paths. At most link.MaxHeldTranscripts, the latest to go first.
+// Libraries), by id alone: engine books keep no server identity, so a Bridge
+// paired again with a server whose library ids match the old one's still lists
+// that one's books there. At most link.MaxHeldTranscripts, in a body under
+// link.MaxHeldTranscriptsBytes, the latest to go first (capHeld).
 func (h *Handler) HeldTranscripts(ctx context.Context) ([]link.HeldTranscript, error) {
 	keep := time.Duration(h.o.RetentionDays) * 24 * time.Hour
 	rows, err := h.o.DB.HeldTranscripts(ctx, h.now().Add(-keep))
@@ -253,11 +264,30 @@ func (h *Handler) HeldTranscripts(ctx context.Context) ([]link.HeldTranscript, e
 		}
 		out = append(out, link.HeldTranscript{LibraryID: row.LibraryID, Path: row.RelPath, Until: row.EndedAt.Add(keep)})
 	}
-	if len(out) > link.MaxHeldTranscripts {
-		slices.SortStableFunc(out, func(a, b link.HeldTranscript) int { return b.Until.Compare(a.Until) })
-		out = out[:link.MaxHeldTranscripts]
+	// The body's own braces, and room.
+	return capHeld(out, link.MaxHeldTranscripts, link.MaxHeldTranscriptsBytes-1024), nil
+}
+
+// capHeld keeps held within maxRows rows and maxBytes of rows (heldRowBytes):
+// the server refuses the whole list past either bound, so past one the latest
+// to go are kept and the rest left out.
+func capHeld(held []link.HeldTranscript, maxRows, maxBytes int) []link.HeldTranscript {
+	size := 0
+	for _, b := range held {
+		size += heldRowBytes(b.Path)
 	}
-	return out, nil
+	if len(held) <= maxRows && size <= maxBytes {
+		return held
+	}
+	slices.SortStableFunc(held, func(a, b link.HeldTranscript) int { return b.Until.Compare(a.Until) })
+	n, size := 0, 0
+	for n < len(held) && n < maxRows {
+		if size += heldRowBytes(held[n].Path); size > maxBytes {
+			break
+		}
+		n++
+	}
+	return held[:n]
 }
 
 // fromKeptTranscript starts a fresh generate or chapters job after ASR. The
