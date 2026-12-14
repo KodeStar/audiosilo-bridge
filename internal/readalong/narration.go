@@ -31,7 +31,9 @@ func FromNarration(text *Text, sentences []narration.Sentence) (Result, error) {
 		body := secs[s.Section].Text
 		start, ok := findRunes(body, []rune(s.Text), cursor[s.Section])
 		if !ok {
-			return Result{}, fmt.Errorf("sentence %d (%q) isn't in section %d's text", n+1, s.Text, s.Section+1)
+			// Its length, never its text: the error is the job's, which the
+			// server keeps and may send on, and the text is the transcript's.
+			return Result{}, fmt.Errorf("sentence %d (%d characters) isn't in section %d's text", n+1, len([]rune(s.Text)), s.Section+1)
 		}
 		end := start + len([]rune(s.Text))
 		cursor[s.Section] = end
