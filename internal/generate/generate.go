@@ -105,10 +105,20 @@ type Options struct {
 	// RetentionDays is transcripts.retention_days: 0 deletes a finished book's
 	// transcripts when its job ends (else the daily sweep does, that much later).
 	RetentionDays int
-	// ASR reports the model and language a new run transcribes with, so a kept
-	// transcript made under others is not reused (nil, or a blank field before
-	// the engine has started: unknown).
+	// ASR reports the model and language a new run transcribes with and the
+	// paired workers' models, so a kept transcript made under others is not
+	// reused (nil, or a blank field before the engine has started: nothing is).
 	ASR func() pipeline.ASRSettings
+	// TranscriptsChanged is told when the transcripts held may have changed (a
+	// job ended, a sweep, a book moved), so the server's list (PUT
+	// /bridge/transcripts, Phase 3d) is sent again. nil: nothing is told.
+	TranscriptsChanged func()
+	// ReadalongNarration reports whether the heartbeat says this Bridge makes
+	// read-alongs from the narration (the server accepted readalong_narration):
+	// the server chains a narration read-along to a generate or chapters job only
+	// then, so only then does a retention-0 end leave the transcripts to it. nil:
+	// it does.
+	ReadalongNarration func() bool
 	// ContribCredential reports why no GitHub token resolves (contribute=issue
 	// needs one): nil when one does, else contrib.ErrNoCredential or
 	// contrib.ErrSignInUnrefreshed. A nil func counts as one resolving.
@@ -172,6 +182,11 @@ type Handler struct {
 	// mapping.ProbeWritable, each bounded by mapping.LookTimeout.
 	compare func(mount string, files []link.BookFile) ([]mapping.FileCheck, bool, string, error)
 	probe   func(dir string) error
+	// chainSkips are the engine books whose retention-0 purge a done generate or
+	// chapters job left to the chained narration read-along (skipForChain),
+	// guarded by mu; chainWait, a seam (tests), is chainPurgeAfter.
+	chainSkips map[int64]chainSkip
+	chainWait  time.Duration
 }
 
 // endSignal is the channel the next job end here closes. A waiter takes it
@@ -881,11 +896,35 @@ func (h *Handler) end(ctx context.Context, r *run, res any, err error) (any, err
 		// The engine made (or took up) the book, so it is up: the transcripts of
 		// a book whose retention is 0 days go now.
 		endCtx := context.WithoutCancel(ctx)
+		// A done generate or chapters job of a book the server makes a read-along
+		// for from the narration next (Phase 3d's chain) leaves the transcripts to
+		// that job, whose end purges them (or an hour later: skipForChain).
 		if h.release(endCtx, r.job, r.bookID, err != nil) {
-			h.purgeAtEnd(endCtx, r.job, r.bookID)
+			if err == nil && h.readalongFollows(r) {
+				h.skipForChain(r)
+			} else {
+				h.purgeAtEnd(endCtx, r.job, r.bookID)
+			}
 		}
+		h.transcriptsChanged()
 	}
 	return res, err
+}
+
+// readalongFollows reports a generate or chapters job whose book the server
+// chains a narration read-along to when it ends done: no ebook of its own, its
+// library's option on, and the heartbeat saying this Bridge makes them (the
+// server checks all three again as it queues it).
+func (h *Handler) readalongFollows(r *run) bool {
+	return (r.job.Kind == Kind || r.job.Kind == ChaptersKind) && r.narrationMode() &&
+		(h.o.ReadalongNarration == nil || h.o.ReadalongNarration())
+}
+
+// transcriptsChanged tells Options.TranscriptsChanged.
+func (h *Handler) transcriptsChanged() {
+	if h.o.TranscriptsChanged != nil {
+		h.o.TranscriptsChanged()
+	}
 }
 
 // Abandon is the jobs runner telling the handler it ended a job without running
@@ -900,6 +939,8 @@ func (h *Handler) Abandon(ctx context.Context, job jobs.Job) {
 	}
 	bookID := *m.BookID
 	engineUp := h.o.Engine() != nil
+	// The job's end (and any purge below) changes the transcripts held.
+	defer h.transcriptsChanged()
 	// Released before Abandon returns, even with no engine yet (its first start
 	// may download ffmpeg): the runner records the job lost once Abandon returns,
 	// and a job waiting for this one's end must find the book stopped (bridge#65).
@@ -943,6 +984,7 @@ func (h *Handler) stopStartedStage(ctx context.Context, job jobs.Job, bookID int
 		return
 	}
 	h.purgeAtEnd(ctx, job, bookID)
+	h.transcriptsChanged()
 }
 
 // release ends a job's hold on its engine book: a job that didn't finish stops
@@ -991,6 +1033,7 @@ func (h *Handler) purgeAtEnd(ctx context.Context, job jobs.Job, bookID int64) {
 	if h.o.RetentionDays != 0 {
 		return
 	}
+	h.dropSkip(bookID)
 	if err := h.purgeEnded(ctx, job, bookID); err != nil {
 		h.o.Log.Warn("generate: deleting the transcripts failed", "job", job.ID, "err", err)
 	}
@@ -1753,10 +1796,14 @@ func (h *Handler) queueBook(ctx context.Context, eng Engine, r *run, nb store.Ne
 // polls (giveWayTries) while the engine is busy with it: a description reading it,
 // which the server asked to give way to this job and which lets go at its next
 // report, or a stage the earlier job's end just stopped. scheduler.ErrBusy when it
-// stays busy.
+// stays busy. A book deleted takes its kept transcripts with it, so the server's
+// list of them is sent again (Options.TranscriptsChanged).
 func (h *Handler) deleteEarlier(ctx context.Context, eng Engine, r *run, id int64) error {
 	for i := 1; ; i++ {
 		err := eng.Delete(ctx, id)
+		if err == nil {
+			h.transcriptsChanged()
+		}
 		if !errors.Is(err, scheduler.ErrBusy) || i == giveWayTries {
 			return err
 		}
@@ -1845,6 +1892,14 @@ func (h *Handler) attach(ctx context.Context, eng Engine, r *run, m store.Genera
 	}
 	if m.EndedAt != "" {
 		if err := h.o.DB.ReopenGenerateBook(ctx, r.job.ID); err != nil {
+			return err
+		}
+	}
+	// The mapping is this claim's server's now (one from before migration 0023
+	// names none, another server's job of the same id names that one), so the
+	// held list goes to it (HeldTranscripts).
+	if sid := r.job.ServerID(); sid != "" && m.ServerID != sid {
+		if err := h.o.DB.SetGenerateBookServer(ctx, r.job.ID, sid); err != nil {
 			return err
 		}
 	}
@@ -2182,6 +2237,11 @@ type saveSpec struct {
 	// files composes what is written once the book is located (bridge.json names
 	// the inputs where the book is now).
 	files func(p place) ([]attachFile, error)
+	// still (nil: none) is asked before every try, once a move is adopted, after
+	// a park too: an error ends the save with it, nothing written (a narration
+	// read-along whose book got a real ebook, or whose option went off, while
+	// the save waited).
+	still func(ctx context.Context) error
 }
 
 // save writes spec's files into the book's .audiosilo/ at the path it is at now
@@ -2195,6 +2255,11 @@ func (h *Handler) save(ctx context.Context, r *run, spec saveSpec) error {
 			return err
 		}
 		err := h.adoptMove(ctx, r, spec.record)
+		if err == nil && spec.still != nil {
+			if err := spec.still(ctx); err != nil {
+				return err
+			}
+		}
 		if err == nil {
 			err = h.saveOnce(r, spec)
 		}
@@ -2289,6 +2354,7 @@ func (h *Handler) adoptMove(ctx context.Context, r *run, record bool) error {
 		return errors.New("the moved book leaves the library's folder")
 	}
 	h.o.Log.Info("generate: the book moved", "job", r.job.ID, "from", r.rel, "to", rel)
+	defer h.transcriptsChanged()
 	r.jobPath, r.rel, r.place, r.files = cur, rel, p, book.Files
 	if book.Info != nil {
 		r.info = book.Info

@@ -16,6 +16,7 @@ import (
 	"github.com/kodestar/audiosilo-meta/pkg/model"
 
 	"github.com/kodestar/audiosilo-bridge/internal/contrib"
+	"github.com/kodestar/audiosilo-bridge/internal/readalong"
 	"github.com/kodestar/audiosilo-bridge/internal/scheduler"
 	"github.com/kodestar/audiosilo-bridge/internal/state"
 	"github.com/kodestar/audiosilo-bridge/internal/store"
@@ -632,5 +633,54 @@ func TestFiledGistBeforeAFailedPage(t *testing.T) {
 	raw, found, err := filedGist(context.Background(), contrib.NewClient(srv.URL, "t"), since, "characters.json", "desc")
 	if err != nil || !found || raw != "raw-mine" {
 		t.Fatalf("raw %q found %v err %v", raw, found, err)
+	}
+}
+
+// Decision 7 (Phase 3d): a share never carries the read-along made from the
+// narration. The engine book's EPUB and map are no part of any issue or gist,
+// and a share asked for a read-along dimension is refused.
+func TestShareNeverCarriesTheNarrationReadalong(t *testing.T) {
+	ctx := context.Background()
+	db := openContribDB(t)
+	gh := newFakeGitHub(t)
+	meta := newFakeMeta(t, nil, map[string]metaWorkFixture{"reacher-01": {title: "Killing Floor"}})
+	b := contribBook(t, db, store.NewBook{}, baseChars("x"), baseRecaps("x"))
+	const marker = "NARRATION-ONLY-MARKER"
+	for _, f := range []string{readalong.NarrationPath, readalong.MapPath} {
+		p := filepath.Join(b.WorkDir, f)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(marker), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exe := NewExecutor(contribConfig(t, db, contribModeLocal, gh.srv.URL, meta.srv.URL, t.TempDir(),
+		fakeTokenResolver{token: "ghu_x", from: contrib.FromEnv}))
+	for _, dims := range [][]string{{"readalong"}, {"readalong.epub"}, {ShareCharacters, "readalong"}} {
+		if _, err := exe.Share(ctx, b.ID, "reacher-01", dims); err == nil {
+			t.Fatalf("a share of %v was taken", dims)
+		}
+	}
+	if gh.issueCount() != 0 {
+		t.Fatal("a refused share filed")
+	}
+	if _, err := exe.Share(ctx, b.ID, "reacher-01", nil); err != nil {
+		t.Fatal(err)
+	}
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	if len(gh.issues) == 0 {
+		t.Fatal("nothing filed")
+	}
+	for _, is := range gh.issues {
+		if strings.Contains(is.body, marker) || strings.Contains(is.body, "readalong") {
+			t.Fatalf("an issue carries the narration read-along: %s", is.body)
+		}
+	}
+	for _, g := range gh.gistList {
+		if strings.Contains(g.file, "readalong") || strings.Contains(g.desc, "readalong") {
+			t.Fatalf("a gist carries the narration read-along: %+v", g)
+		}
 	}
 }

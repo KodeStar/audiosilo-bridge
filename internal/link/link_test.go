@@ -421,3 +421,58 @@ func TestWithPairing(t *testing.T) {
 		t.Fatalf("copy %q %q, original %q", d.PairingID(), d.ServerID(), c.PairingID())
 	}
 }
+
+// Phase 3d's contract JSON: the book facts' option, chapters and ebook source;
+// the rescan's narration_ebook; the heartbeat's readalong_narration; the held
+// transcripts' full replace.
+func TestNarrationContract(t *testing.T) {
+	t.Parallel()
+	f, c := newFake(t, http.StatusOK, `{"library_id":1,"path":"A/B","files":[],"book":{"title":"B","authors":[],"narrators":[],`+
+		`"series":"","series_index":"","asin":"","isbn":"","duration":3600,"work_id":"",`+
+		`"ebook":{"path":"A/B/.audiosilo/readalong.epub","size":2048,"source":"transcript"},"readalong_from_narration":true,`+
+		`"chapters":[{"title":"Chapter 1","start":0},{"title":"Chapter 2","start":1834.52}]}}`)
+	b, err := c.Book(context.Background(), 1, "A/B")
+	if err != nil || b.Info == nil || !b.Info.ReadalongFromNarration || !b.Info.Ebook.FromNarration() ||
+		b.Info.Ebook.Path != "A/B/.audiosilo/readalong.epub" || len(b.Info.Chapters) != 2 ||
+		b.Info.Chapters[1] != (BookChapter{Title: "Chapter 2", Start: 1834.52}) {
+		t.Fatalf("Book = %+v (%+v), %v", b, b.Info, err)
+	}
+	// An older server: no option, no chapters, a real ebook (no source).
+	f.body = `{"library_id":1,"path":"A/B","files":[],"book":{"title":"B","authors":[],"narrators":[],"series":"","series_index":"",` +
+		`"asin":"","isbn":"","duration":1,"work_id":"","ebook":{"path":"A/B/b.epub","size":9}}}`
+	if b, err := c.Book(context.Background(), 1, "A/B"); err != nil || b.Info.ReadalongFromNarration || b.Info.Chapters != nil ||
+		b.Info.Ebook.FromNarration() {
+		t.Fatalf("older server = %+v, %v", b.Info, err)
+	}
+	var none *Ebook
+	if none.FromNarration() {
+		t.Fatal("no ebook is one from the narration")
+	}
+
+	f.body = `{"path":"A/B","attachments":{"characters":false,"recaps":false,"bridge":true,"readalong":true,"narration_ebook":true}}`
+	if got, err := c.RescanAttachments(context.Background(), 1, "A/B"); err != nil || !got.NarrationEbook || !got.Readalong {
+		t.Fatalf("narration_ebook = %+v, %v", got, err)
+	}
+
+	f.body = `{"server_time":"x","libraries":[],"accepts":["readalong_narration"]}`
+	reply, err := c.Heartbeat(context.Background(), Status{Version: "0.2.0", ReadalongNarration: true})
+	if err != nil || !reply.Accepting(AcceptReadalongNarration) || !strings.Contains(f.sent, `"readalong_narration":true`) {
+		t.Fatalf("heartbeat sent %s, %v", f.sent, err)
+	}
+	if _, err := c.Heartbeat(context.Background(), Status{Version: "0.2.0"}); err != nil || strings.Contains(f.sent, "readalong_narration") {
+		t.Fatalf("a beat without the feature sent %s, %v", f.sent, err)
+	}
+
+	f.status, f.body = http.StatusNoContent, ``
+	until := time.Date(2027, 1, 13, 11, 0, 0, 0, time.FixedZone("CET", 3600))
+	if err := c.PutTranscripts(context.Background(), []HeldTranscript{{LibraryID: 1, Path: "Author/Book", Until: until}}); err != nil {
+		t.Fatal(err)
+	}
+	if f.last.Method != http.MethodPut || f.last.URL.Path != "/api/v1/bridge/transcripts" ||
+		f.sent != `{"books":[{"library_id":1,"path":"Author/Book","until":"2027-01-13T10:00:00Z"}]}` {
+		t.Fatalf("request = %s %s %s", f.last.Method, f.last.URL.Path, f.sent)
+	}
+	if err := c.PutTranscripts(context.Background(), nil); err != nil || f.sent != `{"books":[]}` {
+		t.Fatalf("an empty list sent %s, %v", f.sent, err)
+	}
+}

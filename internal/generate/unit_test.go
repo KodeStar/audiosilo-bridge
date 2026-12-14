@@ -525,6 +525,22 @@ func TestSweepSkipsAHeldBook(t *testing.T) {
 	}
 }
 
+// deleteEngine is an engine whose Delete succeeds.
+type deleteEngine struct{ Engine }
+
+func (deleteEngine) Delete(context.Context, int64) error { return nil }
+
+// Deleting a book's earlier run takes its kept transcripts with it: the server's
+// list of them is sent again.
+func TestDeleteEarlierReportsTranscripts(t *testing.T) {
+	t.Parallel()
+	var told atomic.Int32
+	h := New(Options{TranscriptsChanged: func() { told.Add(1) }})
+	if err := h.deleteEarlier(context.Background(), deleteEngine{}, &run{}, 7); err != nil || told.Load() != 1 {
+		t.Fatalf("delete: %v, told %d", err, told.Load())
+	}
+}
+
 // readmitEngine is an engine that re-admits a book as it hands out the hold: the
 // Retry of a resumed job that landed while a purge waited for the hold.
 type readmitEngine struct {
@@ -791,18 +807,23 @@ func TestAbandonBeforeTheEngineStartsStopsTheBookAtOnce(t *testing.T) {
 	b := newBook(5, "dropped")
 	sched := scheduler.New(db, events.NewHub(8), scheduler.NewStubExecutor(0, 0), 1, "", false)
 	var up atomic.Bool
+	var told atomic.Int32
 	h := New(Options{DB: db, RetentionDays: 30, Poll: time.Millisecond, Engine: func() Engine {
 		if up.Load() {
 			return sched
 		}
 		return nil
-	}})
+	}, TranscriptsChanged: func() { told.Add(1) }})
 	h.Abandon(ctx, jobs.Job{ID: 5, Kind: Kind, Attempt: 1})
 	got, _ := db.GetBook(ctx, b.ID)
 	g, _ := db.GetGenerateBook(ctx, 5)
 	if !scheduler.IsCancelled(got) || g.EndedAt == "" {
 		t.Fatalf("after Abandon with no engine: status %q error %q, ended %q; want cancelled and ended",
 			got.Status, got.Error, g.EndedAt)
+	}
+	// The job's end changes the transcripts held: the server's list is sent again.
+	if told.Load() == 0 {
+		t.Fatal("Abandon ended the job without telling TranscriptsChanged")
 	}
 	// A stage the engine began before the cancel writes its status over it.
 	if err := db.SetBookStatus(ctx, b.ID, "needs_attention", "parked", "agent_unavailable"); err != nil {

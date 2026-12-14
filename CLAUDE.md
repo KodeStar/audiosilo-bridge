@@ -125,7 +125,8 @@ internal/
               0016 server_jobs.share_off, 0017 audible_accounts.push_at/push_error,
               0018 audible_accounts.push_reread,
               0019 books.share_skipped, 0020 audible_push.row_read,
-              0021 server_jobs.pairing, 0022 audible_removals)
+              0021 server_jobs.pairing, 0022 audible_removals,
+              0023 generate_books.server_id)
   auth/       the page's single password + hashed sessions + login limiter
   -- Phase 1a --
   generate/   sidecars.generate: server job -> engine book -> .audiosilo/ + rescan;
@@ -154,6 +155,7 @@ internal/
   chapterdetect/ (Phase 1d: chapters from the narration; pure, imported by pipeline)
   epubcfi/ readalong/ (Phase 3c-1: foliate's CFIs in Go; the read-along aligner, map
                        writer and heal/snap planning; pure, imported by pipeline)
+  narration/ (Phase 3d-1: the byte-deterministic EPUB made from the transcript; a leaf)
   -- Phase 4a: Audible (from audiosilo-manager, with its history) --
   audible/    the Audible client: PKCE sign-in (paste-back), register, deregister,
               signed library + lastpositions, license, resumable capped download,
@@ -224,8 +226,10 @@ in PACKAGES.md.
   and writable refuses a new write job (a resumed one parks and waits). Today the
   book writer is `generate` (its three jobs): `characters.json`, `recaps.json`,
   `description.json` (Phase 1c), `chapters.json` (Phase 1d), `readalong.json` (Phase
-  3c-1) and `bridge.json` in the book's `.audiosilo/` (a single-file book's prefixed
-  `<stem>.`). `librivox.fetch` (LibriVox L6) writes whole new book folders: its own
+  3c-1), `readalong.epub` (Phase 3d-1, the EPUB made from the narration; the one
+  file a job removes outright rather than to the trash: the Bridge's own, regular
+  files only, once a real ebook's map replaces it) and `bridge.json` in the book's
+  `.audiosilo/` (a single-file book's prefixed `<stem>.`). `librivox.fetch` (LibriVox L6) writes whole new book folders: its own
   dot staging folder beside the destination (removed outright on a cancel or a
   failure, or by the sweep once abandoned: it holds only the job's own downloads;
   a staging-named folder no state knows goes only while it holds nothing else,

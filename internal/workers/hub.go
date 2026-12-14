@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -99,6 +100,7 @@ type task struct {
 // live is a worker the hub has heard from since it started.
 type live struct {
 	name      string
+	model     string // the model its last hello named
 	seen      time.Time
 	seenSaved time.Time
 	task      string
@@ -211,7 +213,15 @@ func (h *Hub) Authenticate(ctx context.Context, token string) (int64, error) {
 		return 0, err
 	}
 	h.mu.Lock()
-	h.liveLocked(w.ID).name = w.Name
+	l := h.liveLocked(w.ID)
+	l.name = w.Name
+	if l.model == "" {
+		// A worker greeted before this Bridge started says no hello again (it
+		// says one only after a refusal or a protocol change): its model is the
+		// one its last hello stored (PairedModels' fallback when the store can't
+		// be read).
+		l.model = w.Model
+	}
 	h.mu.Unlock()
 	return w.ID, nil
 }
@@ -237,6 +247,7 @@ func (h *Hub) Hello(ctx context.Context, id int64, hello workerproto.Hello) (wor
 		return workerproto.HelloReply{}, workerproto.ErrUnauthorized
 	}
 	l.seenSaved = now // SetWorkerInfo wrote last_seen_at
+	l.model = info.Model
 	name := l.name
 	h.touchLocked(id, now)
 	h.mu.Unlock()
@@ -278,11 +289,16 @@ func (h *Hub) touchLocked(id int64, now time.Time) bool {
 // connectedLocked reports a worker heard from within ConnectedWindow.
 func (h *Hub) connectedLocked(now time.Time) bool {
 	for _, l := range h.live {
-		if !l.seen.IsZero() && now.Sub(l.seen) < ConnectedWindow {
+		if l.connected(now) {
 			return true
 		}
 	}
 	return false
+}
+
+// connected reports a worker heard from within ConnectedWindow of now.
+func (l *live) connected(now time.Time) bool {
+	return !l.seen.IsZero() && now.Sub(l.seen) < ConnectedWindow
 }
 
 // nameLocked is worker id's name ("" for one the hub doesn't know).
@@ -298,6 +314,36 @@ func (h *Hub) Connected() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.connectedLocked(h.now())
+}
+
+// PairedModels are the models of every paired worker, each once, connected or
+// not: the one its last hello named (stored, so a Bridge restart keeps it). A
+// kept transcript a worker decoded is reused under them (pipeline.ASRSettings),
+// so neither a restart nor the only worker being offline for a while makes it
+// unusable (a reuse refused for that would clear it). A worker revoked, or whose
+// model changed, rules its segments out. The store unreadable: the models of
+// the workers heard from since the start.
+func (h *Hub) PairedModels(ctx context.Context) []string {
+	var out []string
+	add := func(m string) {
+		if m != "" && !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+	ws, err := h.db.ListWorkers(ctx)
+	if err != nil {
+		h.log.Warn("workers: reading the paired workers' models failed", "err", err)
+	}
+	for _, w := range ws {
+		add(w.Model)
+	}
+	h.mu.Lock()
+	for _, l := range h.live {
+		add(l.model)
+	}
+	h.mu.Unlock()
+	slices.Sort(out)
+	return out
 }
 
 // WhenConnected is closed when a worker connects while none is: a local

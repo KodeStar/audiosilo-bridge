@@ -259,6 +259,16 @@ func (db *DB) EarlierBookJobs(ctx context.Context, server, kind string, library 
         WHERE server_id=? AND kind=? AND library_id=? AND path=? AND id<? ORDER BY id DESC`, server, kind, library, path, before)
 }
 
+// RunningBookJob reports whether server's job of kind for the book at (library,
+// path) is claimed here and not ended (running, parked included).
+func (db *DB) RunningBookJob(ctx context.Context, server, kind string, library int64, path string) (bool, error) {
+	var running bool
+	err := db.sql.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM server_jobs
+        WHERE state = 'running' AND server_id = ? AND kind = ? AND library_id = ? AND path = ?)`,
+		server, kind, library, path).Scan(&running)
+	return running, err
+}
+
 // PruneServerJobs deletes finished, reported jobs beyond the newest keep.
 func (db *DB) PruneServerJobs(ctx context.Context, keep int) (int64, error) {
 	res, err := db.sql.ExecContext(ctx,

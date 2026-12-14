@@ -493,6 +493,8 @@ func TestParseContributeParams(t *testing.T) {
 	for raw, ok := range map[string]bool{
 		``: true, `null`: true, `{}`: true, `{"dimensions":["recaps"]}`: true, `{"work_id":"w","new_field":1}`: true,
 		`{"dimensions":["notes"]}`: false, `{"dimensions":["recaps","recaps"]}`: false, `[]`: false,
+		// Decision 7: the read-along made from the narration is never shared.
+		`{"dimensions":["readalong"]}`: false, `{"dimensions":["characters","readalong.epub"]}`: false,
 		`{"work_id":"` + strings.Repeat("w", 201) + `"}`: false,
 	} {
 		if _, err := ParseContributeParams(json.RawMessage(raw)); (err == nil) != ok {

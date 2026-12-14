@@ -323,8 +323,15 @@ func (tl Timeline) HealWindows(res Result, extra []Window) []Window {
 			k = j
 		}
 	}
-	wins = append(wins, extra...)
-	merged := mergeWindows(wins)
+	return LoopWindows(append(wins, extra...))
+}
+
+// LoopWindows merges windows that overlap or touch in a file, then divides a
+// merged window over 600 s evenly into clips of at most 600 s: HealWindows' last
+// step, and the whole plan of a narration read-along, which heals only its loops
+// and tail verdicts (Phase 3d).
+func LoopWindows(wins []Window) []Window {
+	merged := mergeWindows(slices.Clone(wins))
 	var bounded []Window
 	for _, w := range merged {
 		// Divide evenly so the last piece is never a sub-second sliver.

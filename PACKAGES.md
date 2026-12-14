@@ -396,6 +396,18 @@ internal/
             invented but Emperor's Soul's spoken headings its publisher merges. Past
             Tense's reference is another master's list (6.5 s longer): the test maps
             it onto the file by a fitted line (about -3.8 s, +59 ppm) first.
+  narration/ Phase 3d-1 (read-along from the narration, a leaf: standard library and
+            x/text only): Build turns the transcript (words with whole-book times, the
+            server's chapters, Passages of repaired text standing in for a chapter an
+            unhealed loop crossed) into a plain EPUB3 and its sentences. One section
+            per chapter by start (one titled for the book when there is at most one
+            chapter; an untitled one is "Part N"; an empty one is left out), a
+            sentence ends at end punctuation or a 2 s pause (at most 60 words), a
+            paragraph at a 1 s pause once it holds 2 sentences or 30 words (at most 250).
+            BYTE-DETERMINISTIC: stored zip entries written raw with their CRCs, a 1980
+            date, fixed versions and modes; dcterms:modified 2000-01-01, the
+            identifier urn:audiosilo:narration:<sha256 of the section bodies>; a
+            golden sha256 test pins it. Text is NFC with XML-invalid characters out.
   epubcfi/  Phase 3c-1: a Go port of foliate's epubcfi.js (pin 78914aef, the frontend's
             FOLIATE_PIN.txt), a leaf over x/net/html and x/text: a minimal DOM
             (ParseXML: encoding/xml non-strict with HTML entities for
@@ -449,8 +461,13 @@ internal/
             partial one loses only its end). The map and the report carry that
             figure; the publish decision uses the report's body_coverage, the body
             alone (TextCoverage with nothing lost).
+            Phase 3d-1: FromNarration lines up the EPUB narration.Build made with
+            the sentences it returned (each found in order in its section's text, so
+            every span keeps the time it was written with; a sentence not found is an
+            error, never a guess); LoopWindows is HealWindows's merge and split for
+            windows given directly (tail verdicts and loop runs).
             workdir.go names the stage's work-dir files (readalong/request.json,
-            words.json, heal/, map.json, align_report.json) so scratch can
+            words.json, heal/, map.json, align_report.json, narration.epub) so scratch can
             name them too. testdata/alice.readalong.json is a regenerated spike map.
   ebook/    M9: the epub front half. BuildUniverse turns audiosilo-meta pkg/extract's
             per-section split into the LOGICAL chapter universe the sidecars publish
@@ -495,7 +512,7 @@ internal/
             refused (the purge fails) but every other one still goes, and the caller
             (scheduler purgeScratchInner) drops the invalidated sentinels even then.
             PurgeTranscripts also
-            removes readalong/words.json, keeping readalong/map.json (CFIs and
+            removes readalong/words.json and narration.epub (Phase 3d-1), keeping readalong/map.json (CFIs and
             times only, so a write a park held up still finishes), align_report.json and
             request.json.
   qa/       M4: the mechanical transcript-QA degeneration sweep, a faithful Go port
@@ -1262,6 +1279,14 @@ internal/
             transcript was unavailable during alignment. The map's generator.asr is
             path.Base of the model the segments in asr.json share ("mixed" when they
             differ, else its model).
+            Phase 3d-1, narration_stage.go: a request with Narration (no ebook)
+            heals the tail verdicts and loop runs (LoopWindows), keeping a window
+            healed only when its new words hold no loop; builds narration.epub from
+            the book's words (the server's chapters, else the manifest's at their
+            offsets), a chapter an unhealed window touched given its repaired
+            transcript text as a Passage; reads it back (ReadEPUB, LoadText),
+            FromNarration, snaps and finishes as the ebook path does (finishAlign),
+            the map's ebook.file the request's Narration.File.
             qa_sweep for goal readalong (readalongSweep): a dirty report writes
             qa.MechanicalPlan and goes to retranscribing once per run, using
             CountStageSuccesses. A continue from sanitizing retires that success,
@@ -1814,6 +1839,15 @@ internal/
             0022 (bridge#40) adds audible_removals: a local removal records the
             account id and the pairing in its delete transaction; the retry
             count and due time survive a restart.
+            0023 (Phase 3d) adds generate_books.server_id: the server whose job
+            the mapping records (jobs.Job.ServerID, run.generateBook), so
+            HeldTranscripts lists a book only to that server (a Bridge paired
+            again never names the old server's paths to the new one, even under
+            matching library ids). Older rows read '' and are never listed, the
+            safer choice over adopting the pairing in place: the server that ran
+            them is not known. They are still swept and reused; a resumed claim
+            that takes a mapping up (generate.attach) records its own server on
+            it (SetGenerateBookServer), as for another server's job of the same id.
   state/    per-book pipeline state machine: table-driven states/lanes/transitions,
             CanStart/NextState guards, the audit fix-loop cap. Pure, no I/O. M6 added
             ParkCode (typed park reasons - M7 added contrib_unavailable, core_needed,
@@ -2314,6 +2348,17 @@ internal/
             retry before the plain beat turns nothing off, and when the plain beat
             fails too (a bad core field, a fault) the beats go plain until a reply
             accepts the fields again, with no hour held.
+            Phase 3d-1: readalong_narration (true) is the third optional field
+            (AcceptReadalongNarration), dropped and held off the same way; its first
+            acceptance sends the transcripts list. PutTranscripts is PUT
+            /bridge/transcripts {"books":[{library_id, path, until}]}, a full
+            replace (empty list, never null). BookInfo.ReadalongFromNarration and
+            Chapters [{title, start}], Ebook.Source ("transcript": FromNarration,
+            the generated EPUB) and Attachments.NarrationEbook mirror the server.
+            app/transcripts.go sends it: one in flight, a 2 s settle, only once
+            the server accepted the field; a send that failed for a reason other
+            than a 400 or a proxy's 413 (the same list is refused again: it waits
+            for the next change) goes again at the next beat that goes through.
             Podcast and LibriVox public dials supply evidence. A failed connection
             or DNS lookup triggers an independent public TCP check on the next beat
             (connectivity.go: the configured metadata host and archive.org side by
@@ -4812,6 +4857,37 @@ internal/
             those again; one that has them aligns as it is. A chapter that stays
             partial is named in the job's warning. A chapters job clears a read-along run rather than
             refusing it as a whole run.
+            Phase 3d-1, read-along from the narration: a book with no real ebook
+            whose library has the option on (BookInfo.ReadalongFromNarration) runs
+            in narration mode (no CheckEPUB; the request carries the server's
+            chapters and Narration.File <prefix>readalong.epub). At done it looks at
+            the book again before every try of the save (saveSpec.still, a park's
+            wait included): a real ebook now fails it (errEbookArrived), the option
+            off fails it (errNarrationOff, nothing written); else it saves the EPUB
+            first (skipped when the same bytes are there) and then the map. A map
+            made from a REAL ebook removes the generated EPUB (regular files only,
+            through an os.Root), the map having replaced the generated one by
+            name. A generate or chapters job that a narration read-along follows
+            (the server chains it: only while the heartbeat says readalong_narration,
+            Options.ReadalongNarration) skips the retention-0 purge at its end, so the
+            read-along reads the transcript (skipForChain, in memory): the purge
+            runs as any read-along job of that book ends, however it ends
+            (chainEnded, from ReadalongJob's Run and Abandon), or chainPurgeAfter
+            (1 h) after the skip when none did and none is claimed here unended
+            (store.RunningBookJob: its server's readalong.align of the book, running
+            or parked; while one is, the purge waits for its end and is looked at
+            again every chainPurgeAfter) (that skip's own: a later skip of the
+            same engine book waits its own hour; the daily sweep leaves a skipped
+            book; a restart leaves it to the sweep);
+            HeldTranscripts lists the finished audio books' until (ended_at +
+            retention, latest first past either of the server's bounds: 20000 rows
+            or a 16 MiB body, capHeld; paths over 4096 left out) of the link's
+            server alone (generate_books.server_id, migration 0023; a mapping that
+            names none is never listed) and of the libraries that link names
+            (Options.Libraries) for the
+            server, sent by app after every sweep, job end, adopted move, earlier
+            run deleted (deleteEarlier) and changed library list
+            (Options.TranscriptsChanged).
             v2.7.0 (bridge#24): every job end here (release) closes the Handler's end
             signal (endSignal/signalEnd), and the give-way waits (awaitChaptersGivingWay,
             awaitOpenJobEnd) wake on it, their bounds now time (giveWayTries-1 polls,
@@ -5317,7 +5393,18 @@ internal/
             the configured ones KeptTranscription compares, whoever decoded; a resume
             that decodes under another configured model (locally) or language marks
             asr.json settings_changed, which KeptTranscription never reuses (with no
-            raw made yet, the new settings simply replace the recorded ones). The scheduler learns local and remote rates
+            raw made yet, the new settings simply replace the recorded ones). A reuse
+            also needs each recorded segment's model to be one that would decode it
+            now (the Bridge's own, or a paired worker's, connected or not:
+            Hub.PairedModels, the model each worker's last hello stored, so a
+            restart or the only worker offline never rules its segments out; a
+            revoked worker's, or one whose model changed, does), and settings that
+            have loaded (blank: none);
+            SettingsMatch is that rule for the reuses that take the transcripts as
+            they are (the read-along reuse table, a chapters or read-along run
+            continued, chapters an earlier run found, except a finished whole run's,
+            which a chapters run never replaces, so its list is written as it is;
+            bridge#159). The scheduler learns local and remote rates
             separately and the heartbeat reads the current route on each beat.
   worker/   Phase 1b, `audiosilo-bridge worker`: client (token + protocol header on
             every call; the FLAC checked by size and sha256), Run (Select +
@@ -5776,8 +5863,8 @@ knows about either (agentbox is just an agent.Runner). The engine:
 scheduler - never the reverse);
 `chapterdetect -> audio` (its number words and Silence only); `readalong -> epubcfi`
 (+ x/text) and `epubcfi -> {x/net/html, x/text}`, both pure leaves of the engine;
-`scratch -> readalong` (its work-dir names only); `pipeline -> {audio, asr, transcript, ebook, qa, spelling, agent, repair, toolfetch, chapterdetect,
-readalong, scratch, secrets, fsutil, metaops, contrib, pricing, store, state, scheduler, timeutil}` (metaops since M7's
+`scratch -> readalong` (its work-dir names only); `narration` is a pure leaf (x/text); `pipeline -> {audio, asr, transcript, ebook, qa, spelling, agent, repair, toolfetch, chapterdetect,
+readalong, narration, scratch, secrets, fsutil, metaops, contrib, pricing, store, state, scheduler, timeutil}` (metaops since M7's
 contributing stage, and the spelling stage's series glossary); `contrib -> {store, state, accounts}`
 (+ the meta module's model/pack; accounts for ErrUnrefreshed alone, the sign-in reached
 through contrib's DeviceTokens interface, so accounts never imports contrib); `agent`/`repair` are leaf helpers (no

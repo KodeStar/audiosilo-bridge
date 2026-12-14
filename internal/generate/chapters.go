@@ -446,6 +446,9 @@ func (h *Handler) continueChapters(ctx context.Context, eng Engine, r *run, old 
 			return false, nil
 		}
 	}
+	if other, err := h.otherSettings(old); err != nil || other {
+		return false, err
+	}
 	if err := h.clearEbookRun(ctx, eng, r, ebookRun); err != nil {
 		return false, err
 	}
@@ -482,7 +485,7 @@ func (h *Handler) takeUp(ctx context.Context, eng Engine, r *run, id int64, writ
 // generateBook is r's job's mapping to an engine book, its book id left to the
 // caller (a continue's store write sets the book it takes up).
 func (r *run) generateBook() store.GenerateBook {
-	return store.GenerateBook{ServerJobID: r.job.ID, LibraryID: r.lib.ID, RelPath: r.rel}
+	return store.GenerateBook{ServerJobID: r.job.ID, LibraryID: r.lib.ID, RelPath: r.rel, ServerID: r.job.ServerID()}
 }
 
 // resumesAt is where an engine book stopped at asr or chapter_detecting goes on
@@ -804,6 +807,18 @@ func (h *Handler) chaptersFromEarlier(ctx context.Context, r *run) (any, bool, e
 		return nil, false, nil
 	} else if err != nil {
 		return nil, true, err
+	}
+	// A list found in a transcript made under other ASR settings is found again,
+	// except a finished whole run's: a chapters run never replaces one
+	// (errChaptersKeepsRun), so its list is written as it is.
+	if other, err := h.otherSettings(old); err != nil {
+		return nil, true, err
+	} else if other {
+		if keeps, err := h.keepsWholeRun(ctx, old); err != nil {
+			return nil, true, err
+		} else if !keeps {
+			return nil, false, nil
+		}
 	}
 	// A list whose audio can't be looked at now fails the job rather than going on
 	// to a new run, which would clear this one unseen.

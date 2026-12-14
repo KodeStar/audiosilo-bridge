@@ -585,8 +585,9 @@ const asrInfoName = "asr.json"
 //
 // Backend, Model and Language are the run's configured settings, the ones
 // KeptTranscription compares with a new run's: a worker's decode never changes
-// them, or a book a worker helped with would never be reused. What decoded each
-// segment is in Segments (Windows once chapter detection has renumbered them).
+// them. What decoded each segment is in Segments (Windows once chapter detection
+// has renumbered them), and a reuse needs each segment's model to be one that
+// would decode it now (ASRSettings.decodes).
 type asrProvenance struct {
 	Backend       string             `json:"backend"`
 	Model         string             `json:"model"`

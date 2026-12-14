@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"slices"
 
+	"github.com/kodestar/audiosilo-bridge/internal/asr"
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
 	"github.com/kodestar/audiosilo-bridge/internal/qa"
@@ -53,10 +54,21 @@ func manifestAtBook(m audio.Manifest, source string) (audio.Manifest, error) {
 }
 
 // ASRSettings are the settings that shape a transcript: a kept one is reused
-// only by a run under the same ones. A blank field is unknown.
+// only by a run under the same ones. Model and Language are the configured
+// ones (blank: not loaded yet, and nothing is reused); WorkerModels are the
+// models of the paired ASR workers (connected or not: a restart, or the only
+// worker offline a while, never rules out what they decoded), which decode a
+// new run's segments with their own.
 type ASRSettings struct {
-	Model    string
-	Language string
+	Model        string
+	Language     string
+	WorkerModels []string
+}
+
+// decodes reports whether a segment decoded by model would be decoded by the
+// same model now: the Bridge's own, or a paired worker's.
+func (s ASRSettings) decodes(model string) bool {
+	return model == s.Model || slices.Contains(s.WorkerModels, model)
 }
 
 // ASRSettings reports the model and language the asr stage transcribes with.
@@ -67,26 +79,14 @@ func (e *Executor) ASRSettings() ASRSettings {
 }
 
 // KeptTranscription checks every raw chapter against the manifest and its
-// recorded ASR fingerprint and settings (want, the new run's). Older runs can
-// predate the fingerprint or the settings: only a recorded setting that differs
-// from a known one rules the transcript out, or a record of segments decoded
-// under two configured settings (asrProvenance.SettingsChanged).
+// recorded ASR fingerprint and settings (want, the new run's: SettingsMatch).
 func KeptTranscription(ctx context.Context, dir string, m audio.Manifest, want ASRSettings) (bool, error) {
 	if len(m.Chapters) == 0 {
 		return false, nil
 	}
-	var provenance asrProvenance
-	raw, err := os.ReadFile(filepath.Join(dir, asrInfoName)) //nolint:gosec // the retained run's provenance
-	switch {
-	case err == nil:
-		if json.Unmarshal(raw, &provenance) != nil {
-			return false, nil
-		}
-	case !errors.Is(err, os.ErrNotExist):
+	provenance, ok, err := readKeptProvenance(dir)
+	if err != nil || !ok || !provenance.matches(want) {
 		return false, err
-	}
-	if provenance.SettingsChanged || settingDiffers(provenance.Model, want.Model) || settingDiffers(provenance.Language, want.Language) {
-		return false, nil
 	}
 	if sum := provenance.ManifestSHA; sum != "" {
 		fp, err := manifestFingerprint(dir)
@@ -103,6 +103,54 @@ func KeptTranscription(ctx context.Context, dir string, m audio.Manifest, want A
 		}
 	}
 	return true, nil
+}
+
+// SettingsMatch reports whether the transcripts kept in dir were made under the
+// settings a new run would use (want), for a reuse that takes them as they are
+// (a read-along's, a chapters run continued): KeptTranscription's settings rule
+// without its completeness checks.
+func SettingsMatch(dir string, want ASRSettings) (bool, error) {
+	provenance, ok, err := readKeptProvenance(dir)
+	return ok && provenance.matches(want), err
+}
+
+// readKeptProvenance reads dir's asr.json: ok false for one that can't be
+// parsed, a zero record (every setting unknown) for none.
+func readKeptProvenance(dir string) (asrProvenance, bool, error) {
+	var provenance asrProvenance
+	raw, err := os.ReadFile(filepath.Join(dir, asrInfoName)) //nolint:gosec // the retained run's provenance
+	switch {
+	case err == nil:
+		if json.Unmarshal(raw, &provenance) != nil {
+			return provenance, false, nil
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return provenance, false, err
+	}
+	return provenance, true, nil
+}
+
+// matches reports whether a transcript recorded as p is one a run under want
+// would make. Settings not loaded yet (want blank) never match. Older runs can
+// predate the record: only a recorded setting that differs rules the transcript
+// out, or a record of segments decoded under two configured settings
+// (SettingsChanged), or a segment decoded by a model that wouldn't decode it now
+// (a worker's model changed, or that worker was revoked).
+func (p asrProvenance) matches(want ASRSettings) bool {
+	if want.Model == "" || want.Language == "" {
+		return false
+	}
+	if p.SettingsChanged || settingDiffers(p.Model, want.Model) || settingDiffers(p.Language, want.Language) {
+		return false
+	}
+	for _, segs := range []map[int]asr.Decode{p.Segments, p.Windows} {
+		for _, seg := range segs {
+			if seg.Model != "" && !want.decodes(seg.Model) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // settingDiffers reports a recorded ASR setting known to differ from the new

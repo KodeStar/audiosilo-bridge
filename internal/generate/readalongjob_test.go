@@ -19,6 +19,7 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/link"
 	"github.com/kodestar/audiosilo-bridge/internal/metaops"
+	"github.com/kodestar/audiosilo-bridge/internal/narration"
 	"github.com/kodestar/audiosilo-bridge/internal/pipeline"
 	"github.com/kodestar/audiosilo-bridge/internal/readalong"
 	"github.com/kodestar/audiosilo-bridge/internal/scheduler"
@@ -66,13 +67,27 @@ func writeAlignedMap(t *testing.T, b store.Book, coverage float64) {
 		t.Errorf("no read-along request in the work dir: %v", err)
 		return
 	}
-	ebook, err := os.ReadFile(req.Ebook)
+	var ebook []byte
+	file := filepath.Base(req.Ebook)
+	if req.Narration != nil {
+		// Phase 3d: the stage made the EPUB from the narration.
+		ebook, _, err = narration.Build(narration.Book{Title: req.Narration.Title, Words: []narration.Word{{W: "Hello.", Start: 1, End: 2}}})
+		if err == nil {
+			err = os.MkdirAll(filepath.Join(b.WorkDir, readalong.WorkDir), 0o750)
+		}
+		if err == nil {
+			err = os.WriteFile(filepath.Join(b.WorkDir, readalong.NarrationPath), ebook, 0o600)
+		}
+		file = req.Narration.File
+	} else {
+		ebook, err = os.ReadFile(req.Ebook)
+	}
 	if err != nil {
 		t.Errorf("the request's ebook: %v", err)
 		return
 	}
 	sum := sha256.Sum256(ebook)
-	m := readalong.Map{Format: readalong.Format, Ebook: readalong.MapEbook{File: filepath.Base(req.Ebook), SHA256: hex.EncodeToString(sum[:])},
+	m := readalong.Map{Format: readalong.Format, Ebook: readalong.MapEbook{File: file, SHA256: hex.EncodeToString(sum[:])},
 		Granularity: "sentence", Generator: readalong.MapGenerator{Name: "audiosilo-bridge", Version: req.Version, Aligner: readalong.AlignerName, ASR: "fake"},
 		GeneratedAt: "2026-10-29T12:00:00Z", Coverage: readalong.Coverage{Text: coverage, Audio: 0.9},
 		Sections:  []readalong.MapSection{{Href: "a.xhtml", Spans: []readalong.MapSpan{{CFI: "epubcfi(/6/2!/4/2,/1:0,/1:5)", Start: 1, End: 2}}}},
@@ -384,6 +399,10 @@ func TestReadalongReuseTable(t *testing.T) {
 		{"read-along from a whole run, failed at splitting", readalongEarlier{Goal: "readalong", State: "splitting", Status: failed, Current: true, FactPass: true}, state.Inspecting, "readalong", true},
 		{"read-along from a whole run, done, swept", readalongEarlier{Goal: "readalong", State: "done", Swept: true, Current: true, FactPass: true}, state.Inspecting, "readalong", true},
 		// Denied rows: a new book.
+		{"whole run done, other ASR settings", readalongEarlier{State: "done", Current: true, OtherSettings: true}, state.Inspecting, "readalong", true},
+		{"read-along done, other ASR settings", readalongEarlier{Goal: "readalong", State: "done", Current: true, OtherSettings: true}, "", "", false},
+		{"chapters done, other ASR settings", readalongEarlier{Goal: "chapters", State: "done", Current: true, OtherSettings: true}, "", "", false},
+		{"stopped at asr, continuable, other ASR settings", readalongEarlier{Goal: "chapters", State: "asr", Status: failed, Continuable: true, OtherSettings: true}, "", "", false},
 		{"stopped at asr, not continuable", readalongEarlier{State: "asr", Status: failed, Current: true}, "", "", false},
 		{"read-along done, swept", readalongEarlier{Goal: "readalong", State: "done", Swept: true, Current: true}, "", "", false},
 		{"chapters done, audio changed", readalongEarlier{Goal: "chapters", State: "done"}, "", "", false},
@@ -514,6 +533,48 @@ func TestReadalongReusesTheEarlierRun(t *testing.T) {
 			}
 		})
 	}
+}
+
+// bridge#159: a run whose transcripts another model made (a worker's no longer
+// connected, here) is never reused as it is: a read-along transcribes again, and
+// a generate job doesn't go on from a read-along run at qa_sweep.
+func TestReuseNeedsTheSameASRSettings(t *testing.T) {
+	t.Parallel()
+	otherModel := func(hr *harness, b store.Book) {
+		mustWrite(hr.t, filepath.Join(b.WorkDir, "asr.json"),
+			`{"model":"large-v3","language":"en","segments":{"1":{"model":"worker-turbo","remote":true}}}`)
+	}
+	t.Run("read-along after a read-along", func(t *testing.T) {
+		t.Parallel()
+		hr := readalongHarness(t)
+		old := seedEarlier(hr, state.GoalReadalong, state.Done, "")
+		otherModel(hr, old)
+		hr.srv.addKind(214, ReadalongKind, "Author/Book", `{}`)
+		stop := hr.runner(hr.h, hr.h.ReadalongJob())
+		defer stop()
+		hr.waitFor("done", func() bool { s, _ := hr.srv.final(214); return s == link.StateDone })
+		b := hr.engineBook(214)
+		if stages := hr.stagesRun(b.ID); b.ID == old.ID || len(stages) == 0 || stages[0] != string(state.Inspecting) {
+			t.Fatalf("engine book %d (earlier %d), stages %v", b.ID, old.ID, stages)
+		}
+		if !hr.readalongResult(214).Transcribed {
+			t.Fatal("not transcribed again")
+		}
+	})
+	t.Run("generate after a read-along", func(t *testing.T) {
+		t.Parallel()
+		hr := readalongHarness(t)
+		old := seedEarlier(hr, state.GoalReadalong, state.Done, "")
+		otherModel(hr, old)
+		hr.srv.add(215, "Author/Book", `{"source":"audio"}`)
+		stop := hr.runner(hr.h, hr.h.ReadalongJob())
+		defer stop()
+		hr.waitFor("done", func() bool { s, _ := hr.srv.final(215); return s == link.StateDone })
+		b := hr.engineBook(215)
+		if b.ID == old.ID && !slices.Contains(hr.stagesRun(b.ID), string(state.ASR)) {
+			t.Fatalf("went on from the read-along run: %v", hr.stagesRun(b.ID))
+		}
+	})
 }
 
 // Asking again after a failed sweep resumes at sanitizing. Each EPUB sentence

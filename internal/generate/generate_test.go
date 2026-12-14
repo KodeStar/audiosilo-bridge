@@ -345,6 +345,10 @@ type harness struct {
 	bg sync.WaitGroup
 }
 
+// testASR is the harness's ASR settings, loaded: a kept transcript with none
+// recorded is reused under them.
+func testASR() pipeline.ASRSettings { return pipeline.ASRSettings{Model: "large-v3", Language: "en"} }
+
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	dir := t.TempDir()
@@ -422,6 +426,7 @@ func (hr *harness) handlerWith(engine func() Engine) *Handler {
 	return New(Options{DB: hr.db, Engine: engine, Libraries: hr.libs,
 		Mount:  func(int64, string) (string, bool) { return hr.libs.root, false },
 		Server: func() Server { return hr.cl }, WorkRoot: hr.work, Version: "0.2.0", RetentionDays: 30,
+		ASR:  testASR,
 		Poll: 10 * time.Millisecond, IdlePoll: 10 * time.Millisecond, Recheck: time.Hour, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Background: hr.background})
 }
@@ -569,6 +574,10 @@ func TestGenerateFolderBook(t *testing.T) {
 		b.Kind != "audio" || b.ContribMode != "local" || b.IdentitySources["title"] != "server" {
 		t.Fatalf("engine book = %+v", b)
 	}
+	// The mapping names the job's server, so the held list goes to it alone.
+	if m, err := hr.db.GetGenerateBook(context.Background(), 21); err != nil || m.ServerID != "srv" {
+		t.Fatalf("mapping = %+v, %v", m, err)
+	}
 	close(asr)
 
 	hr.waitFor("done", func() bool { s, _ := hr.srv.final(21); return s == link.StateDone })
@@ -715,12 +724,25 @@ func TestGenerateResume(t *testing.T) {
 	if sj, _ := hr.db.GetServerJob(context.Background(), 25); sj.State != store.JobRunning {
 		t.Fatalf("the stopped job = %+v", sj)
 	}
+	// A mapping that names no server (written before migration 0023) is the
+	// resumed claim's server's once it is taken up.
+	m, err := hr.db.GetGenerateBook(context.Background(), 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ServerID = ""
+	if err := hr.db.PutGenerateBook(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
 	close(gate)
 	stop2 := hr.runner(hr.handler())
 	defer stop2()
 	hr.waitFor("done", func() bool { s, _ := hr.srv.final(25); return s == link.StateDone })
 	if after := hr.engineBook(25); after.ID != before.ID {
 		t.Fatalf("the resumed job made a new engine book (%d, was %d)", after.ID, before.ID)
+	}
+	if m, err := hr.db.GetGenerateBook(context.Background(), 25); err != nil || m.ServerID != "srv" {
+		t.Fatalf("the resumed mapping = %+v, %v", m, err)
 	}
 	books, _ := hr.db.ListBooks(context.Background())
 	if len(books) != 1 {

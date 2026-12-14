@@ -1,0 +1,461 @@
+package generate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
+	"github.com/kodestar/audiosilo-bridge/internal/jobs"
+	"github.com/kodestar/audiosilo-bridge/internal/link"
+	"github.com/kodestar/audiosilo-bridge/internal/pipeline"
+	"github.com/kodestar/audiosilo-bridge/internal/readalong"
+	"github.com/kodestar/audiosilo-bridge/internal/store"
+)
+
+// narrationHarness is the read-along harness with the folder book's ebook gone
+// and its library's option on (Phase 3d), the server's chapters on it.
+func narrationHarness(t *testing.T) *harness {
+	t.Helper()
+	hr := readalongHarness(t)
+	hr.srv.set(func() {
+		for _, p := range []string{"Author/Book", "Loose.m4b"} {
+			b := hr.srv.books[p]
+			b.Info.Ebook = nil
+			b.Info.ReadalongFromNarration = true
+			b.Info.Chapters = []link.BookChapter{{Title: "One", Start: 0}, {Title: "Two", Start: 3600.5}}
+			hr.srv.books[p] = b
+		}
+	})
+	return hr
+}
+
+// setBook changes the server's facts of the book at p.
+func (hr *harness) setBook(p string, change func(*link.BookInfo)) {
+	hr.srv.set(func() {
+		b := hr.srv.books[p]
+		info := *b.Info
+		change(&info)
+		b.Info = &info
+		hr.srv.books[p] = b
+	})
+}
+
+// A book with no ebook whose library makes read-alongs from the narration gets
+// the EPUB and its map, the EPUB first; asked again, the same EPUB isn't written
+// again (its time kept, so a reader's sync by its digest keeps its place).
+func TestReadalongFromNarrationWrites(t *testing.T) {
+	t.Parallel()
+	hr := narrationHarness(t)
+	stop := hr.runner(hr.h, hr.h.ReadalongJob())
+	defer stop()
+	hr.srv.addKind(301, ReadalongKind, "Author/Book", `{}`)
+	hr.waitFor("done", func() bool { s, _ := hr.srv.final(301); return s == link.StateDone })
+	var req pipeline.ReadalongRequest
+	raw, _ := os.ReadFile(filepath.Join(hr.engineBook(301).WorkDir, readalong.RequestPath))
+	if err := json.Unmarshal(raw, &req); err != nil || req.Ebook != "" || req.Narration == nil || req.Narration.File != "readalong.epub" ||
+		req.Narration.Title != "The Book" || len(req.Narration.Chapters) != 2 || req.Narration.Chapters[1].Start != 3600.5 ||
+		req.Narration.Narrators[0] != "A Reader" {
+		t.Fatalf("request = %s, %v", raw, err)
+	}
+	adir := filepath.Join(hr.root, "Author", "Book", AttachDir)
+	epub := filepath.Join(adir, narrationEbookName)
+	m := readMap(t, filepath.Join(adir, readalongName))
+	if m.Ebook.File != "readalong.epub" || m.Ebook.SHA256 != fileSHA(t, epub) {
+		t.Fatalf("map ebook %+v", m.Ebook)
+	}
+	if res := hr.readalongResult(301); !res.FromNarration || res.File != "readalong.json" {
+		t.Fatalf("result %+v", res)
+	}
+	old := time.Now().Add(-48 * time.Hour).Truncate(time.Second)
+	if err := os.Chtimes(epub, old, old); err != nil {
+		t.Fatal(err)
+	}
+	hr.setBook("Author/Book", func(i *link.BookInfo) {
+		i.Ebook = &link.Ebook{Path: "Author/Book/.audiosilo/readalong.epub", Size: 10, Source: link.EbookSourceTranscript}
+	})
+	hr.srv.addKind(302, ReadalongKind, "Author/Book", `{}`)
+	hr.waitFor("done again", func() bool { s, _ := hr.srv.final(302); return s == link.StateDone })
+	if info, err := os.Stat(epub); err != nil || !info.ModTime().Equal(old) {
+		t.Fatalf("the unchanged EPUB was written again: %v %v", info.ModTime(), err)
+	}
+
+	// A single-file book's pair is prefixed.
+	hr.srv.addKind(303, ReadalongKind, "Loose.m4b", `{}`)
+	hr.waitFor("single", func() bool { s, _ := hr.srv.final(303); return s == link.StateDone })
+	if m := readMap(t, filepath.Join(hr.root, AttachDir, "Loose.readalong.json")); m.Ebook.File != "Loose.readalong.epub" ||
+		m.Ebook.SHA256 != fileSHA(t, filepath.Join(hr.root, AttachDir, "Loose.readalong.epub")) {
+		t.Fatalf("single-file map ebook %+v", m.Ebook)
+	}
+}
+
+func readMap(t *testing.T, p string) readalong.Map {
+	t.Helper()
+	raw, err := os.ReadFile(p) //nolint:gosec // test file
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m readalong.Map
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// The narration read-along's refusals: the option off (allowed only with it on),
+// a real ebook or the option going off while it ran, and the EPUB purged during a
+// park. None writes anything.
+func TestReadalongFromNarrationRefusals(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup func(hr *harness)
+		after func(hr *harness, b store.Book)
+		want  string
+	}{
+		{"option off, no ebook", func(hr *harness) {
+			hr.setBook("Author/Book", func(i *link.BookInfo) { i.ReadalongFromNarration = false })
+		}, nil, string(errNoReadalongEbook)},
+		{"option off, the narration's ebook", func(hr *harness) {
+			hr.setBook("Author/Book", func(i *link.BookInfo) {
+				i.ReadalongFromNarration = false
+				i.Ebook = &link.Ebook{Path: "Author/Book/.audiosilo/readalong.epub", Size: 1, Source: link.EbookSourceTranscript}
+			})
+		}, nil, string(errNarrationOff)},
+		{"a real ebook came", nil, func(hr *harness, _ store.Book) {
+			hr.setBook("Author/Book", func(i *link.BookInfo) { i.Ebook = &link.Ebook{Path: "Author/Book/Book.epub", Size: 100} })
+		}, string(errEbookArrived)},
+		{"the option went off", nil, func(hr *harness, _ store.Book) {
+			hr.setBook("Author/Book", func(i *link.BookInfo) { i.ReadalongFromNarration = false })
+		}, string(errNarrationOff)},
+		{"the EPUB was purged", nil, func(_ *harness, b store.Book) {
+			_ = os.Remove(filepath.Join(b.WorkDir, readalong.NarrationPath))
+		}, string(errNarrationPurged)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hr := narrationHarness(t)
+			if tc.setup != nil {
+				tc.setup(hr)
+			}
+			if tc.after != nil {
+				hr.exec.afterAlign = func(b store.Book) { tc.after(hr, b) }
+			}
+			stop := hr.runner(hr.h, hr.h.ReadalongJob())
+			defer stop()
+			hr.srv.addKind(310, ReadalongKind, "Author/Book", `{}`)
+			hr.failedWith(310, tc.want)
+			if _, err := os.Stat(filepath.Join(hr.root, "Author", "Book", AttachDir)); err == nil {
+				t.Fatal("a refused narration read-along wrote into the book")
+			}
+		})
+	}
+}
+
+// A real ebook that comes while the save waits in a book_not_writable park still
+// ends the job writing nothing once the folder can be written.
+func TestReadalongFromNarrationRealEbookDuringAPark(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root writes through 0555")
+	}
+	hr := narrationHarness(t)
+	book := filepath.Join(hr.root, "Author", "Book")
+	hr.exec.afterAlign = func(store.Book) { _ = os.Chmod(book, 0o555) } //nolint:gosec // the test's own folder
+	t.Cleanup(func() { _ = os.Chmod(book, 0o755) })                     //nolint:gosec // as above
+	hr.srv.addKind(311, ReadalongKind, "Author/Book", `{}`)
+	stop := hr.runner(hr.h, hr.h.ReadalongJob())
+	defer stop()
+	hr.waitFor("the park", func() bool {
+		return hr.srv.saw(311, func(u link.Update, p map[string]any) bool {
+			park, _ := p["park"].(map[string]any)
+			return u.State != nil && *u.State == link.StateNeedsAttention && park["code"] == "book_not_writable"
+		})
+	})
+	hr.setBook("Author/Book", func(i *link.BookInfo) { i.Ebook = &link.Ebook{Path: "Author/Book/Book.epub", Size: 100} })
+	if err := os.Chmod(book, 0o755); err != nil { //nolint:gosec // as above
+		t.Fatal(err)
+	}
+	if err := hr.h.Retry(context.Background(), 311); err != nil {
+		t.Fatal(err)
+	}
+	hr.failedWith(311, string(errEbookArrived))
+	if _, err := os.Stat(filepath.Join(book, AttachDir)); err == nil {
+		t.Fatal("the narration read-along was written after the real ebook came")
+	}
+}
+
+// Q2: once a real ebook's map is written, the EPUB made from the narration goes;
+// a link at its name is never followed nor removed.
+func TestRealEbookRemovesTheNarrationEbook(t *testing.T) {
+	t.Parallel()
+	for _, viaLink := range []bool{false, true} {
+		hr := readalongHarness(t) // the folder book has its real ebook
+		adir := filepath.Join(hr.root, "Author", "Book", AttachDir)
+		target := filepath.Join(t.TempDir(), "elsewhere.epub")
+		mustWrite(t, target, "keep me")
+		if viaLink {
+			if err := os.MkdirAll(adir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, filepath.Join(adir, narrationEbookName)); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			mustWrite(t, filepath.Join(adir, narrationEbookName), "made from the narration")
+		}
+		stop := hr.runner(hr.h, hr.h.ReadalongJob())
+		hr.srv.addKind(320, ReadalongKind, "Author/Book", `{}`)
+		hr.waitFor("done", func() bool { s, _ := hr.srv.final(320); return s == link.StateDone })
+		stop()
+		if m := readMap(t, filepath.Join(adir, readalongName)); m.Ebook.File != "Book.epub" {
+			t.Fatalf("the real map names %s", m.Ebook.File)
+		}
+		_, err := os.Lstat(filepath.Join(adir, narrationEbookName))
+		if !viaLink && !os.IsNotExist(err) {
+			t.Fatalf("the narration EPUB stayed: %v", err)
+		}
+		if viaLink && err != nil {
+			t.Fatalf("the link was removed: %v", err)
+		}
+		if raw, err := os.ReadFile(target); err != nil || string(raw) != "keep me" {
+			t.Fatalf("the link's target: %q %v", raw, err)
+		}
+	}
+}
+
+// A .audiosilo that is a link (swapped in after the map's write) is never
+// followed: the EPUB in the folder it points at stays.
+func TestRemoveNarrationEbookRefusesALinkedFolder(t *testing.T) {
+	t.Parallel()
+	hr := readalongHarness(t)
+	book := filepath.Join(t.TempDir(), "Book")
+	elsewhere := filepath.Join(t.TempDir(), "elsewhere")
+	mustWrite(t, filepath.Join(elsewhere, narrationEbookName), "keep me")
+	if err := os.MkdirAll(book, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(elsewhere, filepath.Join(book, AttachDir)); err != nil {
+		t.Fatal(err)
+	}
+	hr.h.removeNarrationEbook(&run{place: place{full: book, dir: book}, rel: "Book"})
+	if raw, err := os.ReadFile(filepath.Join(elsewhere, narrationEbookName)); err != nil || string(raw) != "keep me" {
+		t.Fatalf("the linked folder's EPUB: %q %v", raw, err)
+	}
+}
+
+// retention_days 0: a done generate job of a book the server makes a narration
+// read-along for next keeps its transcripts for that job; one of a book with a
+// real ebook, or one whose heartbeat doesn't say readalong_narration (the
+// server chains nothing then), deletes them as it ends.
+func TestRetentionZeroKeepsTranscriptsForTheChain(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                string
+		realEbook, accepted bool
+		follows             bool
+	}{
+		{"follows", false, true, true},
+		{"a real ebook", true, true, false},
+		{"the server doesn't take readalong_narration", false, false, false},
+	} {
+		follows := tc.follows
+		hr := narrationHarness(t)
+		if tc.realEbook {
+			hr.setBook("Author/Book", func(i *link.BookInfo) { i.Ebook = &link.Ebook{Path: "Author/Book/Book.epub", Size: 100} })
+		}
+		accepted := tc.accepted
+		hr.h.o.ReadalongNarration = func() bool { return accepted }
+		hr.h.o.RetentionDays = 0
+		stop := hr.runner(hr.h)
+		hr.srv.add(330, "Author/Book", `{"source":"audio"}`)
+		hr.waitFor("done", func() bool { s, _ := hr.srv.final(330); return s == link.StateDone })
+		g, err := hr.db.GetGenerateBook(context.Background(), 330)
+		stop()
+		if err != nil || g.EndedAt == "" {
+			t.Fatalf("mapping %+v, %v", g, err)
+		}
+		if swept := g.SweptAt != ""; swept == follows {
+			t.Fatalf("%s: read-along follows %v, swept %v", tc.name, follows, swept)
+		}
+	}
+}
+
+// retention_days 0: the transcripts a done generate job left to the chained
+// read-along go when a read-along job of the book ends, however it ends (here
+// refused at once, its params bad), or an hour after the skip when none ran.
+func TestRetentionZeroChainPurge(t *testing.T) {
+	t.Parallel()
+	for _, readalongEnds := range []bool{true, false} {
+		hr := narrationHarness(t)
+		hr.h.o.RetentionDays = 0
+		if readalongEnds {
+			hr.h.chainWait = time.Hour
+		} else {
+			hr.h.chainWait = 20 * time.Millisecond
+		}
+		stop := hr.runner(hr.h, hr.h.ReadalongJob())
+		hr.srv.add(340, "Author/Book", `{"source":"audio"}`)
+		hr.waitFor("done", func() bool { s, _ := hr.srv.final(340); return s == link.StateDone })
+		if readalongEnds {
+			if g, err := hr.db.GetGenerateBook(context.Background(), 340); err != nil || g.SweptAt != "" {
+				t.Fatalf("swept before the read-along ended: %+v, %v", g, err)
+			}
+			hr.srv.addKind(341, ReadalongKind, "Author/Book", `[1]`)
+			hr.waitFor("failed", func() bool { s, _ := hr.srv.final(341); return s == link.StateFailed })
+		}
+		hr.waitFor("swept", func() bool {
+			g, err := hr.db.GetGenerateBook(context.Background(), 340)
+			return err == nil && g.SweptAt != ""
+		})
+		stop()
+	}
+}
+
+// retention_days 0: the hour after the skip never purges while the chained
+// read-along is claimed here and not ended (still waiting for the engine, so
+// it would transcribe again): it looks again later and purges once that claim
+// ended.
+func TestRetentionZeroChainPurgeWaitsForAClaimedReadalong(t *testing.T) {
+	t.Parallel()
+	hr := narrationHarness(t)
+	hr.h.o.RetentionDays = 0
+	const wait = 20 * time.Millisecond
+	hr.h.chainWait = wait
+	ctx := context.Background()
+	asr := hr.exec.gate("asr")
+	stop := hr.runner(hr.h)
+	defer stop()
+	hr.srv.add(340, "Author/Book", `{"source":"audio"}`)
+	hr.waitFor("asr", func() bool {
+		return hr.srv.saw(340, func(_ link.Update, p map[string]any) bool { return p["stage"] == "asr" })
+	})
+	// Claimed once the runner's start went by, as the chained job would be.
+	lib, path := int64(1), "Author/Book"
+	if err := hr.db.RecordClaim(ctx, store.ServerJob{ID: 341, Kind: ReadalongKind, LibraryID: &lib, Path: &path,
+		Attempt: 1, ServerID: "srv"}); err != nil {
+		t.Fatal(err)
+	}
+	close(asr)
+	hr.waitFor("done", func() bool { s, _ := hr.srv.final(340); return s == link.StateDone })
+	time.Sleep(10 * wait)
+	if g, err := hr.db.GetGenerateBook(ctx, 340); err != nil || g.SweptAt != "" {
+		t.Fatalf("swept while the read-along was claimed: %+v, %v", g, err)
+	}
+	if err := hr.db.FinishServerJob(ctx, 341, 1, store.JobLost, nil, "gone"); err != nil {
+		t.Fatal(err)
+	}
+	hr.waitFor("swept", func() bool {
+		g, err := hr.db.GetGenerateBook(ctx, 340)
+		return err == nil && g.SweptAt != ""
+	})
+}
+
+func fileSHA(t *testing.T, p string) string {
+	t.Helper()
+	_, sum, err := fsutil.FileSHA256(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sum
+}
+
+// A real-ebook read-along whose ebook went, leaving only the one made from the
+// narration, fails as a book with no ebook, never as the option turned off.
+func TestCheckEbookUnchangedNarrationEbookLeft(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{true, false} {
+		r := &run{info: &link.BookInfo{ReadalongFromNarration: on,
+			Ebook: &link.Ebook{Path: "Author/Book/.audiosilo/readalong.epub", Source: link.EbookSourceTranscript}}}
+		if err := checkEbookUnchanged(r, "sum"); !errors.Is(err, errNoReadalongEbook) {
+			t.Fatalf("option %v: %v", on, err)
+		}
+	}
+}
+
+// The held list stays under the server's bounds, its rows and its body: past
+// either, the latest to go are kept.
+func TestCapHeld(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	held := func() []link.HeldTranscript {
+		return []link.HeldTranscript{
+			{LibraryID: 1, Path: "A", Until: at},
+			{LibraryID: 1, Path: "B & C", Until: at.Add(2 * time.Hour)},
+			{LibraryID: 1, Path: "D", Until: at.Add(time.Hour)},
+		}
+	}
+	paths := func(hs []link.HeldTranscript) []string {
+		var out []string
+		for _, h := range hs {
+			out = append(out, h.Path)
+		}
+		return out
+	}
+	if got := paths(capHeld(held(), 3, 1<<20)); !slices.Equal(got, []string{"A", "B & C", "D"}) {
+		t.Fatalf("within both bounds: %v", got)
+	}
+	if got := paths(capHeld(held(), 2, 1<<20)); !slices.Equal(got, []string{"B & C", "D"}) {
+		t.Fatalf("past the rows: %v", got)
+	}
+	// Room for the two latest rows only (JSON escapes the & in "B & C").
+	two := heldRowBytes("B & C") + heldRowBytes("D")
+	if got := paths(capHeld(held(), 3, two)); !slices.Equal(got, []string{"B & C", "D"}) {
+		t.Fatalf("past the bytes: %v", got)
+	}
+}
+
+// The retention sweep leaves a book whose transcripts a retention-0 end left to
+// its chained read-along: that job's end, or the skip's hour, purges them.
+func TestSweepLeavesAChainSkippedBook(t *testing.T) {
+	t.Parallel()
+	db, err := store.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	root := t.TempDir()
+	eng := holdEngine{held: map[int64]bool{}}
+	h := New(Options{DB: db, WorkRoot: root, Engine: func() Engine { return eng }, Poll: time.Millisecond})
+	wd := filepath.Join(root, "chained")
+	mustWrite(t, filepath.Join(wd, "transcripts-raw", "ch001.json"), "x")
+	b, err := db.CreateBook(ctx, store.NewBook{SourcePath: "/lib/chained", WorkDir: wd, Title: "chained"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = db.SetBookState(ctx, b.ID, "done", "", "", "")
+	_ = db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: 1, BookID: &b.ID, LibraryID: 1, RelPath: "chained"})
+	_ = db.EndGenerateBook(ctx, store.StopGuard{JobID: 1, Attempt: 1}, time.Now().Add(-time.Hour))
+	h.chainSkips = map[int64]chainSkip{b.ID: {job: jobs.Job{ID: 1, Attempt: 1}, libraryID: 1, rel: "chained"}}
+	if n, err := h.SweepTranscripts(ctx, 0); err != nil || n != 0 || !present(wd) {
+		t.Fatalf("a chain-skipped book: swept %d, %v, present %v", n, err, present(wd))
+	}
+	h.dropSkip(b.ID)
+	if n, err := h.SweepTranscripts(ctx, 0); err != nil || n != 1 || present(wd) {
+		t.Fatalf("once its skip ended: swept %d, %v", n, err)
+	}
+}
+
+// A skip's hour ends only that skip: a later job's end on the same engine book
+// (a generate job that continued a chapters run) waits its own.
+func TestChainSkipTimerEndsOnlyItsOwnSkip(t *testing.T) {
+	t.Parallel()
+	eng := holdEngine{held: map[int64]bool{}}
+	h := New(Options{Engine: func() Engine { return eng }})
+	h.chainWait = 10 * time.Millisecond
+	lib := int64(1)
+	h.skipForChain(&run{job: jobs.Job{ID: 1, Attempt: 1, LibraryID: &lib}, bookID: 5, rel: "A"})
+	h.mu.Lock()
+	h.chainSkips[5] = chainSkip{job: jobs.Job{ID: 2, Attempt: 1, LibraryID: &lib}, libraryID: lib, rel: "A"}
+	h.mu.Unlock()
+	time.Sleep(100 * time.Millisecond)
+	if !h.chainPending(5) {
+		t.Fatal("the first skip's hour ended the later one")
+	}
+}

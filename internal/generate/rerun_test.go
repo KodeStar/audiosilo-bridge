@@ -309,7 +309,7 @@ func TestGenerateCancelledWhileWaitingForTheEngineStopsItsBook(t *testing.T) {
 func TestGenerateSweptBookStartsOver(t *testing.T) {
 	t.Parallel()
 	hr := newHarness(t)
-	h := New(Options{DB: hr.db, Engine: func() Engine { return hr.sched }, Libraries: hr.libs,
+	h := New(Options{ASR: testASR, DB: hr.db, Engine: func() Engine { return hr.sched }, Libraries: hr.libs,
 		Mount:  func(int64, string) (string, bool) { return hr.libs.root, false },
 		Server: func() Server { return hr.cl }, WorkRoot: hr.work, Version: "0.2.0", RetentionDays: 0,
 		Poll: 10 * time.Millisecond, IdlePoll: 10 * time.Millisecond, Recheck: time.Hour, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
@@ -347,7 +347,7 @@ func TestGenerateSweptIssueBookNeedsAGitHubToken(t *testing.T) {
 	var cred atomic.Pointer[error]
 	setCred := func(err error) { cred.Store(&err) }
 	setCred(nil)
-	h := New(Options{DB: hr.db, Engine: func() Engine { return hr.sched }, Libraries: hr.libs,
+	h := New(Options{ASR: testASR, DB: hr.db, Engine: func() Engine { return hr.sched }, Libraries: hr.libs,
 		Mount:  func(int64, string) (string, bool) { return hr.libs.root, false },
 		Server: func() Server { return hr.cl }, WorkRoot: hr.work, Version: "0.2.0", RetentionDays: 0,
 		ContribCredential: func(context.Context) error { return *cred.Load() },

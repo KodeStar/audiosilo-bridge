@@ -2,19 +2,23 @@ package generate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
 	"github.com/kodestar/audiosilo-bridge/internal/jobs"
+	"github.com/kodestar/audiosilo-bridge/internal/link"
 	"github.com/kodestar/audiosilo-bridge/internal/pipeline"
 	"github.com/kodestar/audiosilo-bridge/internal/scratch"
 	"github.com/kodestar/audiosilo-bridge/internal/state"
 	"github.com/kodestar/audiosilo-bridge/internal/store"
+	"github.com/kodestar/audiosilo-bridge/internal/timeutil"
 )
 
 // The transcript retention (decision 5) is policy here: which books, and when.
@@ -95,10 +99,138 @@ func (h *Handler) purgeEnded(ctx context.Context, job jobs.Job, bookID int64) er
 	return err
 }
 
+// chainPurgeAfter is how long the transcripts a retention-0 end left to a chained
+// narration read-along (chainSkip) wait for it: past it, with no such job ended,
+// they go.
+const chainPurgeAfter = time.Hour
+
+// chainSkip is an engine book whose retention-0 purge a done generate or chapters
+// job left to the narration read-along the server chains to it (end): that job's
+// claim (the purge's ending) and its book.
+type chainSkip struct {
+	job       jobs.Job
+	libraryID int64
+	rel       string
+}
+
+// skipForChain records that r's end left its engine book's transcripts to the
+// chained read-along (retention 0 only), and purges them chainPurgeAfter later
+// unless a read-along job of the book ended first (chainEnded). While one is
+// claimed here then (waiting for the engine, parked or running), the purge is
+// left to its end and looked at again chainPurgeAfter on, so a read-along
+// still queued never has to transcribe the book again.
+func (h *Handler) skipForChain(r *run) {
+	if h.o.RetentionDays != 0 || r.job.LibraryID == nil {
+		return
+	}
+	bookID, job := r.bookID, r.job
+	h.mu.Lock()
+	if h.chainSkips == nil {
+		h.chainSkips = map[int64]chainSkip{}
+	}
+	skip := chainSkip{job: job, libraryID: *job.LibraryID, rel: r.rel}
+	h.chainSkips[bookID] = skip
+	h.mu.Unlock()
+	wait := h.chainWait
+	if wait <= 0 {
+		wait = chainPurgeAfter
+	}
+	// This skip's own: a later job's end on the same engine book (a generate
+	// job that continued a chapters run) waits its own hour.
+	mine := func(id int64, s chainSkip) bool {
+		return id == bookID && s.job.ID == job.ID && s.job.Attempt == job.Attempt
+	}
+	h.o.Background(func(ctx context.Context) {
+		for {
+			if timeutil.SleepCtx(ctx, wait) != nil {
+				return
+			}
+			if s, ok := h.skipOf(bookID); !ok || !mine(bookID, s) {
+				return
+			}
+			if !h.readalongClaimed(ctx, skip) {
+				h.purgeSkipped(ctx, mine)
+				return
+			}
+		}
+	})
+}
+
+// skipOf is bookID's skipped purge, if any.
+func (h *Handler) skipOf(bookID int64) (chainSkip, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s, ok := h.chainSkips[bookID]
+	return s, ok
+}
+
+// readalongClaimed reports whether a read-along job of s's book, of the
+// server s's job came from, is claimed here and not ended. A store error
+// counts as none: the fallback purges as before.
+func (h *Handler) readalongClaimed(ctx context.Context, s chainSkip) bool {
+	claimed, err := h.o.DB.RunningBookJob(ctx, s.job.ServerID(), ReadalongKind, s.libraryID, s.rel)
+	if err != nil {
+		h.o.Log.Warn("generate: looking for the chained read-along failed", "err", err)
+	}
+	return err == nil && claimed
+}
+
+// chainEnded purges the transcripts a retention-0 end left to a read-along of the
+// book at (libraryID, one of paths) as that read-along job ends, however it ends
+// (it reused them, or never got as far).
+func (h *Handler) chainEnded(ctx context.Context, libraryID *int64, paths ...string) {
+	if libraryID == nil {
+		return
+	}
+	h.purgeSkipped(ctx, func(_ int64, s chainSkip) bool {
+		return s.libraryID == *libraryID && slices.Contains(paths, s.rel)
+	})
+}
+
+// purgeSkipped purges (purgeAtEnd) the skipped books match picks, dropping them
+// from the list. With no engine (the Bridge stopping) they are left to the sweep.
+func (h *Handler) purgeSkipped(ctx context.Context, match func(int64, chainSkip) bool) {
+	if h.engine() == nil {
+		return
+	}
+	h.mu.Lock()
+	due := map[int64]chainSkip{}
+	for id, s := range h.chainSkips {
+		if match(id, s) {
+			due[id] = s
+			delete(h.chainSkips, id)
+		}
+	}
+	h.mu.Unlock()
+	if len(due) == 0 {
+		return
+	}
+	for id, s := range due {
+		h.purgeAtEnd(ctx, s.job, id)
+	}
+	h.transcriptsChanged()
+}
+
+// dropSkip forgets bookID's skipped purge: its transcripts are purged now.
+func (h *Handler) dropSkip(bookID int64) {
+	h.mu.Lock()
+	delete(h.chainSkips, bookID)
+	h.mu.Unlock()
+}
+
+// chainPending reports a book whose transcripts a retention-0 end left to its
+// chained read-along (skipForChain), not purged yet.
+func (h *Handler) chainPending(bookID int64) bool {
+	_, ok := h.skipOf(bookID)
+	return ok
+}
+
 // SweepTranscripts deletes the transcripts of every finished engine book whose
 // job ended at least retention ago and that wasn't swept yet (one the engine
-// holds is left for the next sweep), and returns how many it swept.
+// holds is left for the next sweep, and one left to its chained read-along to
+// that job's end or chainPurgeAfter), and returns how many it swept.
 func (h *Handler) SweepTranscripts(ctx context.Context, retention time.Duration) (int, error) {
+	defer h.transcriptsChanged()
 	books, err := h.o.DB.UnsweptGenerateBooks(ctx, h.now().Add(-retention))
 	if err != nil {
 		return 0, err
@@ -109,7 +241,7 @@ func (h *Handler) SweepTranscripts(ctx context.Context, retention time.Duration)
 		if ctx.Err() != nil {
 			break
 		}
-		if !finished(b.State, b.Status) {
+		if !finished(b.State, b.Status) || h.chainPending(b.ID) {
 			continue
 		}
 		swept, err := h.purge(ctx, b)
@@ -122,6 +254,70 @@ func (h *Handler) SweepTranscripts(ctx context.Context, retention time.Duration)
 		}
 	}
 	return n, errors.Join(errs...)
+}
+
+// maxHeldPath is the longest book path the server takes in the held list.
+const maxHeldPath = 4096
+
+// heldRowBytes bounds one row of PutTranscripts' body: the path as JSON encodes
+// it, and the rest of the row ({"library_id":<int64>,"path":,"until":"<RFC 3339
+// UTC>"},).
+func heldRowBytes(p string) int {
+	raw, _ := json.Marshal(p)
+	return len(raw) + 80
+}
+
+// HeldTranscripts are the books whose transcripts the retention keeps, each with
+// when they go (its last job's end + transcripts.retention_days): the finished
+// audio runs the sweep would delete later (Phase 3d, the server's read-along
+// estimate), for server serverID (the link the list goes on). Only that server's
+// jobs' books (store.DB.HeldTranscripts), so a Bridge paired again with another
+// server never lists the old one's paths there, even under matching library
+// ids, and of those only the libraries the current link names (Options.
+// Libraries). At most link.MaxHeldTranscripts, in a body under
+// link.MaxHeldTranscriptsBytes, the latest to go first (capHeld).
+func (h *Handler) HeldTranscripts(ctx context.Context, serverID string) ([]link.HeldTranscript, error) {
+	keep := time.Duration(h.o.RetentionDays) * 24 * time.Hour
+	rows, err := h.o.DB.HeldTranscripts(ctx, serverID, h.now().Add(-keep))
+	if err != nil {
+		return nil, err
+	}
+	out := []link.HeldTranscript{}
+	for _, row := range rows {
+		if !finished(row.State, row.Status) || len(row.RelPath) > maxHeldPath || row.RelPath == "" {
+			continue
+		}
+		if h.o.Libraries != nil {
+			if _, ok := h.o.Libraries.Library(row.LibraryID); !ok {
+				continue
+			}
+		}
+		out = append(out, link.HeldTranscript{LibraryID: row.LibraryID, Path: row.RelPath, Until: row.EndedAt.Add(keep)})
+	}
+	// The body's own braces, and room.
+	return capHeld(out, link.MaxHeldTranscripts, link.MaxHeldTranscriptsBytes-1024), nil
+}
+
+// capHeld keeps held within maxRows rows and maxBytes of rows (heldRowBytes):
+// the server refuses the whole list past either bound, so past one the latest
+// to go are kept and the rest left out.
+func capHeld(held []link.HeldTranscript, maxRows, maxBytes int) []link.HeldTranscript {
+	size := 0
+	for _, b := range held {
+		size += heldRowBytes(b.Path)
+	}
+	if len(held) <= maxRows && size <= maxBytes {
+		return held
+	}
+	slices.SortStableFunc(held, func(a, b link.HeldTranscript) int { return b.Until.Compare(a.Until) })
+	n, size := 0, 0
+	for n < len(held) && n < maxRows {
+		if size += heldRowBytes(held[n].Path); size > maxBytes {
+			break
+		}
+		n++
+	}
+	return held[:n]
 }
 
 // fromKeptTranscript starts a fresh generate or chapters job after ASR. The

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -436,3 +437,55 @@ func TestCleanText(t *testing.T) {
 }
 
 func discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// The paired workers' models are what a new run's segments would be decoded
+// with on a worker: each once, kept while a worker is offline, gone with a
+// revoked one.
+func TestPairedModels(t *testing.T) {
+	t.Parallel()
+	h, _, c := newHub(t)
+	ctx := context.Background()
+	if got := h.PairedModels(ctx); len(got) != 0 {
+		t.Fatalf("no worker: %v", got)
+	}
+	ids := map[string]int64{}
+	for _, w := range []struct{ name, model string }{{"a", "large-v3"}, {"b", "large-v3"}, {"c", "turbo"}} {
+		id, _ := pair(t, h, w.name)
+		ids[w.name] = id
+		if _, err := h.Hello(ctx, id, workerproto.Hello{Protocol: 1, Model: w.model}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := h.PairedModels(ctx); !slices.Equal(got, []string{"large-v3", "turbo"}) {
+		t.Fatalf("paired = %v", got)
+	}
+	c.add(ConnectedWindow + time.Second)
+	if got := h.PairedModels(ctx); !slices.Equal(got, []string{"large-v3", "turbo"}) {
+		t.Fatalf("offline = %v", got)
+	}
+	if err := h.RevokeWorker(ctx, ids["c"]); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.PairedModels(ctx); !slices.Equal(got, []string{"large-v3"}) {
+		t.Fatalf("after a revoke = %v", got)
+	}
+}
+
+// After a Bridge restart, before any worker has called (the first minute), the
+// paired workers' stored models still count.
+func TestPairedModelsAfterARestart(t *testing.T) {
+	t.Parallel()
+	h, db, c := newHub(t)
+	ctx := context.Background()
+	id, _ := pair(t, h, "a")
+	if _, err := h.Hello(ctx, id, workerproto.Hello{Protocol: 1, Model: "large-v3"}); err != nil {
+		t.Fatal(err)
+	}
+	restarted := New(Options{DB: db, BridgeVersion: "0.2.0", Now: c.now})
+	if restarted.Connected() {
+		t.Fatal("no worker has called the restarted hub")
+	}
+	if got := restarted.PairedModels(ctx); !slices.Equal(got, []string{"large-v3"}) {
+		t.Fatalf("paired after a restart = %v", got)
+	}
+}

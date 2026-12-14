@@ -281,12 +281,13 @@ var transcriptDirs = []string{
 // transcriptFiles quote the transcript at the work dir's root: the spelling
 // candidates' snippets, the reference matches, the QA reports' looped phrases,
 // the QA plan's and its accepted ledger's reasons, the tail verdicts' looped
-// phrases, the correction and repair logs, and the words a read-along map was
-// aligned from.
+// phrases, the correction and repair logs, the words a read-along map was
+// aligned from, and the EPUB a read-along made from the narration (Phase 3d: the
+// transcript as prose; the copy in the library and the map here stay).
 var transcriptFiles = []string{
 	spelling.CandidatesFile, spelling.ReferenceMatchesFile, qa.ReportJSONName, qa.ReportMDName,
 	qa.PlanFile, qa.AcceptedFile, repair.TailVerdictsName,
-	spelling.CorrectionsLogFile, repair.RepairsLogName, readalong.WordsPath,
+	spelling.CorrectionsLogFile, repair.RepairsLogName, readalong.WordsPath, readalong.NarrationPath,
 }
 
 // carriedTranscript reports whether a file under spelling.RefsDir is a copy of

@@ -17,4 +17,8 @@ const (
 	MapPath = WorkDir + "/map.json"
 	// ReportPath is the stage's figures (coverage, heal, snap), no text.
 	ReportPath = WorkDir + "/align_report.json"
+	// NarrationPath is the EPUB made from the narration (Phase 3d), which the
+	// job writes into the library beside the map. It quotes the transcript, so
+	// the transcript tier's purge takes it (the map stays).
+	NarrationPath = WorkDir + "/narration.epub"
 )
