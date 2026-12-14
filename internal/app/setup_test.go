@@ -43,11 +43,13 @@ type setupServer struct {
 	// a beat carrying it 400 (a server that lists it but can't read it).
 	narration, refuseNarration bool
 	failAt                     map[int]int
-	// transcripts are the PUT /bridge/transcripts bodies.
-	transcripts []string
-	mu          sync.Mutex
-	beats       []map[string]json.RawMessage
-	codes       []int
+	// transcripts are the PUT /bridge/transcripts bodies taken; failTranscripts
+	// answers that many first ones 503.
+	transcripts     []string
+	failTranscripts int
+	mu              sync.Mutex
+	beats           []map[string]json.RawMessage
+	codes           []int
 }
 
 func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -59,8 +61,13 @@ func (f *setupServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPut && r.URL.Path == "/api/v1/bridge/transcripts" {
 		raw, _ := io.ReadAll(r.Body)
 		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.failTranscripts > 0 {
+			f.failTranscripts--
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
 		f.transcripts = append(f.transcripts, string(raw))
-		f.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -1023,6 +1030,19 @@ func TestReportTranscripts(t *testing.T) {
 		}
 		b.reportTranscripts()
 		waitFor(t, "the list again", func() bool { return len(sent(f)) == 2 })
+		b.bg.stop()
+	})
+	t.Run("a failed send goes again at the next beat", func(t *testing.T) {
+		f := &setupServer{kind: "new", narration: true, failTranscripts: 1}
+		b, ctx := pairedBridge(t, f)
+		b.transcriptsWait = time.Millisecond
+		seed(t, b)
+		b.beat(ctx)
+		waitFor(t, "the failed send", func() bool { return b.transcriptsFailed() })
+		drainKick(b)
+		b.beat(ctx)
+		waitFor(t, "the list after the failure", func() bool { return len(sent(f)) == 1 })
+		waitFor(t, "the failure cleared", func() bool { return !b.transcriptsFailed() })
 		b.bg.stop()
 	})
 	t.Run("not accepted", func(t *testing.T) {

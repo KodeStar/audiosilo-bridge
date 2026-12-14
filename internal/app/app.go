@@ -625,7 +625,7 @@ func (b *Bridge) beat(ctx context.Context) {
 		b.mu.Unlock()
 		return
 	}
-	changed, kick, logFit, narrationNow := false, false, false, false
+	changed, kick, logFit, narrationNow, narrationOn := false, false, false, false, false
 	if err == nil {
 		b.refuseOptional(refused)
 		// The libraries are recorded before the link counts as ready (server),
@@ -650,7 +650,7 @@ func (b *Bridge) beat(ctx context.Context) {
 		b.acceptsSetup = time.Since(b.setupRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptSetup)
 		b.acceptsInternet = time.Since(b.internetRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptInternetReachable)
 		b.acceptsNarration = time.Since(b.narrationRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptReadalongNarration)
-		narrationNow = b.acceptsNarration && !withNarration
+		narrationNow, narrationOn = b.acceptsNarration && !withNarration, b.acceptsNarration
 		kick = b.acceptsSetup && !withSetup || b.acceptsInternet && !withInternet || narrationNow
 	} else {
 		b.beatErr = err.Error()
@@ -675,8 +675,10 @@ func (b *Bridge) beat(ctx context.Context) {
 	if kick {
 		b.Kick() // send newly negotiated fields now
 	}
-	if narrationNow {
-		b.reportTranscripts() // a server that has the route: it hears the list now
+	if narrationNow || narrationOn && b.transcriptsFailed() {
+		// A server that has the route hears the list now; one whose last send
+		// failed (unreachable, a fault) hears it again once a beat goes through.
+		b.reportTranscripts()
 	}
 	// Due runs every beat, a changed list or not, and a failed heartbeat too: it
 	// takes the interval that caps a kept mapping state, and ends the states

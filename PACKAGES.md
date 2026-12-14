@@ -2347,7 +2347,8 @@ internal/
             Chapters [{title, start}], Ebook.Source ("transcript": FromNarration,
             the generated EPUB) and Attachments.NarrationEbook mirror the server.
             app/transcripts.go sends it: one in flight, a 2 s settle, only once
-            the server accepted the field.
+            the server accepted the field; a send that failed for a reason other
+            than a 400 goes again at the next beat that goes through.
             Podcast and LibriVox public dials supply evidence. A failed connection
             or DNS lookup triggers an independent public TCP check on the next beat
             (connectivity.go: the configured metadata host and archive.org side by
