@@ -22,6 +22,15 @@ type transcriptsReport struct {
 	again   bool
 }
 
+// narrationAccepted reports whether the heartbeat says readalong_narration (the
+// server accepted it), the server's condition for chaining a narration
+// read-along to a generate or chapters job.
+func (b *Bridge) narrationAccepted() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.acceptsNarration
+}
+
 // reportTranscripts asks for the list to be sent: after the server first accepts
 // readalong_narration on a link, a job's end, a sweep and a book's move. Only to
 // a server that accepted readalong_narration (one that has the route).
@@ -65,10 +74,7 @@ func (b *Bridge) transcriptsSettle() time.Duration {
 // sendTranscripts sends the list once (a failure waits for the next change).
 func (b *Bridge) sendTranscripts(ctx context.Context) {
 	cl := b.conn.Client()
-	b.mu.Lock()
-	accepted := b.acceptsNarration
-	b.mu.Unlock()
-	if cl == nil || !accepted {
+	if cl == nil || !b.narrationAccepted() {
 		return
 	}
 	books, err := b.gen.HeldTranscripts(ctx)

@@ -249,14 +249,26 @@ func TestRemoveNarrationEbookRefusesALinkedFolder(t *testing.T) {
 
 // retention_days 0: a done generate job of a book the server makes a narration
 // read-along for next keeps its transcripts for that job; one of a book with a
-// real ebook (no read-along follows) deletes them as it ends.
+// real ebook, or one whose heartbeat doesn't say readalong_narration (the
+// server chains nothing then), deletes them as it ends.
 func TestRetentionZeroKeepsTranscriptsForTheChain(t *testing.T) {
 	t.Parallel()
-	for _, follows := range []bool{true, false} {
+	for _, tc := range []struct {
+		name                string
+		realEbook, accepted bool
+		follows             bool
+	}{
+		{"follows", false, true, true},
+		{"a real ebook", true, true, false},
+		{"the server doesn't take readalong_narration", false, false, false},
+	} {
+		follows := tc.follows
 		hr := narrationHarness(t)
-		if !follows {
+		if tc.realEbook {
 			hr.setBook("Author/Book", func(i *link.BookInfo) { i.Ebook = &link.Ebook{Path: "Author/Book/Book.epub", Size: 100} })
 		}
+		accepted := tc.accepted
+		hr.h.o.ReadalongNarration = func() bool { return accepted }
 		hr.h.o.RetentionDays = 0
 		stop := hr.runner(hr.h)
 		hr.srv.add(330, "Author/Book", `{"source":"audio"}`)
@@ -267,7 +279,7 @@ func TestRetentionZeroKeepsTranscriptsForTheChain(t *testing.T) {
 			t.Fatalf("mapping %+v, %v", g, err)
 		}
 		if swept := g.SweptAt != ""; swept == follows {
-			t.Fatalf("read-along follows %v: swept %v", follows, swept)
+			t.Fatalf("%s: read-along follows %v, swept %v", tc.name, follows, swept)
 		}
 	}
 }

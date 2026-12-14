@@ -113,6 +113,12 @@ type Options struct {
 	// job ended, a sweep, a book moved), so the server's list (PUT
 	// /bridge/transcripts, Phase 3d) is sent again. nil: nothing is told.
 	TranscriptsChanged func()
+	// ReadalongNarration reports whether the heartbeat says this Bridge makes
+	// read-alongs from the narration (the server accepted readalong_narration):
+	// the server chains a narration read-along to a generate or chapters job only
+	// then, so only then does a retention-0 end leave the transcripts to it. nil:
+	// it does.
+	ReadalongNarration func() bool
 	// ContribCredential reports why no GitHub token resolves (contribute=issue
 	// needs one): nil when one does, else contrib.ErrNoCredential or
 	// contrib.ErrSignInUnrefreshed. A nil func counts as one resolving.
@@ -888,7 +894,7 @@ func (h *Handler) end(ctx context.Context, r *run, res any, err error) (any, err
 		// A done generate or chapters job of a book the server makes a read-along
 		// for from the narration next (Phase 3d's chain) leaves the transcripts to
 		// that job, whose end purges them.
-		if h.release(endCtx, r.job, r.bookID, err != nil) && (err != nil || !r.readalongFollows()) {
+		if h.release(endCtx, r.job, r.bookID, err != nil) && (err != nil || !h.readalongFollows(r)) {
 			h.purgeAtEnd(endCtx, r.job, r.bookID)
 		}
 		h.transcriptsChanged()
@@ -898,9 +904,11 @@ func (h *Handler) end(ctx context.Context, r *run, res any, err error) (any, err
 
 // readalongFollows reports a generate or chapters job whose book the server
 // chains a narration read-along to when it ends done: no ebook of its own, its
-// library's option on (the server checks again as it queues it).
-func (r *run) readalongFollows() bool {
-	return (r.job.Kind == Kind || r.job.Kind == ChaptersKind) && r.narrationMode()
+// library's option on, and the heartbeat saying this Bridge makes them (the
+// server checks all three again as it queues it).
+func (h *Handler) readalongFollows(r *run) bool {
+	return (r.job.Kind == Kind || r.job.Kind == ChaptersKind) && r.narrationMode() &&
+		(h.o.ReadalongNarration == nil || h.o.ReadalongNarration())
 }
 
 // transcriptsChanged tells Options.TranscriptsChanged.

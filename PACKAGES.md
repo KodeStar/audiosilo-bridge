@@ -4857,7 +4857,8 @@ internal/
             made from a REAL ebook removes the generated EPUB (regular files only,
             through an os.Root), the map having replaced the generated one by
             name. A generate or chapters job that a narration read-along follows
-            (the server chains it) skips the retention-0 purge at its end, so the
+            (the server chains it: only while the heartbeat says readalong_narration,
+            Options.ReadalongNarration) skips the retention-0 purge at its end, so the
             read-along reads the transcript; HeldTranscripts lists the finished
             audio books' until (ended_at + retention, latest first, at most 20000,
             paths over 4096 left out) for the server, sent by app after every
