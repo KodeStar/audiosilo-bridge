@@ -1786,10 +1786,14 @@ func (h *Handler) queueBook(ctx context.Context, eng Engine, r *run, nb store.Ne
 // polls (giveWayTries) while the engine is busy with it: a description reading it,
 // which the server asked to give way to this job and which lets go at its next
 // report, or a stage the earlier job's end just stopped. scheduler.ErrBusy when it
-// stays busy.
+// stays busy. A book deleted takes its kept transcripts with it, so the server's
+// list of them is sent again (Options.TranscriptsChanged).
 func (h *Handler) deleteEarlier(ctx context.Context, eng Engine, r *run, id int64) error {
 	for i := 1; ; i++ {
 		err := eng.Delete(ctx, id)
+		if err == nil {
+			h.transcriptsChanged()
+		}
 		if !errors.Is(err, scheduler.ErrBusy) || i == giveWayTries {
 			return err
 		}

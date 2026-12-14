@@ -525,6 +525,22 @@ func TestSweepSkipsAHeldBook(t *testing.T) {
 	}
 }
 
+// deleteEngine is an engine whose Delete succeeds.
+type deleteEngine struct{ Engine }
+
+func (deleteEngine) Delete(context.Context, int64) error { return nil }
+
+// Deleting a book's earlier run takes its kept transcripts with it: the server's
+// list of them is sent again.
+func TestDeleteEarlierReportsTranscripts(t *testing.T) {
+	t.Parallel()
+	var told atomic.Int32
+	h := New(Options{TranscriptsChanged: func() { told.Add(1) }})
+	if err := h.deleteEarlier(context.Background(), deleteEngine{}, &run{}, 7); err != nil || told.Load() != 1 {
+		t.Fatalf("delete: %v, told %d", err, told.Load())
+	}
+}
+
 // readmitEngine is an engine that re-admits a book as it hands out the hold: the
 // Retry of a resumed job that landed while a purge waited for the hold.
 type readmitEngine struct {
