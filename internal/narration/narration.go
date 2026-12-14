@@ -12,6 +12,7 @@
 package narration
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -104,7 +105,6 @@ var ErrNoText = errors.New("the narration has no text to make an ebook of")
 // section is one chapter's content as it is laid out.
 type section struct {
 	title string
-	start float64
 	items []item
 }
 
@@ -125,6 +125,7 @@ func Build(b Book) ([]byte, []Sentence, error) {
 	if len(secs) == 0 {
 		return nil, nil, ErrNoText
 	}
+	lang := language(b.Language)
 	var sentences []Sentence
 	bodies := make([][]byte, len(secs))
 	for k, s := range secs {
@@ -138,13 +139,18 @@ func Build(b Book) ([]byte, []Sentence, error) {
 		for _, p := range paras {
 			sentences = append(sentences, p...)
 		}
-		bodies[k] = sectionXHTML(language(b.Language), s.title, paras)
+		bodies[k] = sectionXHTML(lang, s.title, paras)
 	}
 	raw, err := pack(b, secs, bodies)
 	if err != nil {
 		return nil, nil, err
 	}
 	return raw, sentences, nil
+}
+
+// bookTitle is the book's title, "Narration" for none.
+func bookTitle(b Book) string {
+	return cmp.Or(clean(b.Title), "Narration")
 }
 
 // language is the book's language tag ("und" for none, or one with characters a
@@ -164,17 +170,13 @@ func language(tag string) string {
 // out; a chapter with nothing in it is left out.
 func sections(b Book) []section {
 	chapters := slices.Clone(b.Chapters)
-	slices.SortStableFunc(chapters, func(x, y Chapter) int { return cmpFloat(x.Start, y.Start) })
-	title := clean(b.Title)
-	if title == "" {
-		title = "Narration"
-	}
+	slices.SortStableFunc(chapters, func(x, y Chapter) int { return cmp.Compare(x.Start, y.Start) })
 	if len(chapters) <= 1 {
-		chapters = []Chapter{{Title: title}}
+		chapters = []Chapter{{Title: bookTitle(b)}}
 	}
 	secs := make([]section, len(chapters))
 	for k, c := range chapters {
-		secs[k] = section{title: clean(c.Title), start: c.Start}
+		secs[k] = section{title: clean(c.Title)}
 		if secs[k].title == "" {
 			secs[k].title = fmt.Sprintf("Part %d", k+1)
 		}
@@ -189,9 +191,9 @@ func sections(b Book) []section {
 		return max(k-1, 0)
 	}
 	passages := slices.Clone(b.Passages)
-	slices.SortStableFunc(passages, func(x, y Passage) int { return cmpFloat(x.Start, y.Start) })
+	slices.SortStableFunc(passages, func(x, y Passage) int { return cmp.Compare(x.Start, y.Start) })
 	words := slices.Clone(b.Words)
-	slices.SortStableFunc(words, func(x, y Word) int { return cmpFloat(x.Start, y.Start) })
+	slices.SortStableFunc(words, func(x, y Word) int { return cmp.Compare(x.Start, y.Start) })
 	inPassage := func(t float64) bool {
 		for _, p := range passages {
 			if p.Start <= t && t < p.End {
@@ -418,14 +420,4 @@ func clean(s string) string {
 // bytes that weren't UTF-8).
 func xmlChar(r rune) bool {
 	return r == '\t' || r == '\n' || r == '\r' || r >= 0x20 && r <= 0xD7FF || r >= 0xE000 && r <= 0xFFFC || r >= 0x10000 && r <= 0x10FFFF
-}
-
-func cmpFloat(a, b float64) int {
-	switch {
-	case a < b:
-		return -1
-	case a > b:
-		return 1
-	}
-	return 0
 }

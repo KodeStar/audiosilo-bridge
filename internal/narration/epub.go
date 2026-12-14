@@ -35,10 +35,11 @@ p { margin: 0 0 0.8em; text-indent: 0; }
 // sectionName is section k's file under OEBPS/ (k from 0).
 func sectionName(k int) string { return fmt.Sprintf("text/c%04d.xhtml", k+1) }
 
+// xmlEscaper escapes text for an XML text node or a double-quoted attribute.
+var xmlEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
+
 // esc escapes text for an XML text node or a double-quoted attribute.
-func esc(s string) string {
-	return strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;").Replace(s)
-}
+func esc(s string) string { return xmlEscaper.Replace(s) }
 
 // xhtmlHead opens an XHTML content document titled title.
 func xhtmlHead(b *strings.Builder, lang, title, css string) {
@@ -132,10 +133,7 @@ func identifier(bodies [][]byte) string {
 // fixed times and no extra fields or data descriptors.
 func pack(bk Book, secs []section, bodies [][]byte) ([]byte, error) {
 	lang := language(bk.Language)
-	title := clean(bk.Title)
-	if title == "" {
-		title = "Narration"
-	}
+	title := bookTitle(bk)
 	type entry struct {
 		name string
 		data []byte
