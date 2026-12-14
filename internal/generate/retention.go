@@ -128,7 +128,8 @@ func (h *Handler) skipForChain(r *run) {
 	if h.chainSkips == nil {
 		h.chainSkips = map[int64]chainSkip{}
 	}
-	h.chainSkips[bookID] = chainSkip{job: job, libraryID: *job.LibraryID, rel: r.rel}
+	skip := chainSkip{job: job, libraryID: *job.LibraryID, rel: r.rel}
+	h.chainSkips[bookID] = skip
 	h.mu.Unlock()
 	wait := h.chainWait
 	if wait <= 0 {
@@ -144,11 +145,10 @@ func (h *Handler) skipForChain(r *run) {
 			if timeutil.SleepCtx(ctx, wait) != nil {
 				return
 			}
-			s, ok := h.skipOf(bookID)
-			if !ok || !mine(bookID, s) {
+			if s, ok := h.skipOf(bookID); !ok || !mine(bookID, s) {
 				return
 			}
-			if !h.readalongClaimed(ctx, s) {
+			if !h.readalongClaimed(ctx, skip) {
 				h.purgeSkipped(ctx, mine)
 				return
 			}

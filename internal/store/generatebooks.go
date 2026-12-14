@@ -450,6 +450,7 @@ type HeldTranscript struct {
 // narration.
 func (db *DB) HeldTranscripts(ctx context.Context, serverID string, cutoff time.Time) ([]HeldTranscript, error) {
 	if serverID == "" {
+		// Not redundant: '' would match every unowned (pre-0023) row.
 		return nil, nil
 	}
 	rows, err := db.sql.QueryContext(ctx,
