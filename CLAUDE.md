@@ -125,7 +125,8 @@ internal/
               0016 server_jobs.share_off, 0017 audible_accounts.push_at/push_error,
               0018 audible_accounts.push_reread,
               0019 books.share_skipped, 0020 audible_push.row_read,
-              0021 server_jobs.pairing, 0022 audible_removals)
+              0021 server_jobs.pairing, 0022 audible_removals,
+              0023 generate_books.server_id)
   auth/       the page's single password + hashed sessions + login limiter
   -- Phase 1a --
   generate/   sidecars.generate: server job -> engine book -> .audiosilo/ + rescan;

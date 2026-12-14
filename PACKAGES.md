@@ -1845,7 +1845,9 @@ internal/
             again never names the old server's paths to the new one, even under
             matching library ids). Older rows read '' and are never listed, the
             safer choice over adopting the pairing in place: the server that ran
-            them is not known. They are still swept and reused.
+            them is not known. They are still swept and reused; a resumed claim
+            that takes a mapping up (generate.attach) records its own server on
+            it (SetGenerateBookServer), as for another server's job of the same id.
   state/    per-book pipeline state machine: table-driven states/lanes/transitions,
             CanStart/NextState guards, the audit fix-loop cap. Pure, no I/O. M6 added
             ParkCode (typed park reasons - M7 added contrib_unavailable, core_needed,

@@ -1895,6 +1895,14 @@ func (h *Handler) attach(ctx context.Context, eng Engine, r *run, m store.Genera
 			return err
 		}
 	}
+	// The mapping is this claim's server's now (one from before migration 0023
+	// names none, another server's job of the same id names that one), so the
+	// held list goes to it (HeldTranscripts).
+	if sid := r.job.ServerID(); sid != "" && m.ServerID != sid {
+		if err := h.o.DB.SetGenerateBookServer(ctx, r.job.ID, sid); err != nil {
+			return err
+		}
+	}
 	r.sourceOf(b)
 	if scheduler.IsCancelled(b) {
 		// The cancel read here is the one taken up: a book whose status changed

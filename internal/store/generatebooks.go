@@ -343,6 +343,16 @@ func (db *DB) ReopenGenerateBook(ctx context.Context, serverJobID int64) error {
 	return err
 }
 
+// SetGenerateBookServer records serverID as the server whose job the mapping
+// of serverJobID is: a resumed claim taking up a mapping written before
+// migration 0023 (no server id) or by another server's job of the same id, so
+// HeldTranscripts lists the book to the server that ran it last.
+func (db *DB) SetGenerateBookServer(ctx context.Context, serverJobID int64, serverID string) error {
+	_, err := db.sql.ExecContext(ctx,
+		`UPDATE generate_books SET server_id = ? WHERE server_job_id = ?`, serverID, serverJobID)
+	return err
+}
+
 // GenerateBookFollowed reports whether an open sidecars.generate job (a mapping
 // whose end isn't recorded) follows the engine book bookID.
 func (db *DB) GenerateBookFollowed(ctx context.Context, bookID int64) (bool, error) {

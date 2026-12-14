@@ -724,12 +724,25 @@ func TestGenerateResume(t *testing.T) {
 	if sj, _ := hr.db.GetServerJob(context.Background(), 25); sj.State != store.JobRunning {
 		t.Fatalf("the stopped job = %+v", sj)
 	}
+	// A mapping that names no server (written before migration 0023) is the
+	// resumed claim's server's once it is taken up.
+	m, err := hr.db.GetGenerateBook(context.Background(), 25)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.ServerID = ""
+	if err := hr.db.PutGenerateBook(context.Background(), m); err != nil {
+		t.Fatal(err)
+	}
 	close(gate)
 	stop2 := hr.runner(hr.handler())
 	defer stop2()
 	hr.waitFor("done", func() bool { s, _ := hr.srv.final(25); return s == link.StateDone })
 	if after := hr.engineBook(25); after.ID != before.ID {
 		t.Fatalf("the resumed job made a new engine book (%d, was %d)", after.ID, before.ID)
+	}
+	if m, err := hr.db.GetGenerateBook(context.Background(), 25); err != nil || m.ServerID != "srv" {
+		t.Fatalf("the resumed mapping = %+v, %v", m, err)
 	}
 	books, _ := hr.db.ListBooks(context.Background())
 	if len(books) != 1 {
