@@ -1,9 +1,9 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -14,7 +14,6 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
 	"github.com/kodestar/audiosilo-bridge/internal/narration"
 	"github.com/kodestar/audiosilo-bridge/internal/readalong"
-	"github.com/kodestar/audiosilo-bridge/internal/repair"
 	"github.com/kodestar/audiosilo-bridge/internal/scheduler"
 	"github.com/kodestar/audiosilo-bridge/internal/store"
 	"github.com/kodestar/audiosilo-bridge/internal/transcript"
@@ -47,27 +46,16 @@ type narrationRun struct {
 // narrationAlign makes the EPUB and its map from the narration.
 func (e *Executor) narrationAlign(ctx context.Context, book store.Book, r scheduler.StageReport, n narrationRun) (scheduler.StageResult, error) {
 	tl, rep := n.tl, n.rep
-	verdicts, err := repair.TailVerdictsByChapter(book.WorkDir)
+	loops, err := withTailVerdicts(book.WorkDir, tl, n.loops)
 	if err != nil {
-		return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: read the tail verdicts: %w", err)
-	}
-	loops := n.loops
-	for ch, v := range verdicts {
-		if w, ok := tl.ChapterWindow(ch, v.ClipStart, v.ClipEnd); ok {
-			loops = append(loops, w)
-		}
+		return scheduler.StageResult{}, err
 	}
 	wins := readalong.LoopWindows(loops)
-	rep.HealLoopWindows = len(loops)
 	patches, healed, err := e.healWindows(ctx, book, r, tl, wins, n.ffmpeg)
 	if err != nil {
 		return scheduler.StageResult{}, err
 	}
-	rep.HealWindows = len(wins)
-	for _, w := range wins {
-		rep.HealSeconds += w.End - w.Start
-	}
-	rep.HealSeconds = math.Round(rep.HealSeconds*10) / 10
+	rep.recordHeal(loops, wins)
 
 	bookWords := tl.BookWords(n.words, patches)
 	if err := writeReadalongWords(book.WorkDir, bookWords); err != nil {
@@ -75,8 +63,9 @@ func (e *Executor) narrationAlign(ctx context.Context, book store.Book, r schedu
 	}
 	in := narration.Book{Title: n.req.Narration.Title, Authors: n.req.Narration.Authors, Narrators: n.req.Narration.Narrators,
 		Language: n.prov.Language, Chapters: narrationChapters(n.req.Narration.Chapters, n.manifest, tl)}
-	for _, w := range bookWords {
-		in.Words = append(in.Words, narration.Word{W: w.W, Start: w.Start, End: w.End})
+	in.Words = make([]narration.Word, len(bookWords))
+	for k, w := range bookWords {
+		in.Words[k] = narration.Word{W: w.W, Start: w.Start, End: w.End}
 	}
 	in.Passages = unhealedPassages(book.WorkDir, tl, wins, healed, n.words)
 	raw, sentences, err := narration.Build(in)
@@ -95,11 +84,7 @@ func (e *Executor) narrationAlign(ctx context.Context, book store.Book, r schedu
 		return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: read the ebook made from the narration: %w", err)
 	}
 	rep.EbookSHA256 = epub.SHA256
-	narrated := make([]readalong.NarratedSentence, len(sentences))
-	for k, s := range sentences {
-		narrated[k] = readalong.NarratedSentence{Section: s.Section, Text: s.Text, T0: s.T0, T1: s.T1, Kind: readalong.NarratedKind(s.Kind)}
-	}
-	res, err := readalong.FromNarration(text, narrated)
+	res, err := readalong.FromNarration(text, sentences)
 	if err != nil {
 		return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: %w", err)
 	}
@@ -126,16 +111,9 @@ func narrationChapters(server []NarrationChapter, m audio.Manifest, tl readalong
 		if k < 0 {
 			continue
 		}
-		out = append(out, narration.Chapter{Title: strings.TrimSpace(cmpOr(c.Title, c.MarkerTitle)), Start: tl.Chapters[k].Offset})
+		out = append(out, narration.Chapter{Title: cmp.Or(strings.TrimSpace(c.Title), strings.TrimSpace(c.MarkerTitle)), Start: tl.Chapters[k].Offset})
 	}
 	return out
-}
-
-func cmpOr(a, b string) string {
-	if strings.TrimSpace(a) != "" {
-		return a
-	}
-	return b
 }
 
 // unhealedPassages are the chapters a heal window touched that the heal didn't

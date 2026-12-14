@@ -312,26 +312,16 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	first := readalong.Align(sections, tl.BookWords(words, nil))
 	rep.FirstPassCoverage = readalong.TextCoverage(first, tl, lost)
 
-	verdicts, err := repair.TailVerdictsByChapter(book.WorkDir)
+	loops, err = withTailVerdicts(book.WorkDir, tl, loops)
 	if err != nil {
-		return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: read the tail verdicts: %w", err)
-	}
-	for ch, v := range verdicts {
-		if w, ok := tl.ChapterWindow(ch, v.ClipStart, v.ClipEnd); ok {
-			loops = append(loops, w)
-		}
+		return scheduler.StageResult{}, err
 	}
 	wins := tl.HealWindows(first, loops)
-	rep.HealLoopWindows = len(loops)
 	patches, _, err := e.healWindows(ctx, book, r, tl, wins, ffmpeg)
 	if err != nil {
 		return scheduler.StageResult{}, err
 	}
-	rep.HealWindows = len(wins)
-	for _, w := range wins {
-		rep.HealSeconds += w.End - w.Start
-	}
-	rep.HealSeconds = math.Round(rep.HealSeconds*10) / 10
+	rep.recordHeal(loops, wins)
 
 	bookWords := tl.BookWords(words, patches)
 	res := readalong.Align(sections, bookWords)
@@ -343,6 +333,31 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		return scheduler.StageResult{}, err
 	}
 	return e.finishAlign(ctx, book, r, prov, req.Version, res, text, tl, req.Ebook, lost, rep, start)
+}
+
+// withTailVerdicts adds the tail verdicts' windows (placed on the whole-book
+// timeline) to the loop windows the heal re-transcribes.
+func withTailVerdicts(workDir string, tl readalong.Timeline, loops []readalong.Window) ([]readalong.Window, error) {
+	verdicts, err := repair.TailVerdictsByChapter(workDir)
+	if err != nil {
+		return nil, fmt.Errorf("readalong_aligning: read the tail verdicts: %w", err)
+	}
+	for ch, v := range verdicts {
+		if w, ok := tl.ChapterWindow(ch, v.ClipStart, v.ClipEnd); ok {
+			loops = append(loops, w)
+		}
+	}
+	return loops, nil
+}
+
+// recordHeal records the heal's windows in the report.
+func (rep *ReadalongReport) recordHeal(loops, wins []readalong.Window) {
+	rep.HealLoopWindows = len(loops)
+	rep.HealWindows = len(wins)
+	for _, w := range wins {
+		rep.HealSeconds += w.End - w.Start
+	}
+	rep.HealSeconds = math.Round(rep.HealSeconds*10) / 10
 }
 
 // snapOnsets moves each span's start to its speech onset in the chapter FLACs.

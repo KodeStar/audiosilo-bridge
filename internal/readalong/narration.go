@@ -3,6 +3,8 @@ package readalong
 import (
 	"fmt"
 	"strings"
+
+	"github.com/kodestar/audiosilo-bridge/internal/narration"
 )
 
 // The read-along of an EPUB made from the narration (Bridge Phase 3d,
@@ -11,31 +13,11 @@ import (
 // section, in order, and its rune span is the one the CFI is made from, by the
 // same epubcfi port the 3c job uses.
 
-// NarratedKind is what a NarratedSentence is: words with times, text with none (a
-// gap in the map), or a section's heading (in the text, never in the map).
-type NarratedKind int
-
-const (
-	NarratedSpoken NarratedKind = iota
-	NarratedText
-	NarratedHeading
-)
-
-// NarratedSentence is one sentence of a narration EPUB in document order: Section
-// is its section's position among Text.Sections(), T0 and T1 its whole-book times
-// (NarratedSpoken only).
-type NarratedSentence struct {
-	Section int
-	Text    string
-	T0, T1  float64
-	Kind    NarratedKind
-}
-
 // FromNarration makes the alignment of a narration EPUB's text from its sentences:
 // a Span per spoken sentence, a Gap per text one, every sentence found in its
 // section's walked text after the one before it. A sentence that isn't there is
 // the builder's bug, and an error.
-func FromNarration(text *Text, sentences []NarratedSentence) (Result, error) {
+func FromNarration(text *Text, sentences []narration.Sentence) (Result, error) {
 	secs := text.Sections()
 	res := Result{Sections: make([]SectionResult, len(secs))}
 	for k, s := range secs {
@@ -55,7 +37,7 @@ func FromNarration(text *Text, sentences []NarratedSentence) (Result, error) {
 		cursor[s.Section] = end
 		sec := &res.Sections[s.Section]
 		switch s.Kind {
-		case NarratedSpoken:
+		case narration.Spoken:
 			t1 := s.T1
 			if t1 <= s.T0 {
 				t1 = s.T0 + 0.2
@@ -64,7 +46,7 @@ func FromNarration(text *Text, sentences []NarratedSentence) (Result, error) {
 			sec.Spans = append(sec.Spans, Span{Start: start, End: end, T0: round3(s.T0), T1: round3(t1), Matched: ntok, Tokens: ntok})
 			res.Sentences++
 			res.AlignedSentences++
-		case NarratedText:
+		case narration.Text:
 			sec.Gaps = append(sec.Gaps, Gap{Start: start, End: end})
 			res.Sentences++
 		}

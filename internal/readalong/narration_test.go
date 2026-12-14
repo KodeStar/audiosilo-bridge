@@ -10,7 +10,7 @@ import (
 )
 
 // narrated builds a narration EPUB and reads it back as the job does.
-func narrated(t *testing.T, b narration.Book) (*Text, []NarratedSentence) {
+func narrated(t *testing.T, b narration.Book) (*Text, []narration.Sentence) {
 	t.Helper()
 	raw, ss, err := narration.Build(b)
 	if err != nil {
@@ -24,11 +24,7 @@ func narrated(t *testing.T, b narration.Book) (*Text, []NarratedSentence) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out := make([]NarratedSentence, len(ss))
-	for k, s := range ss {
-		out[k] = NarratedSentence{Section: s.Section, Text: s.Text, T0: s.T0, T1: s.T1, Kind: NarratedKind(s.Kind)}
-	}
-	return text, out
+	return text, ss
 }
 
 func narrationBook() narration.Book {
@@ -61,7 +57,7 @@ func TestFromNarration(t *testing.T) {
 	}
 	var want []string
 	for _, s := range ss {
-		if s.Kind != NarratedHeading {
+		if s.Kind != narration.Heading {
 			want = append(want, s.Text)
 		}
 	}
@@ -116,11 +112,11 @@ func TestFromNarration(t *testing.T) {
 // a map.
 func TestFromNarrationMissingSentence(t *testing.T) {
 	text, ss := narrated(t, narrationBook())
-	ss = append(ss, NarratedSentence{Section: 1, Text: "Never written.", T0: 61, T1: 62})
+	ss = append(ss, narration.Sentence{Section: 1, Text: "Never written.", T0: 61, T1: 62})
 	if _, err := FromNarration(text, ss); err == nil {
 		t.Fatal("a missing sentence was taken")
 	}
-	if _, err := FromNarration(text, []NarratedSentence{{Section: 5, Text: "x"}}); err == nil {
+	if _, err := FromNarration(text, []narration.Sentence{{Section: 5, Text: "x"}}); err == nil {
 		t.Fatal("a section out of range was taken")
 	}
 }
