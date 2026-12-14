@@ -3,6 +3,7 @@ package generate
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -278,4 +279,17 @@ func fileSHA(t *testing.T, p string) string {
 		t.Fatal(err)
 	}
 	return sum
+}
+
+// A real-ebook read-along whose ebook went, leaving only the one made from the
+// narration, fails as a book with no ebook, never as the option turned off.
+func TestCheckEbookUnchangedNarrationEbookLeft(t *testing.T) {
+	t.Parallel()
+	for _, on := range []bool{true, false} {
+		r := &run{info: &link.BookInfo{ReadalongFromNarration: on,
+			Ebook: &link.Ebook{Path: "Author/Book/.audiosilo/readalong.epub", Source: link.EbookSourceTranscript}}}
+		if err := checkEbookUnchanged(r, "sum"); !errors.Is(err, errNoReadalongEbook) {
+			t.Fatalf("option %v: %v", on, err)
+		}
+	}
 }

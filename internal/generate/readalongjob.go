@@ -151,8 +151,9 @@ func hasRealEbook(info *link.BookInfo) bool {
 // readalongEbook is the book's ebook as the server names it, through the checked
 // mapping: its path on the Bridge, a regular file of at most
 // readalong.MaxEbookBytes. errNoReadalongEbook when the server names none of the
-// book's own (errNarrationOff for only one made from the narration, with the
-// option off).
+// book's own (errNarrationOff for only one made from the narration: outside
+// narration mode, so with the option off, except in checkEbookUnchanged, which
+// reads either as errNoReadalongEbook).
 func (r *run) readalongEbook() (string, error) {
 	if !hasRealEbook(r.info) {
 		if r.info != nil && r.info.Ebook.FromNarration() {
@@ -769,7 +770,9 @@ func (h *Handler) removeNarrationEbook(r *run) {
 // one the map was aligned from.
 func checkEbookUnchanged(r *run, sum string) error {
 	ebook, err := r.readalongEbook()
-	if errors.Is(err, errNoReadalongEbook) {
+	if errors.Is(err, errNoReadalongEbook) || errors.Is(err, errNarrationOff) {
+		// Its own ebook went (only one made from the narration may be left,
+		// whatever the option says): the map is of an ebook it no longer has.
 		return errNoReadalongEbook
 	} else if err != nil {
 		return fmt.Errorf("%w (the read-along is kept for the next try)", err)
