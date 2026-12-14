@@ -403,7 +403,7 @@ internal/
             per chapter by start (one titled for the book when there is at most one
             chapter; an untitled one is "Part N"; an empty one is left out), a
             sentence ends at end punctuation or a 2 s pause (at most 60 words), a
-            paragraph at a 1 s pause after 2 sentences and 30 words (at most 250).
+            paragraph at a 1 s pause once it holds 2 sentences or 30 words (at most 250).
             BYTE-DETERMINISTIC: stored zip entries written raw with their CRCs, a 1980
             date, fixed versions and modes; dcterms:modified 2000-01-01, the
             identifier urn:audiosilo:narration:<sha256 of the section bodies>; a
