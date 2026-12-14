@@ -317,6 +317,45 @@ func TestRetentionZeroChainPurge(t *testing.T) {
 	}
 }
 
+// retention_days 0: the hour after the skip never purges while the chained
+// read-along is claimed here and not ended (still waiting for the engine, so
+// it would transcribe again): it looks again later and purges once that claim
+// ended.
+func TestRetentionZeroChainPurgeWaitsForAClaimedReadalong(t *testing.T) {
+	t.Parallel()
+	hr := narrationHarness(t)
+	hr.h.o.RetentionDays = 0
+	const wait = 20 * time.Millisecond
+	hr.h.chainWait = wait
+	ctx := context.Background()
+	asr := hr.exec.gate("asr")
+	stop := hr.runner(hr.h)
+	defer stop()
+	hr.srv.add(340, "Author/Book", `{"source":"audio"}`)
+	hr.waitFor("asr", func() bool {
+		return hr.srv.saw(340, func(_ link.Update, p map[string]any) bool { return p["stage"] == "asr" })
+	})
+	// Claimed once the runner's start went by, as the chained job would be.
+	lib, path := int64(1), "Author/Book"
+	if err := hr.db.RecordClaim(ctx, store.ServerJob{ID: 341, Kind: ReadalongKind, LibraryID: &lib, Path: &path,
+		Attempt: 1, ServerID: "srv"}); err != nil {
+		t.Fatal(err)
+	}
+	close(asr)
+	hr.waitFor("done", func() bool { s, _ := hr.srv.final(340); return s == link.StateDone })
+	time.Sleep(10 * wait)
+	if g, err := hr.db.GetGenerateBook(ctx, 340); err != nil || g.SweptAt != "" {
+		t.Fatalf("swept while the read-along was claimed: %+v, %v", g, err)
+	}
+	if err := hr.db.FinishServerJob(ctx, 341, 1, store.JobLost, nil, "gone"); err != nil {
+		t.Fatal(err)
+	}
+	hr.waitFor("swept", func() bool {
+		g, err := hr.db.GetGenerateBook(ctx, 340)
+		return err == nil && g.SweptAt != ""
+	})
+}
+
 func fileSHA(t *testing.T, p string) string {
 	t.Helper()
 	_, sum, err := fsutil.FileSHA256(p)

@@ -289,3 +289,45 @@ func TestMigrationServerJobsPairing(t *testing.T) {
 		t.Fatalf("a row adopted while unpaired = %+v, %v", sj, err)
 	}
 }
+
+// Phase 3d: a book's job is running while its server's claim of that kind for
+// that book is here and not ended (a park included); another server's, another
+// kind's, another book's or an ended one's is not.
+func TestRunningBookJob(t *testing.T) {
+	db := open(t)
+	ctx := context.Background()
+	lib, path, other := int64(3), "Author/Book", "Author/Other"
+	claim := func(id int64, server, kind string, p *string) {
+		t.Helper()
+		if err := db.RecordClaim(ctx, ServerJob{ID: id, Kind: kind, LibraryID: &lib, Path: p, Attempt: 1, ServerID: server}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	running := func(server, kind string, library int64, p string) bool {
+		t.Helper()
+		ok, err := db.RunningBookJob(ctx, server, kind, library, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+	claim(1, "srv-b", "readalong.align", &path)
+	claim(2, "srv-a", "sidecars.generate", &path)
+	claim(3, "srv-a", "readalong.align", &other)
+	if running("srv-a", "readalong.align", lib, path) {
+		t.Fatal("another server's, kind's or book's claim counts")
+	}
+	claim(4, "srv-a", "readalong.align", &path)
+	if err := db.SetServerJobReport(ctx, 4, 1, json.RawMessage(`{}`), "parked"); err != nil {
+		t.Fatal(err)
+	}
+	if !running("srv-a", "readalong.align", lib, path) || running("srv-a", "readalong.align", 4, path) {
+		t.Fatal("the parked claim is not running, or another library's is")
+	}
+	if err := db.FinishServerJob(ctx, 4, 1, JobFailed, nil, "no"); err != nil {
+		t.Fatal(err)
+	}
+	if running("srv-a", "readalong.align", lib, path) {
+		t.Fatal("an ended claim counts")
+	}
+}

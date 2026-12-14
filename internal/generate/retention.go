@@ -115,8 +115,10 @@ type chainSkip struct {
 
 // skipForChain records that r's end left its engine book's transcripts to the
 // chained read-along (retention 0 only), and purges them chainPurgeAfter later
-// unless a read-along job of the book ended first (chainEnded). One still
-// followed then (the read-along running on it) is left to that job's end.
+// unless a read-along job of the book ended first (chainEnded). While one is
+// claimed here then (waiting for the engine, parked or running), the purge is
+// left to its end and looked at again chainPurgeAfter on, so a read-along
+// still queued never has to transcribe the book again.
 func (h *Handler) skipForChain(r *run) {
 	if h.o.RetentionDays != 0 || r.job.LibraryID == nil {
 		return
@@ -132,16 +134,45 @@ func (h *Handler) skipForChain(r *run) {
 	if wait <= 0 {
 		wait = chainPurgeAfter
 	}
+	// This skip's own: a later job's end on the same engine book (a generate
+	// job that continued a chapters run) waits its own hour.
+	mine := func(id int64, s chainSkip) bool {
+		return id == bookID && s.job.ID == job.ID && s.job.Attempt == job.Attempt
+	}
 	h.o.Background(func(ctx context.Context) {
-		if timeutil.SleepCtx(ctx, wait) != nil {
-			return
+		for {
+			if timeutil.SleepCtx(ctx, wait) != nil {
+				return
+			}
+			s, ok := h.skipOf(bookID)
+			if !ok || !mine(bookID, s) {
+				return
+			}
+			if !h.readalongClaimed(ctx, s) {
+				h.purgeSkipped(ctx, mine)
+				return
+			}
 		}
-		// This skip's own: a later job's end on the same engine book (a generate
-		// job that continued a chapters run) waits its own hour.
-		h.purgeSkipped(ctx, func(id int64, s chainSkip) bool {
-			return id == bookID && s.job.ID == job.ID && s.job.Attempt == job.Attempt
-		})
 	})
+}
+
+// skipOf is bookID's skipped purge, if any.
+func (h *Handler) skipOf(bookID int64) (chainSkip, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	s, ok := h.chainSkips[bookID]
+	return s, ok
+}
+
+// readalongClaimed reports whether a read-along job of s's book, of the
+// server s's job came from, is claimed here and not ended. A store error
+// counts as none: the fallback purges as before.
+func (h *Handler) readalongClaimed(ctx context.Context, s chainSkip) bool {
+	claimed, err := h.o.DB.RunningBookJob(ctx, s.job.ServerID(), ReadalongKind, s.libraryID, s.rel)
+	if err != nil {
+		h.o.Log.Warn("generate: looking for the chained read-along failed", "err", err)
+	}
+	return err == nil && claimed
 }
 
 // chainEnded purges the transcripts a retention-0 end left to a read-along of the
@@ -190,9 +221,7 @@ func (h *Handler) dropSkip(bookID int64) {
 // chainPending reports a book whose transcripts a retention-0 end left to its
 // chained read-along (skipForChain), not purged yet.
 func (h *Handler) chainPending(bookID int64) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	_, ok := h.chainSkips[bookID]
+	_, ok := h.skipOf(bookID)
 	return ok
 }
 

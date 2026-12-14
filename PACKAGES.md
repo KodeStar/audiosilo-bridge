@@ -4871,15 +4871,18 @@ internal/
             read-along reads the transcript (skipForChain, in memory): the purge
             runs as any read-along job of that book ends, however it ends
             (chainEnded, from ReadalongJob's Run and Abandon), or chainPurgeAfter
-            (1 h) after the skip when none did (that skip's own: a later skip of the
+            (1 h) after the skip when none did and none is claimed here unended
+            (store.RunningBookJob: its server's readalong.align of the book, running
+            or parked; while one is, the purge waits for its end and is looked at
+            again every chainPurgeAfter) (that skip's own: a later skip of the
             same engine book waits its own hour; the daily sweep leaves a skipped
             book; a restart leaves it to the sweep);
             HeldTranscripts lists the finished audio books' until (ended_at +
             retention, latest first past either of the server's bounds: 20000 rows
-            or a 16 MiB body, capHeld; paths over 4096 left out) of
-            the libraries the current link names (Options.Libraries, by id only:
-            engine books keep no server identity, so a Bridge paired again with a
-            server whose library ids match the old one's still lists that one's paths) for the
+            or a 16 MiB body, capHeld; paths over 4096 left out) of the link's
+            server alone (generate_books.server_id, migration 0023; a mapping that
+            names none is never listed) and of the libraries that link names
+            (Options.Libraries) for the
             server, sent by app after every sweep, job end, adopted move, earlier
             run deleted (deleteEarlier) and changed library list
             (Options.TranscriptsChanged).
