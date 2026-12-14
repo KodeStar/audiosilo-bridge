@@ -748,11 +748,13 @@ func sameFile(p, sum string) bool {
 // .audiosilo/ once a map of its real ebook is written there (best effort: the
 // server's index reads the real ebook either way). Only a regular file goes,
 // through a root on the folder (a real folder, never a link: os.OpenRoot would
-// follow one), never a link's target.
+// follow one, so the root must be the folder that Lstat saw), never a link's
+// target.
 func (h *Handler) removeNarrationEbook(r *run) {
 	adir := filepath.Join(r.place.dir, AttachDir)
 	name := r.place.prefix + narrationEbookName
-	if info, err := os.Lstat(adir); err != nil || !info.IsDir() {
+	dirInfo, err := os.Lstat(adir)
+	if err != nil || !dirInfo.IsDir() {
 		return
 	}
 	root, err := os.OpenRoot(adir)
@@ -760,6 +762,9 @@ func (h *Handler) removeNarrationEbook(r *run) {
 		return
 	}
 	defer func() { _ = root.Close() }()
+	if opened, err := root.Stat("."); err != nil || !os.SameFile(dirInfo, opened) {
+		return // swapped for a link (or another folder) since the Lstat
+	}
 	info, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return
