@@ -58,6 +58,27 @@ type ReadalongRequest struct {
 	Ebook   string          `json:"ebook"`
 	Files   []ReadalongFile `json:"files"`
 	Version string          `json:"version"`
+	// Narration asks for an EPUB made from the narration instead (Phase 3d, a
+	// book with no ebook): Ebook is then empty.
+	Narration *NarrationRequest `json:"narration,omitempty"`
+}
+
+// NarrationRequest is what the EPUB made from the narration is built from: the
+// book's identity as the server holds it, its effective chapters (whole-book
+// starts; none: the manifest's) and the EPUB's file name in .audiosilo/ (a
+// single-file book's prefixed), which the map names.
+type NarrationRequest struct {
+	Title     string             `json:"title"`
+	Authors   []string           `json:"authors"`
+	Narrators []string           `json:"narrators"`
+	Chapters  []NarrationChapter `json:"chapters"`
+	File      string             `json:"file"`
+}
+
+// NarrationChapter is one of the book's chapters: its title and whole-book start.
+type NarrationChapter struct {
+	Title string  `json:"title"`
+	Start float64 `json:"start"`
 }
 
 // WriteReadalongRequest writes the job's request into the book's work dir.
@@ -69,7 +90,8 @@ func WriteReadalongRequest(workDir string, req ReadalongRequest) error {
 	return fsutil.WriteFileAtomic(filepath.Join(workDir, readalong.RequestPath), append(raw, '\n'), 0o644)
 }
 
-func readReadalongRequest(workDir string) (ReadalongRequest, error) {
+// ReadReadalongRequest reads the job's request from the book's work dir.
+func ReadReadalongRequest(workDir string) (ReadalongRequest, error) {
 	var req ReadalongRequest
 	raw, err := os.ReadFile(filepath.Join(workDir, readalong.RequestPath)) //nolint:gosec // the book's work dir
 	if err != nil {
@@ -78,7 +100,7 @@ func readReadalongRequest(workDir string) (ReadalongRequest, error) {
 	if err := json.Unmarshal(raw, &req); err != nil {
 		return req, err
 	}
-	if req.Ebook == "" || len(req.Files) == 0 {
+	if req.Ebook == "" && (req.Narration == nil || req.Narration.File == "") || len(req.Files) == 0 {
 		return req, errors.New("the request names no ebook or no audio files")
 	}
 	return req, nil
@@ -208,7 +230,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	if ffmpeg == "" {
 		return scheduler.StageResult{}, scheduler.ParkWithCode(state.ParkMediaToolsUnavailable, MediaToolsUnavailableMsg)
 	}
-	req, err := readReadalongRequest(book.WorkDir)
+	req, err := ReadReadalongRequest(book.WorkDir)
 	if err != nil {
 		return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: read the job's request: %w", err)
 	}
@@ -271,6 +293,11 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		rep.Resplit = n
 	}
 
+	if req.Narration != nil {
+		return e.narrationAlign(ctx, book, r, narrationRun{req: req, manifest: manifest, tl: tl, words: words, loops: loops,
+			lost: lost, prov: prov, rep: rep, start: start, ffmpeg: ffmpeg})
+	}
+
 	epub, err := readalong.OpenEPUB(req.Ebook)
 	if err != nil {
 		return scheduler.StageResult{}, ReadalongEbookErr(err)
@@ -296,7 +323,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	}
 	wins := tl.HealWindows(first, loops)
 	rep.HealLoopWindows = len(loops)
-	patches, err := e.healWindows(ctx, book, r, tl, wins, ffmpeg)
+	patches, _, err := e.healWindows(ctx, book, r, tl, wins, ffmpeg)
 	if err != nil {
 		return scheduler.StageResult{}, err
 	}
@@ -312,10 +339,19 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: write the words: %w", err)
 	}
 
-	err = runWithStageHeartbeat(ctx, r, func(elapsed time.Duration) string {
+	if err := snapOnsets(ctx, book, r, &res, tl, ffmpeg, &rep); err != nil {
+		return scheduler.StageResult{}, err
+	}
+	return e.finishAlign(ctx, book, r, prov, req.Version, res, text, tl, req.Ebook, lost, rep, start)
+}
+
+// snapOnsets moves each span's start to its speech onset in the chapter FLACs.
+func snapOnsets(ctx context.Context, book store.Book, r scheduler.StageReport, res *readalong.Result, tl readalong.Timeline,
+	ffmpeg string, rep *ReadalongReport) error {
+	err := runWithStageHeartbeat(ctx, r, func(elapsed time.Duration) string {
 		return fmt.Sprintf("readalong_aligning: still finding the sentence starts in the audio (%s elapsed)", humanDuration(elapsed))
 	}, func() error {
-		stats, serr := readalong.Snap(&res, tl, func(chapter int) ([]float64, error) {
+		stats, serr := readalong.Snap(res, tl, func(chapter int) ([]float64, error) {
 			flac := filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(chapter))
 			return chapterEnergies(ctx, ffmpeg, flac)
 		})
@@ -324,14 +360,21 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	})
 	if err != nil {
 		if ctx.Err() != nil {
-			return scheduler.StageResult{}, ctx.Err()
+			return ctx.Err()
 		}
-		return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: onset snap: %w", err)
+		return fmt.Errorf("readalong_aligning: onset snap: %w", err)
 	}
+	return nil
+}
 
+// finishAlign composes the map of res (its CFIs from text, file the ebook it
+// names), writes it and the report, and ends the stage.
+func (e *Executor) finishAlign(ctx context.Context, book store.Book, r scheduler.StageReport, prov asrProvenance, version string,
+	res readalong.Result, text *readalong.Text, tl readalong.Timeline, file string, lost []int, rep ReadalongReport,
+	start time.Time) (scheduler.StageResult, error) {
 	asrName := prov.decodedModel()
-	m, err := readalong.Build(res, text, tl, req.Ebook, readalong.Generator{
-		Version: req.Version, ASR: path.Base(filepath.ToSlash(asrName)), Now: time.Now(),
+	m, err := readalong.Build(res, text, tl, file, readalong.Generator{
+		Version: version, ASR: path.Base(filepath.ToSlash(asrName)), Now: time.Now(),
 	}, lost)
 	if err != nil {
 		return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: compose the map: %w", err)
@@ -443,25 +486,29 @@ func healKey(w readalong.Window) string {
 // ASR backend: a worker when one is connected) from a clip cut across its
 // chapters' FLACs, and returns the words as patches in in-file time. A finished
 // raw is reused; each clip is deleted once transcribed.
-func (e *Executor) healWindows(ctx context.Context, book store.Book, r scheduler.StageReport, tl readalong.Timeline, wins []readalong.Window, ffmpeg string) ([]readalong.Patch, error) {
+//
+// healed[k] reports window k heard as words with no loop left in them
+// (qa.LoopSpans): a narration read-along's rule for using a chapter's words.
+func (e *Executor) healWindows(ctx context.Context, book store.Book, r scheduler.StageReport, tl readalong.Timeline,
+	wins []readalong.Window, ffmpeg string) (patches []readalong.Patch, healed []bool, err error) {
 	if r.Progress != nil {
 		r.Progress(0, len(wins)+1)
 	}
 	if len(wins) == 0 {
-		return nil, nil
+		return nil, nil, nil
 	}
 	setup, err := e.readyASR(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	dir := filepath.Join(book.WorkDir, readalong.HealPath)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	var patches []readalong.Patch
+	healed = make([]bool, len(wins))
 	for k, w := range wins {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		key := healKey(w)
 		clip := filepath.Join(dir, key+".flac")
@@ -475,9 +522,9 @@ func (e *Executor) healWindows(ctx context.Context, book store.Book, r scheduler
 			}
 			if err := audio.CutSpan(ctx, ffmpeg, parts, clip); err != nil {
 				if ctx.Err() != nil {
-					return nil, ctx.Err()
+					return nil, nil, ctx.Err()
 				}
-				return nil, fmt.Errorf("readalong_aligning: cut heal window %d: %w", k+1, err)
+				return nil, nil, fmt.Errorf("readalong_aligning: cut heal window %d: %w", k+1, err)
 			}
 			job := asr.Job{Audio: clip, OutDir: dir, Language: setup.Language, NoContext: true,
 				Start: tl.FileStart[w.File] + w.Start, Duration: dur}
@@ -486,19 +533,19 @@ func (e *Executor) healWindows(ctx context.Context, book store.Book, r scheduler
 			}, func() error { return setup.Backend.Transcribe(ctx, job) })
 			if terr != nil {
 				if ctx.Err() != nil {
-					return nil, ctx.Err()
+					return nil, nil, ctx.Err()
 				}
-				return nil, fmt.Errorf("readalong_aligning: transcribe heal window %d: %w", k+1, terr)
+				return nil, nil, fmt.Errorf("readalong_aligning: transcribe heal window %d: %w", k+1, terr)
 			}
 		}
 		_ = os.Remove(clip)
 		raw, err := os.ReadFile(rawPath) //nolint:gosec // the book's work dir
 		if err != nil {
-			return nil, fmt.Errorf("readalong_aligning: read heal window %d: %w", k+1, err)
+			return nil, nil, fmt.Errorf("readalong_aligning: read heal window %d: %w", k+1, err)
 		}
 		tr, err := transcript.Normalize(raw, transcript.Meta{Backend: setup.Backend.ID(), Model: setup.Model, Language: setup.Language})
 		if err != nil {
-			return nil, fmt.Errorf("readalong_aligning: heal window %d: %w", k+1, err)
+			return nil, nil, fmt.Errorf("readalong_aligning: heal window %d: %w", k+1, err)
 		}
 		var pw []readalong.Word
 		for _, wd := range transcriptWords(tr) {
@@ -511,12 +558,13 @@ func (e *Executor) healWindows(ctx context.Context, book store.Book, r scheduler
 		// only remove them.
 		if len(pw) > 0 {
 			patches = append(patches, readalong.Patch{File: w.File, Start: w.Start, End: w.End, Words: pw})
+			healed[k] = len(qa.LoopSpans(tr)) == 0
 		}
 		if r.Progress != nil {
 			r.Progress(k+1, len(wins)+1)
 		}
 	}
-	return patches, nil
+	return patches, healed, nil
 }
 
 // writeReadalongWords writes the words the map was aligned from (book time).

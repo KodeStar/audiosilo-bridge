@@ -1,0 +1,253 @@
+package narration
+
+import (
+	"archive/zip"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"strings"
+	"testing"
+)
+
+// words lays text out as words a quarter second each, gap seconds apart, from t.
+func words(t, gap float64, text string) []Word {
+	var out []Word
+	for _, w := range strings.Fields(text) {
+		out = append(out, Word{W: " " + w, Start: t, End: t + 0.25})
+		t += 0.25 + gap
+	}
+	return out
+}
+
+// fixture is a small book: two chapters, a pause-ended sentence, a paragraph
+// break, a passage, characters to escape and a decomposed accent.
+func fixture() Book {
+	var ws []Word
+	ws = append(ws, words(0, 0.05, `Chapter one. It was a "dark" & stormy night!`)...)
+	ws = append(ws, words(5, 0.05, "The rain fell")...) // a new paragraph (2.35 s after two sentences); ends at a 2 s pause
+	ws = append(ws, words(8, 0.05, "on the cafe\u0301 <roof>. Then quiet.")...)
+	ws = append(ws, words(20, 0.05, "Chapter two. Morning came.")...)
+	ws = append(ws, words(40, 0.05, "these words are inside the passage")...)
+	ws = append(ws, words(60, 0.05, "The end.")...)
+	return Book{Title: "The Book", Authors: []string{"An Author"}, Narrators: []string{"A Reader"}, Language: "en",
+		Chapters: []Chapter{{Title: "One", Start: 0}, {Title: "Two", Start: 20}},
+		Words:    ws,
+		Passages: []Passage{{Start: 39, End: 50, Text: "A looped bit, said once. It goes on.\n\nA second paragraph."}}}
+}
+
+func sum(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
+
+// The same narration is the same bytes, build after build; the fixture's digest
+// is pinned so a change to the layout or the packing is a deliberate one.
+func TestDeterministic(t *testing.T) {
+	a, _, err := Build(fixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := Build(fixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(a, b) {
+		t.Fatal("two builds differ")
+	}
+	const golden = "233e99a13fba8b11de380c45853f87e6741cef3af66822a827b36795d6b3a5a7"
+	if got := sum(a); got != golden {
+		t.Fatalf("sha256 = %s, want %s", got, golden)
+	}
+}
+
+// mimetype is the first entry, stored, with no extra field; every entry is stored
+// with the fixed time and no data descriptor.
+func TestZipLayout(t *testing.T) {
+	raw, _, err := Build(fixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(raw[30:], []byte("mimetypeapplication/epub+zip")) {
+		t.Fatalf("the archive doesn't open with a stored mimetype: %q", raw[:60])
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"mimetype", "META-INF/container.xml", "OEBPS/content.opf", "OEBPS/nav.xhtml", "OEBPS/style.css",
+		"OEBPS/text/c0001.xhtml", "OEBPS/text/c0002.xhtml"}
+	if len(zr.File) != len(want) {
+		t.Fatalf("%d entries", len(zr.File))
+	}
+	for k, f := range zr.File {
+		if f.Name != want[k] || f.Method != zip.Store || len(f.Extra) != 0 || f.Flags != 0 || f.ModifiedDate != dosDate1980 ||
+			f.ModifiedTime != 0 || f.Mode().Perm() != 0o644 || f.Comment != "" {
+			t.Errorf("entry %d = %s method %d extra %d flags %x date %d mode %v", k, f.Name, f.Method, len(f.Extra), f.Flags,
+				f.ModifiedDate, f.Mode())
+		}
+	}
+	opf := read(t, zr, "OEBPS/content.opf")
+	for _, s := range []string{`<dc:identifier id="bookid">urn:audiosilo:narration:`, "<dc:language>en</dc:language>",
+		"<dc:creator>An Author</dc:creator>", "<dc:contributor>A Reader</dc:contributor>",
+		`<meta property="dcterms:modified">2000-01-01T00:00:00Z</meta>`,
+		`<meta name="generator" content="AudioSilo Bridge, from the narration"/>`, `properties="nav"`} {
+		if !strings.Contains(opf, s) {
+			t.Errorf("content.opf lacks %s:\n%s", s, opf)
+		}
+	}
+	if nav := read(t, zr, "OEBPS/nav.xhtml"); !strings.Contains(nav, `<a href="text/c0002.xhtml">Two</a>`) {
+		t.Errorf("nav.xhtml:\n%s", nav)
+	}
+}
+
+func read(t *testing.T, zr *zip.Reader, name string) string {
+	t.Helper()
+	for _, f := range zr.File {
+		if f.Name == name {
+			rc, err := f.Open()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = rc.Close() }()
+			var b bytes.Buffer
+			_, _ = b.ReadFrom(rc)
+			return b.String()
+		}
+	}
+	t.Fatalf("no %s", name)
+	return ""
+}
+
+// The layout: headings, sentences cut at punctuation and at a 2 s pause, a
+// paragraph broken after a 1 s pause once it holds two sentences, the passage in
+// place of its words, paragraphs at its blank line, text NFC and escaped. (The
+// 2 s pause after "The rain fell" ends that sentence but not its paragraph: it
+// holds one sentence of three words.)
+func TestLayout(t *testing.T) {
+	raw, ss, err := Build(fixture())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range ss {
+		got = append(got, fmt.Sprintf("%d %d %s", s.Section, s.Kind, s.Text))
+	}
+	want := []string{
+		"0 2 One",
+		"0 0 Chapter one.", `0 0 It was a "dark" & stormy night!`, "0 0 The rain fell", "0 0 on the café <roof>.", "0 0 Then quiet.",
+		"1 2 Two",
+		"1 0 Chapter two.", "1 0 Morning came.",
+		"1 1 A looped bit, said once.", "1 1 It goes on.", "1 1 A second paragraph.",
+		"1 0 The end.",
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("sentences:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if ss[1].T0 != 0 || ss[1].T1 != 0.55 {
+		t.Fatalf("the first sentence's times = %v..%v", ss[1].T0, ss[1].T1)
+	}
+	zr, _ := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	c1 := read(t, zr, "OEBPS/text/c0001.xhtml")
+	for _, s := range []string{"<h1>One</h1>",
+		`<p>Chapter one. It was a &quot;dark&quot; &amp; stormy night!</p>`,
+		"<p>The rain fell on the café &lt;roof&gt;. Then quiet.</p>", `lang="en" xml:lang="en"`} {
+		if !strings.Contains(c1, s) {
+			t.Errorf("c0001 lacks %s:\n%s", s, c1)
+		}
+	}
+	c2 := read(t, zr, "OEBPS/text/c0002.xhtml")
+	if !strings.Contains(c2, "<p>A looped bit, said once. It goes on.</p>\n<p>A second paragraph.</p>\n<p>The end.</p>") ||
+		strings.Contains(c2, "inside the passage") {
+		t.Errorf("c0002:\n%s", c2)
+	}
+}
+
+// Sentences end at 60 words; a paragraph breaks at 250 words at its longest pause.
+func TestLongRuns(t *testing.T) {
+	var ws []Word
+	at := 0.0
+	for k := range 300 {
+		gap := 0.1
+		if k == 179 {
+			gap = 0.9 // the longest pause, under ParagraphPause: only the 250-word cut breaks here
+		}
+		ws = append(ws, Word{W: "word", Start: at, End: at + 0.2})
+		at += 0.2 + gap
+	}
+	_, ss, err := Build(Book{Title: "Long", Words: ws})
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := 0
+	for _, s := range ss[1:] {
+		if c := len(strings.Fields(s.Text)); c != MaxSentenceWords {
+			t.Fatalf("a sentence of %d words", c)
+		}
+		n++
+	}
+	if n != 5 {
+		t.Fatalf("%d sentences", n)
+	}
+	raw, _, _ := Build(Book{Title: "Long", Words: ws})
+	zr, _ := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	body := read(t, zr, "OEBPS/text/c0001.xhtml")
+	if got := strings.Count(body, "<p>"); got != 2 {
+		t.Fatalf("%d paragraphs:\n%s", got, body)
+	}
+	// The cut fell before sentence 4 (words 180 on), where the longest pause is.
+	if first := body[strings.Index(body, "<p>"):strings.Index(body, "</p>")]; len(strings.Fields(first)) != 180 {
+		t.Fatalf("the first paragraph has %d words", len(strings.Fields(first)))
+	}
+}
+
+// Chapters with no words are left out; none, or one, is one section titled the
+// book; words before the first chapter's start go in it; no text at all is an
+// error.
+func TestSections(t *testing.T) {
+	ws := words(10, 0.05, "Hello there.")
+	_, ss, err := Build(Book{Title: "Book", Words: ws, Chapters: []Chapter{{Title: "Empty", Start: 0}, {Title: "Full", Start: 5},
+		{Title: "After", Start: 100}}})
+	if err != nil || len(ss) != 2 || ss[0].Text != "Full" || ss[0].Section != 0 {
+		t.Fatalf("sentences %+v, %v", ss, err)
+	}
+	_, ss, _ = Build(Book{Title: "Book", Words: ws, Chapters: []Chapter{{Title: "Only", Start: 0}}})
+	if ss[0].Text != "Book" {
+		t.Fatalf("one chapter's heading = %q", ss[0].Text)
+	}
+	_, ss, _ = Build(Book{Words: ws, Chapters: []Chapter{{Title: "Later", Start: 50}, {Title: "", Start: 60}}})
+	if ss[0].Text != "Later" {
+		t.Fatalf("words before the first chapter: %+v", ss)
+	}
+	_, ss, _ = Build(Book{Words: words(65, 0.05, "Late."), Chapters: []Chapter{{Title: "A", Start: 50}, {Title: "", Start: 60}}})
+	if ss[0].Text != "Part 2" {
+		t.Fatalf("an untitled chapter = %q", ss[0].Text)
+	}
+	if _, _, err := Build(Book{Title: "Nothing"}); err != ErrNoText {
+		t.Fatalf("no text = %v", err)
+	}
+}
+
+// A passage with no blank line is a paragraph every eight sentences.
+func TestPassageParagraphs(t *testing.T) {
+	text := strings.Repeat("One more. ", 10)
+	paras := passageParagraphs(text)
+	if len(paras) != 2 || len(paras[0]) != PassageSentences || len(paras[1]) != 2 || paras[0][0].Kind != Text {
+		t.Fatalf("paragraphs %v", paras)
+	}
+}
+
+func TestEndsSentence(t *testing.T) {
+	for w, want := range map[string]bool{"end.": true, "what?!": true, `"stop!"`: true, "so…": true, "(aside.)": true,
+		"word": false, "comma,": false, "": false} {
+		if endsSentence(w) != want {
+			t.Errorf("endsSentence(%q) = %v", w, !want)
+		}
+	}
+}
+
+func TestClean(t *testing.T) {
+	if got := clean(" a\x00b \t c\u0065\u0301 "); got != "ab cé" {
+		t.Fatalf("clean = %q", got)
+	}
+	if language("en-GB") != "en-GB" || language("") != "und" || language(`en"x`) != "und" {
+		t.Fatal("language")
+	}
+}

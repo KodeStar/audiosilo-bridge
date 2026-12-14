@@ -228,7 +228,7 @@ func TestPurgeTranscripts(t *testing.T) {
 		"facts/knowledge-final.md", "sidecars/characters.json", "manifest.json", "spellings.json", "corrections.json",
 		"_done/asr.json", "windows/transcripts-raw/ch001.json", "windows/detection.json", "chapters_detected.json",
 		"readalong/words.json", "readalong/heal/f000_000001000_000005000.json", "readalong/map.json",
-		"readalong/align_report.json", "readalong/request.json",
+		"readalong/align_report.json", "readalong/request.json", "readalong/narration.epub",
 	} {
 		writeText(t, filepath.Join(wd, f), "x")
 	}
@@ -239,7 +239,7 @@ func TestPurgeTranscripts(t *testing.T) {
 		"transcripts-corrected", "chapters", "_runs", "spelling_candidates.json", "qa_report.md", "qa_report.json",
 		"qa_plan.json", "qa_accepted.json", "tail_verdicts.json",
 		"corrections.log", "repairs.log", "spelling_reference_matches.json", "spelling-refs/ch001.txt", "windows",
-		"readalong/words.json", "readalong/heal"} {
+		"readalong/words.json", "readalong/heal", "readalong/narration.epub"} {
 		if _, err := os.Stat(filepath.Join(wd, gone)); err == nil {
 			t.Errorf("%s survived the purge", gone)
 		}
