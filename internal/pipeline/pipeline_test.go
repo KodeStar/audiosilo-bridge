@@ -1969,3 +1969,56 @@ func TestManifestAtMovedFolder(t *testing.T) {
 		t.Fatal("accepted a missing chapter file")
 	}
 }
+
+// bridge#159: a kept transcript is reused only while the models that decoded its
+// segments would decode them now (the Bridge's own, or a connected worker's), and
+// never before the settings have loaded.
+func TestKeptTranscriptionDecoders(t *testing.T) {
+	m := audio.Manifest{Chapters: []audio.Chapter{{Chapter: 1}, {Chapter: 2}}}
+	work := t.TempDir()
+	for ch := 1; ch <= 2; ch++ {
+		seedRawTranscript(t, work, ch)
+	}
+	prov := asrProvenance{Backend: "whisper-cli", Model: "large-v3", Language: "en", Segments: map[int]asr.Decode{
+		1: {Backend: "whisper-cli", Model: "large-v3"}, 2: {Backend: "mlx-whisper", Model: "worker-turbo", Remote: true}}}
+	if err := writeASRProvenance(work, prov); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name string
+		want ASRSettings
+		kept bool
+	}{
+		{"the worker connected", ASRSettings{Model: "large-v3", Language: "en", WorkerModels: []string{"worker-turbo"}}, true},
+		{"no worker connected", ASRSettings{Model: "large-v3", Language: "en"}, false},
+		{"the worker's model changed", ASRSettings{Model: "large-v3", Language: "en", WorkerModels: []string{"worker-large"}}, false},
+		{"settings not loaded", ASRSettings{}, false},
+		{"model not loaded", ASRSettings{Language: "en", WorkerModels: []string{"worker-turbo"}}, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			kept, err := KeptTranscription(t.Context(), work, m, c.want)
+			if err != nil || kept != c.kept {
+				t.Fatalf("kept = %v, %v; want %v", kept, err, c.kept)
+			}
+			match, err := SettingsMatch(work, c.want)
+			if err != nil || match != c.kept {
+				t.Fatalf("settings match = %v, %v; want %v", match, err, c.kept)
+			}
+		})
+	}
+	// A record from before per-segment provenance names no decoder: the
+	// configured settings decide alone.
+	if err := writeASRProvenance(work, asrProvenance{Model: "large-v3", Language: "en"}); err != nil {
+		t.Fatal(err)
+	}
+	if kept, err := KeptTranscription(t.Context(), work, m, ASRSettings{Model: "large-v3", Language: "en"}); err != nil || !kept {
+		t.Fatalf("an older record: %v %v", kept, err)
+	}
+	// settings_changed rules it out for a reuse as it is too.
+	if err := writeASRProvenance(work, asrProvenance{Model: "large-v3", Language: "en", SettingsChanged: true}); err != nil {
+		t.Fatal(err)
+	}
+	if match, err := SettingsMatch(work, ASRSettings{Model: "large-v3", Language: "en"}); err != nil || match {
+		t.Fatalf("a mixed record matched: %v %v", match, err)
+	}
+}

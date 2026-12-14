@@ -85,12 +85,16 @@ func (s *engineState) sharer() generate.Sharer {
 	return nil
 }
 
-// asrSettings is the engine's transcript settings (unknown until it started).
-func (s *engineState) asrSettings() pipeline.ASRSettings {
-	if e := s.get(); e != nil {
-		return e.exec.ASRSettings()
+// asrSettings is the engine's transcript settings (unknown until it started),
+// with the models of the ASR workers connected now.
+func (b *Bridge) asrSettings() pipeline.ASRSettings {
+	e := b.engine.get()
+	if e == nil {
+		return pipeline.ASRSettings{}
 	}
-	return pipeline.ASRSettings{}
+	s := e.exec.ASRSettings()
+	s.WorkerModels = b.hub.ConnectedModels()
+	return s
 }
 
 // agentBackend is the backend the agent container runs: codex or

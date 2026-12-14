@@ -105,9 +105,9 @@ type Options struct {
 	// RetentionDays is transcripts.retention_days: 0 deletes a finished book's
 	// transcripts when its job ends (else the daily sweep does, that much later).
 	RetentionDays int
-	// ASR reports the model and language a new run transcribes with, so a kept
-	// transcript made under others is not reused (nil, or a blank field before
-	// the engine has started: unknown).
+	// ASR reports the model and language a new run transcribes with and the
+	// connected workers' models, so a kept transcript made under others is not
+	// reused (nil, or a blank field before the engine has started: nothing is).
 	ASR func() pipeline.ASRSettings
 	// ContribCredential reports why no GitHub token resolves (contribute=issue
 	// needs one): nil when one does, else contrib.ErrNoCredential or

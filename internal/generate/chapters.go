@@ -446,6 +446,9 @@ func (h *Handler) continueChapters(ctx context.Context, eng Engine, r *run, old 
 			return false, nil
 		}
 	}
+	if other, err := h.otherSettings(old); err != nil || other {
+		return false, err
+	}
 	if err := h.clearEbookRun(ctx, eng, r, ebookRun); err != nil {
 		return false, err
 	}
@@ -804,6 +807,12 @@ func (h *Handler) chaptersFromEarlier(ctx context.Context, r *run) (any, bool, e
 		return nil, false, nil
 	} else if err != nil {
 		return nil, true, err
+	}
+	// A list found in a transcript made under other ASR settings is found again.
+	if other, err := h.otherSettings(old); err != nil {
+		return nil, true, err
+	} else if other {
+		return nil, false, nil
 	}
 	// A list whose audio can't be looked at now fails the job rather than going on
 	// to a new run, which would clear this one unseen.

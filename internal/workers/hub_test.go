@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -436,3 +437,27 @@ func TestCleanText(t *testing.T) {
 }
 
 func discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// The connected workers' models are what a new run's segments would be decoded
+// with on a worker: each once, and none once its worker stops answering.
+func TestConnectedModels(t *testing.T) {
+	t.Parallel()
+	h, _, c := newHub(t)
+	ctx := context.Background()
+	if got := h.ConnectedModels(); len(got) != 0 {
+		t.Fatalf("no worker: %v", got)
+	}
+	for _, w := range []struct{ name, model string }{{"a", "large-v3"}, {"b", "large-v3"}, {"c", "turbo"}} {
+		id, _ := pair(t, h, w.name)
+		if _, err := h.Hello(ctx, id, workerproto.Hello{Protocol: 1, Model: w.model}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := h.ConnectedModels(); !slices.Equal(got, []string{"large-v3", "turbo"}) {
+		t.Fatalf("connected = %v", got)
+	}
+	c.add(ConnectedWindow + time.Second)
+	if got := h.ConnectedModels(); len(got) != 0 {
+		t.Fatalf("after the window: %v", got)
+	}
+}

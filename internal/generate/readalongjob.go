@@ -191,13 +191,16 @@ type readalongEarlier struct {
 	// the book's (pipeline.AudioCurrent). Continuable: stopped at asr, it can go on
 	// transcribing from what it kept (pipeline.TranscriptionContinuable). FactPass:
 	// a fact pass ran on it (a read-along that went on from a whole run).
-	Swept, Current, Continuable, FactPass bool
+	// OtherSettings: its transcripts were made under ASR settings other than a
+	// new run's (pipeline.SettingsMatch), so they are not reused.
+	Swept, Current, Continuable, FactPass, OtherSettings bool
 }
 
 // readalongReuse is the reuse table (decision 6): where the book's earlier audio
 // engine book (never an ebook run: audioRun) goes on for a read-along (to, with
 // goal), or ok false for a new one (the earlier cleared). Every row but the last
-// needs the transcripts kept and the audio unchanged:
+// needs the transcripts kept, made under a new run's ASR settings, and the audio
+// unchanged:
 //   - a whole run (goal "") past qa_adjudicating (a finished one an earlier
 //     read-along stopped at readalong_aligning too): on at readalong_aligning, its
 //     goal kept (its transcripts are repaired already);
@@ -214,7 +217,7 @@ func readalongReuse(e readalongEarlier) (to state.State, goal string, ok bool) {
 	if st != state.Done && status != state.StatusFailed && status != state.StatusNeedsAttention && status != state.StatusPaused {
 		return "", "", false
 	}
-	kept := !e.Swept && e.Current
+	kept := !e.Swept && e.Current && !e.OtherSettings
 	order := state.Order(st)
 	switch {
 	case kept && e.Goal == "" && order >= state.Order(state.ReadalongAligning):
@@ -224,7 +227,7 @@ func readalongReuse(e readalongEarlier) (to state.State, goal string, ok bool) {
 	case kept && e.Goal == state.GoalChapters && st == state.Done,
 		kept && st != state.Done && order >= state.Order(state.Sanitizing) && order <= state.Order(state.Retranscribing):
 		return state.Sanitizing, state.GoalReadalong, true
-	case st == state.ASR && e.Continuable:
+	case st == state.ASR && e.Continuable && !e.OtherSettings:
 		return state.Splitting, state.GoalReadalong, true
 	case holdsWholeRun(e.Goal, st, e.FactPass):
 		return state.Inspecting, state.GoalReadalong, true
@@ -245,6 +248,14 @@ func holdsWholeRun(goal string, st state.State, factPass bool) bool {
 		return factPass
 	}
 	return false
+}
+
+// otherSettings reports whether engine book b's kept transcripts were made under
+// ASR settings other than a new run's (pipeline.SettingsMatch): a reuse of them
+// as they are would carry the old model's text on.
+func (h *Handler) otherSettings(b store.Book) (bool, error) {
+	match, err := pipeline.SettingsMatch(b.WorkDir, h.o.ASR())
+	return !match, err
 }
 
 // readalongFromWholeRun reports whether engine book b is a read-along that went on
@@ -435,6 +446,9 @@ func (h *Handler) reuseForReadalong(ctx context.Context, eng Engine, r *run, old
 		return false, fmt.Errorf("%w; try again in a minute", errAudioUnseen)
 	}
 	e := readalongEarlier{Goal: old.Goal, State: old.State, Status: old.Status, Swept: swept, Current: current}
+	if e.OtherSettings, err = h.otherSettings(old); err != nil {
+		return false, err
+	}
 	if state.State(old.State) == state.ASR {
 		e.Continuable = pipeline.TranscriptionContinuable(old.WorkDir, old.AudioSource())
 	}
@@ -508,6 +522,9 @@ func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, 
 	}
 	if !current {
 		return false, nil
+	}
+	if other, err := h.otherSettings(old); err != nil || other {
+		return false, err
 	}
 	if err := pipeline.RestorePartialTranscripts(ctx, old.WorkDir, m); err != nil {
 		return false, fmt.Errorf("could not restore the book's read-along transcript: %w", err)

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -99,6 +100,7 @@ type task struct {
 // live is a worker the hub has heard from since it started.
 type live struct {
 	name      string
+	model     string // the model its last hello named
 	seen      time.Time
 	seenSaved time.Time
 	task      string
@@ -237,6 +239,7 @@ func (h *Hub) Hello(ctx context.Context, id int64, hello workerproto.Hello) (wor
 		return workerproto.HelloReply{}, workerproto.ErrUnauthorized
 	}
 	l.seenSaved = now // SetWorkerInfo wrote last_seen_at
+	l.model = info.Model
 	name := l.name
 	h.touchLocked(id, now)
 	h.mu.Unlock()
@@ -298,6 +301,23 @@ func (h *Hub) Connected() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.connectedLocked(h.now())
+}
+
+// ConnectedModels are the models of the workers connected now, each once: what
+// a new run's segments would be decoded with on a worker (a kept transcript is
+// reused only under them, pipeline.ASRSettings).
+func (h *Hub) ConnectedModels() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.now()
+	var out []string
+	for _, l := range h.live {
+		if l.model != "" && !l.seen.IsZero() && now.Sub(l.seen) < ConnectedWindow && !slices.Contains(out, l.model) {
+			out = append(out, l.model)
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // WhenConnected is closed when a worker connects while none is: a local

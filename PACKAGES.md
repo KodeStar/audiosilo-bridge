@@ -5317,7 +5317,13 @@ internal/
             the configured ones KeptTranscription compares, whoever decoded; a resume
             that decodes under another configured model (locally) or language marks
             asr.json settings_changed, which KeptTranscription never reuses (with no
-            raw made yet, the new settings simply replace the recorded ones). The scheduler learns local and remote rates
+            raw made yet, the new settings simply replace the recorded ones). A reuse
+            also needs each recorded segment's model to be one that would decode it
+            now (the Bridge's own, or a connected worker's: Hub.ConnectedModels, the
+            model of its last hello), and settings that have loaded (blank: none);
+            SettingsMatch is that rule for the reuses that take the transcripts as
+            they are (the read-along reuse table, a chapters or read-along run
+            continued, chapters an earlier run found; bridge#159). The scheduler learns local and remote rates
             separately and the heartbeat reads the current route on each beat.
   worker/   Phase 1b, `audiosilo-bridge worker`: client (token + protocol header on
             every call; the FLAC checked by size and sha256), Run (Select +

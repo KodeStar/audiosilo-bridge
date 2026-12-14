@@ -345,6 +345,10 @@ type harness struct {
 	bg sync.WaitGroup
 }
 
+// testASR is the harness's ASR settings, loaded: a kept transcript with none
+// recorded is reused under them.
+func testASR() pipeline.ASRSettings { return pipeline.ASRSettings{Model: "large-v3", Language: "en"} }
+
 func newHarness(t *testing.T) *harness {
 	t.Helper()
 	dir := t.TempDir()
@@ -422,6 +426,7 @@ func (hr *harness) handlerWith(engine func() Engine) *Handler {
 	return New(Options{DB: hr.db, Engine: engine, Libraries: hr.libs,
 		Mount:  func(int64, string) (string, bool) { return hr.libs.root, false },
 		Server: func() Server { return hr.cl }, WorkRoot: hr.work, Version: "0.2.0", RetentionDays: 30,
+		ASR:  testASR,
 		Poll: 10 * time.Millisecond, IdlePoll: 10 * time.Millisecond, Recheck: time.Hour, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
 		Background: hr.background})
 }

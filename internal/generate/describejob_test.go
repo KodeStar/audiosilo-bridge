@@ -83,7 +83,7 @@ func (f *fakeDescriber) calls() int {
 
 // describeHandler is a handler whose engine writes descriptions with d.
 func (hr *harness) describeHandler(d Describer) *Handler {
-	return New(Options{DB: hr.db, Engine: func() Engine { return hr.sched }, Describer: func() Describer { return d },
+	return New(Options{ASR: testASR, DB: hr.db, Engine: func() Engine { return hr.sched }, Describer: func() Describer { return d },
 		Libraries: hr.libs, Mount: func(int64, string) (string, bool) { return hr.libs.root, false },
 		Server: func() Server { return hr.cl }, WorkRoot: hr.work, Version: "0.2.0", RetentionDays: 30,
 		Poll: 10 * time.Millisecond, IdlePoll: 10 * time.Millisecond, Recheck: time.Hour, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
