@@ -284,6 +284,37 @@ func TestRetentionZeroKeepsTranscriptsForTheChain(t *testing.T) {
 	}
 }
 
+// retention_days 0: the transcripts a done generate job left to the chained
+// read-along go when a read-along job of the book ends, however it ends (here
+// refused at once, its params bad), or an hour after the skip when none ran.
+func TestRetentionZeroChainPurge(t *testing.T) {
+	t.Parallel()
+	for _, readalongEnds := range []bool{true, false} {
+		hr := narrationHarness(t)
+		hr.h.o.RetentionDays = 0
+		if readalongEnds {
+			hr.h.chainWait = time.Hour
+		} else {
+			hr.h.chainWait = 20 * time.Millisecond
+		}
+		stop := hr.runner(hr.h, hr.h.ReadalongJob())
+		hr.srv.add(340, "Author/Book", `{"source":"audio"}`)
+		hr.waitFor("done", func() bool { s, _ := hr.srv.final(340); return s == link.StateDone })
+		if readalongEnds {
+			if g, err := hr.db.GetGenerateBook(context.Background(), 340); err != nil || g.SweptAt != "" {
+				t.Fatalf("swept before the read-along ended: %+v, %v", g, err)
+			}
+			hr.srv.addKind(341, ReadalongKind, "Author/Book", `[1]`)
+			hr.waitFor("failed", func() bool { s, _ := hr.srv.final(341); return s == link.StateFailed })
+		}
+		hr.waitFor("swept", func() bool {
+			g, err := hr.db.GetGenerateBook(context.Background(), 340)
+			return err == nil && g.SweptAt != ""
+		})
+		stop()
+	}
+}
+
 func fileSHA(t *testing.T, p string) string {
 	t.Helper()
 	_, sum, err := fsutil.FileSHA256(p)

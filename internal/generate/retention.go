@@ -17,6 +17,7 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/scratch"
 	"github.com/kodestar/audiosilo-bridge/internal/state"
 	"github.com/kodestar/audiosilo-bridge/internal/store"
+	"github.com/kodestar/audiosilo-bridge/internal/timeutil"
 )
 
 // The transcript retention (decision 5) is policy here: which books, and when.
@@ -95,6 +96,90 @@ func (h *Handler) purgeEnded(ctx context.Context, job jobs.Job, bookID int64) er
 	defer release()
 	_, err = h.purgeHeld(ctx, b.ID, &job)
 	return err
+}
+
+// chainPurgeAfter is how long the transcripts a retention-0 end left to a chained
+// narration read-along (chainSkip) wait for it: past it, with no such job ended,
+// they go.
+const chainPurgeAfter = time.Hour
+
+// chainSkip is an engine book whose retention-0 purge a done generate or chapters
+// job left to the narration read-along the server chains to it (end): that job's
+// claim (the purge's ending) and its book.
+type chainSkip struct {
+	job       jobs.Job
+	libraryID int64
+	rel       string
+}
+
+// skipForChain records that r's end left its engine book's transcripts to the
+// chained read-along (retention 0 only), and purges them chainPurgeAfter later
+// unless a read-along job of the book ended first (chainEnded). One still
+// followed then (the read-along running on it) is left to that job's end.
+func (h *Handler) skipForChain(r *run) {
+	if h.o.RetentionDays != 0 || r.job.LibraryID == nil {
+		return
+	}
+	bookID := r.bookID
+	h.mu.Lock()
+	if h.chainSkips == nil {
+		h.chainSkips = map[int64]chainSkip{}
+	}
+	h.chainSkips[bookID] = chainSkip{job: r.job, libraryID: *r.job.LibraryID, rel: r.rel}
+	h.mu.Unlock()
+	wait := h.chainWait
+	if wait <= 0 {
+		wait = chainPurgeAfter
+	}
+	h.o.Background(func(ctx context.Context) {
+		if timeutil.SleepCtx(ctx, wait) != nil {
+			return
+		}
+		h.purgeSkipped(ctx, func(id int64, _ chainSkip) bool { return id == bookID })
+	})
+}
+
+// chainEnded purges the transcripts a retention-0 end left to a read-along of the
+// book at (libraryID, one of paths) as that read-along job ends, however it ends
+// (it reused them, or never got as far).
+func (h *Handler) chainEnded(ctx context.Context, libraryID *int64, paths ...string) {
+	if libraryID == nil {
+		return
+	}
+	h.purgeSkipped(ctx, func(_ int64, s chainSkip) bool {
+		return s.libraryID == *libraryID && slices.Contains(paths, s.rel)
+	})
+}
+
+// purgeSkipped purges (purgeAtEnd) the skipped books match picks, dropping them
+// from the list. With no engine (the Bridge stopping) they are left to the sweep.
+func (h *Handler) purgeSkipped(ctx context.Context, match func(int64, chainSkip) bool) {
+	if h.engine() == nil {
+		return
+	}
+	h.mu.Lock()
+	due := map[int64]chainSkip{}
+	for id, s := range h.chainSkips {
+		if match(id, s) {
+			due[id] = s
+			delete(h.chainSkips, id)
+		}
+	}
+	h.mu.Unlock()
+	if len(due) == 0 {
+		return
+	}
+	for id, s := range due {
+		h.purgeAtEnd(ctx, s.job, id)
+	}
+	h.transcriptsChanged()
+}
+
+// dropSkip forgets bookID's skipped purge: its transcripts are purged now.
+func (h *Handler) dropSkip(bookID int64) {
+	h.mu.Lock()
+	delete(h.chainSkips, bookID)
+	h.mu.Unlock()
 }
 
 // SweepTranscripts deletes the transcripts of every finished engine book whose

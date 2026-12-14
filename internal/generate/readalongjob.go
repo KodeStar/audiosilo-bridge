@@ -89,7 +89,12 @@ func (c *ReadalongJob) Lane() string { return jobs.LanePipeline }
 
 // Abandon releases the engine book of a job the runner ended without running it,
 // as a generate job's.
-func (c *ReadalongJob) Abandon(ctx context.Context, job jobs.Job) { c.h.Abandon(ctx, job) }
+func (c *ReadalongJob) Abandon(ctx context.Context, job jobs.Job) {
+	c.h.Abandon(ctx, job)
+	if job.Path != nil {
+		c.h.chainEnded(ctx, job.LibraryID, *job.Path)
+	}
+}
 
 // ReadalongResult is what a done read-along job reports.
 type ReadalongResult struct {
@@ -115,6 +120,13 @@ type ReadalongResult struct {
 // sends {}).
 func (c *ReadalongJob) Run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (any, error) {
 	h := c.h
+	// However it ends (short of resuming later), the transcripts a retention-0
+	// generate or chapters end left to it go (skipForChain).
+	defer func() {
+		if job.Path != nil && (ctx.Err() == nil || !jobs.Resumes(ctx)) {
+			h.chainEnded(context.WithoutCancel(ctx), job.LibraryID, *job.Path, rep.Path())
+		}
+	}()
 	if err := parseObjectParams(job.Params); err != nil {
 		return nil, err
 	}

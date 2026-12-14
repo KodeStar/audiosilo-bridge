@@ -4860,10 +4860,17 @@ internal/
             name. A generate or chapters job that a narration read-along follows
             (the server chains it: only while the heartbeat says readalong_narration,
             Options.ReadalongNarration) skips the retention-0 purge at its end, so the
-            read-along reads the transcript; HeldTranscripts lists the finished
-            audio books' until (ended_at + retention, latest first, at most 20000,
-            paths over 4096 left out) for the server, sent by app after every
-            sweep, job end and adopted move (Options.TranscriptsChanged).
+            read-along reads the transcript (skipForChain, in memory): the purge
+            runs as any read-along job of that book ends, however it ends
+            (chainEnded, from ReadalongJob's Run and Abandon), or chainPurgeAfter
+            (1 h) after the skip when none did (a restart leaves it to the sweep);
+            HeldTranscripts lists the finished audio books' until (ended_at +
+            retention, latest first, at most 20000, paths over 4096 left out) of
+            the libraries the current link names (Options.Libraries, so a Bridge
+            paired again never sends another server's ids and paths) for the
+            server, sent by app after every sweep, job end, adopted move, earlier
+            run deleted (deleteEarlier) and changed library list
+            (Options.TranscriptsChanged).
             v2.7.0 (bridge#24): every job end here (release) closes the Handler's end
             signal (endSignal/signalEnd), and the give-way waits (awaitChaptersGivingWay,
             awaitOpenJobEnd) wake on it, their bounds now time (giveWayTries-1 polls,

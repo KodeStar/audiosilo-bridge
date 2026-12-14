@@ -182,6 +182,11 @@ type Handler struct {
 	// mapping.ProbeWritable, each bounded by mapping.LookTimeout.
 	compare func(mount string, files []link.BookFile) ([]mapping.FileCheck, bool, string, error)
 	probe   func(dir string) error
+	// chainSkips are the engine books whose retention-0 purge a done generate or
+	// chapters job left to the chained narration read-along (skipForChain),
+	// guarded by mu; chainWait, a seam (tests), is chainPurgeAfter.
+	chainSkips map[int64]chainSkip
+	chainWait  time.Duration
 }
 
 // endSignal is the channel the next job end here closes. A waiter takes it
@@ -893,9 +898,13 @@ func (h *Handler) end(ctx context.Context, r *run, res any, err error) (any, err
 		endCtx := context.WithoutCancel(ctx)
 		// A done generate or chapters job of a book the server makes a read-along
 		// for from the narration next (Phase 3d's chain) leaves the transcripts to
-		// that job, whose end purges them.
-		if h.release(endCtx, r.job, r.bookID, err != nil) && (err != nil || !h.readalongFollows(r)) {
-			h.purgeAtEnd(endCtx, r.job, r.bookID)
+		// that job, whose end purges them (or an hour later: skipForChain).
+		if h.release(endCtx, r.job, r.bookID, err != nil) {
+			if err == nil && h.readalongFollows(r) {
+				h.skipForChain(r)
+			} else {
+				h.purgeAtEnd(endCtx, r.job, r.bookID)
+			}
 		}
 		h.transcriptsChanged()
 	}
@@ -1024,6 +1033,7 @@ func (h *Handler) purgeAtEnd(ctx context.Context, job jobs.Job, bookID int64) {
 	if h.o.RetentionDays != 0 {
 		return
 	}
+	h.dropSkip(bookID)
 	if err := h.purgeEnded(ctx, job, bookID); err != nil {
 		h.o.Log.Warn("generate: deleting the transcripts failed", "job", job.ID, "err", err)
 	}
