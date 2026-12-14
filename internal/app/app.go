@@ -493,13 +493,19 @@ func (o optionalFields) without(st link.Status) link.Status {
 // for the hour.
 func dropOptional(ctx context.Context, cl *link.Client, st link.Status) (reply *link.StatusReply, refused optionalFields, err error) {
 	all := present(st)
+	var singles []optionalFields
+	if all.setup {
+		singles = append(singles, optionalFields{setup: true})
+	}
+	if all.internet {
+		singles = append(singles, optionalFields{internet: true})
+	}
+	if all.narration {
+		singles = append(singles, optionalFields{narration: true})
+	}
 	var tries []optionalFields
-	if n := btoi(all.setup) + btoi(all.internet) + btoi(all.narration); n > 1 {
-		for _, one := range []optionalFields{{setup: true}, {internet: true}, {narration: true}} {
-			if one.setup && all.setup || one.internet && all.internet || one.narration && all.narration {
-				tries = append(tries, one)
-			}
-		}
+	if len(singles) > 1 {
+		tries = singles
 	}
 	tries = append(tries, all)
 	for i, drop := range tries {
@@ -511,13 +517,6 @@ func dropOptional(ctx context.Context, cl *link.Client, st link.Status) (reply *
 		}
 	}
 	return nil, optionalFields{}, err
-}
-
-func btoi(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 // badRequest reports a server's 400.
@@ -652,7 +651,7 @@ func (b *Bridge) beat(ctx context.Context) {
 		b.acceptsInternet = time.Since(b.internetRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptInternetReachable)
 		b.acceptsNarration = time.Since(b.narrationRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptReadalongNarration)
 		narrationNow = b.acceptsNarration && !withNarration
-		kick = b.acceptsSetup && !withSetup || b.acceptsInternet && !withInternet || b.acceptsNarration && !withNarration
+		kick = b.acceptsSetup && !withSetup || b.acceptsInternet && !withInternet || narrationNow
 	} else {
 		b.beatErr = err.Error()
 		// When dropOptional's plain beat failed too (a bad core field, a

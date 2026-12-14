@@ -281,11 +281,16 @@ func (h *Hub) touchLocked(id int64, now time.Time) bool {
 // connectedLocked reports a worker heard from within ConnectedWindow.
 func (h *Hub) connectedLocked(now time.Time) bool {
 	for _, l := range h.live {
-		if !l.seen.IsZero() && now.Sub(l.seen) < ConnectedWindow {
+		if l.connected(now) {
 			return true
 		}
 	}
 	return false
+}
+
+// connected reports a worker heard from within ConnectedWindow of now.
+func (l *live) connected(now time.Time) bool {
+	return !l.seen.IsZero() && now.Sub(l.seen) < ConnectedWindow
 }
 
 // nameLocked is worker id's name ("" for one the hub doesn't know).
@@ -312,7 +317,7 @@ func (h *Hub) ConnectedModels() []string {
 	now := h.now()
 	var out []string
 	for _, l := range h.live {
-		if l.model != "" && !l.seen.IsZero() && now.Sub(l.seen) < ConnectedWindow && !slices.Contains(out, l.model) {
+		if l.model != "" && l.connected(now) && !slices.Contains(out, l.model) {
 			out = append(out, l.model)
 		}
 	}

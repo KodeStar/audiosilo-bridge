@@ -706,7 +706,6 @@ func (c *Client) RescanAttachments(ctx context.Context, libraryID int64, path st
 	return &out.Attachments, nil
 }
 
-// do makes a call whose caller only needs its decoded answer or error.
 // HeldTranscript is a book whose transcripts this Bridge keeps until Until
 // (Phase 3d): a read-along from the narration made before then needs no new
 // speech recognition.
@@ -737,6 +736,7 @@ func (c *Client) PutTranscripts(ctx context.Context, books []HeldTranscript) err
 	}{rows}, nil)
 }
 
+// do makes a call whose caller only needs its decoded answer or error.
 func (c *Client) do(ctx context.Context, method, path string, q url.Values, body, out any) error {
 	_, err := c.doStatus(ctx, method, path, q, body, out)
 	return err
