@@ -50,8 +50,8 @@ func (m *Manager) RetryRemoval(ctx context.Context, srv Server) {
 
 // removeUnkept removes from srv a failed sign-in's account, one srv never
 // kept (a new one, whose id is never used again, or one mapped on another
-// server, whose mapping it again ends this: putMapping): owed like a
-// Remove's, so a DELETE the server doesn't answer goes again on the
+// server, whose mapping again ends this: putMapping's store write): owed like
+// a Remove's, so a DELETE the server doesn't answer goes again on the
 // heartbeat. Should the owed record fail, the DELETE still goes once.
 func (m *Manager) removeUnkept(ctx context.Context, srv Server, id string) {
 	r := store.AudibleRemoval{Account: id, Pairing: srv.PairingID()}
