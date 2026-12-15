@@ -3529,13 +3529,21 @@ internal/
             go (a serial: labelled, 32+ hex, or 40 letters and digits; a token: an
             Authorization header's credential whatever its shape, an unlabelled
             Bearer/Basic one unless it reads as a title's or a path's words
-            (readsAsWords: each "/" part letters, an optional capital then lower
-            case, or the last a file name; never after a "/"), a labelled secret
-            quoted (an unclosed double quote takes the rest), with no space after
-            its ":"/"=", or after a space unless it reads as a title's words
-            starting with a capital (titleWords); a label right after a "/" is a
-            path, not a key; bridge#47: "Basic Economics", "The Password: A
-            Novel" in a path stay, "password: hunter2", "Bearer abc123" go), the ASIN
+            (bearerWords: starting with a capital, each "/" part letters, an
+            optional capital then lower case, or the last a file name, or a
+            joining word like "of"; a lower-case credential goes; never after a
+            "/"), a labelled secret (a compound key's last word: device_private_key,
+            website_cookies, csrf_token, or camelCase, DevicePrivateKey,
+            csrfToken: camelSecret) quoted (an unclosed double quote takes the
+            rest), with no space after its ":"/"=", or after a space unless label
+            and value sit inside a title (titleSecret: after a capitalized word, the
+            value a title's words that go on after it), a cookie label's structure
+            whole (redactCookieBlocks: "website_cookies": [...], map[Cookie:[...]]),
+            every pair of a Cookie/Set-Cookie header or cookie=... value (its
+            attributes stay); a label
+            right after a "/" is a path, not a key; bridge#47: "Basic Economics",
+            "The Password: A Novel" in a path stay, "password: hunter2", "Password:
+            Swordfish", "Bearer abc123", "bearer abcdefgh" go), the ASIN
             (B0..., 10 digits) and the reason stay; RedactKnown and
             Credentials.Redact also remove the account's own customer id and serial
             BY VALUE (a license's denial detail; audibleacct's Service wraps every

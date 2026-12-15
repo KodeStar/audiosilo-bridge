@@ -254,6 +254,8 @@ func TestRedactCredentialShapes(t *testing.T) {
 		"/books/Password:Swordfish/01.m4b",
 		"/books/The Password: Book/01.m4b",
 		`refreshing: Post "https://api.amazon.com/auth/token": dial tcp: i/o timeout`,
+		"open /books/Token: Black/01.m4b: permission denied",
+		"the cookie expired",
 	}
 	for _, s := range kept {
 		if got := RedactAccountIDs(s); got != s {
@@ -290,6 +292,32 @@ func TestRedactCredentialShapes(t *testing.T) {
 		{`{"refresh_token":"abc`, `{"refresh_token":"[redacted]`},
 		{`password: "two words cut`, `password: "[redacted]`},
 		{"https://api.audible.com/x?access_token=abc&y=1", "https://api.audible.com/x?access_token=[redacted]&y=1"},
+		// A secret that reads as a word: at the start, after prose, or a
+		// lower-case bearer credential.
+		{"Password: Swordfish", "Password: [redacted]"},
+		{"error: Password: Swordfish refused", "error: Password: [redacted] refused"},
+		{"x-amz-access-token: Abcdefghijk", "x-amz-access-token: [redacted]"},
+		{"Bearer abcdefgh", "Bearer [redacted]"},
+		{"sent bearer xyzabc and failed", "sent bearer [redacted] and failed"},
+		// A compound key's last word is its label, in JSON and key=value.
+		{`{"device_private_key": "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n"}`, `{"device_private_key": "[redacted]"}`},
+		{"device_private_key=MIIEvQIBADANBg", "device_private_key=[redacted]"},
+		{`{"adp_token":"abc","csrf_token":"def"}`, `{"adp_token":"[redacted]","csrf_token":"[redacted]"}`},
+		{"website_cookies=abc", "website_cookies=[redacted]"},
+		{"store_authentication_cookie: abc", "store_authentication_cookie: [redacted]"},
+		// A camelCase key's last word too.
+		{`{"DevicePrivateKey":"MIIEvQIBADANBg"}`, `{"DevicePrivateKey":"[redacted]"}`},
+		{`{"csrfToken":"abc","accessToken":"def"}`, `{"csrfToken":"[redacted]","accessToken":"[redacted]"}`},
+		{`{"websiteCookies":[{"Name":"x-main","Value":"abc"}]}`, `{"websiteCookies":[redacted]}`},
+		// A cookie label's structure goes whole (a cut-off one to the end),
+		// and every pair of a Cookie or Set-Cookie header.
+		{`{"website_cookies":[{"Name":"session-id","Value":"123-4567890"},{"Name":"x-main","Value":"abc"}],"store_authentication_cookie":{"cookie":"xyz"}}`,
+			`{"website_cookies":[redacted],"store_authentication_cookie":[redacted]}`},
+		{`{"website_cookies":[{"Name":"session-id","Value":"123-4`, `{"website_cookies":[redacted]`},
+		{"header map[Accept:[*/*] Cookie:[session-id=123; x-main=abc]]", "header map[Accept:[*/*] Cookie:[redacted]]"},
+		{"Cookie: session-id=123-456; x-main=abcd; at-main=secret", "Cookie: [redacted]; x-main=[redacted]; at-main=[redacted]"},
+		{"Set-Cookie: x-main=abcdef; Domain=.amazon.com; Path=/; session-id=9", "Set-Cookie: [redacted]; Domain=.amazon.com; Path=/; session-id=[redacted]"},
+		{"cookie=session-id=1; x-main=abc", "cookie=[redacted]; x-main=[redacted]"},
 	}
 	for _, tc := range removed {
 		got := RedactAccountIDs(tc.in)
