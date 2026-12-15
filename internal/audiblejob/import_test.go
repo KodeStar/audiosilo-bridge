@@ -1167,7 +1167,7 @@ func TestImportStopKeepsThePartial(t *testing.T) {
 		t.Fatal("a stopped import succeeded")
 	}
 	part := filepath.Join(e.tmp, "acct0001-B0FAKE0002.aaxc.part")
-	if _, err := SweepTmp(e.tmp, time.Now(), "srv1"); err != nil {
+	if _, err := sweepTmp(e.tmp, time.Now(), "srv1", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{part, audible.StatePath(part)} {
@@ -1210,7 +1210,7 @@ func TestImportStopDuringPlaceResumesReadyBook(t *testing.T) {
 				e.tmpEmpty(t)
 				return
 			}
-			if _, err := SweepTmp(e.tmp, time.Now(), "srv1"); err != nil {
+			if _, err := sweepTmp(e.tmp, time.Now(), "srv1", nil); err != nil {
 				t.Fatal(err)
 			}
 			e.opts.onProgress = progress
@@ -1289,7 +1289,7 @@ func TestSweepTmp(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	folders, err := SweepTmp(dir, now, "srv1")
+	folders, err := sweepTmp(dir, now, "srv1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1304,9 +1304,71 @@ func TestSweepTmp(t *testing.T) {
 	if strings.Join(left, ",") != "a-B0FAKE0001.aaxc.part,a-B0FAKE0001.aaxc.part.state,a-B0FAKE0004.placed.json,young.ready.m4b,young.ready.m4b.json" {
 		t.Fatalf("left %v", left)
 	}
-	if _, err := SweepTmp(filepath.Join(dir, "missing"), now, "srv1"); err != nil {
+	if _, err := sweepTmp(filepath.Join(dir, "missing"), now, "srv1", nil); err != nil {
 		t.Fatalf("a missing folder: %v", err)
 	}
+}
+
+// The sweep while the Bridge runs (bridge#157): an expired stage goes, while
+// an import running now keeps its files whatever their age or suffix (a
+// decrypt in progress included); once it ends, they are the sweep's again.
+func TestImporterSweepKeepsTheRunningImports(t *testing.T) {
+	dir := t.TempDir()
+	h := NewImport(ImportOptions{TmpDir: dir})
+	now := time.Now()
+	write := func(name string, age time.Duration) {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, now.Add(-age), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const old = PartialMaxAge + time.Hour
+	write("acct0001-B0FAKE0001.aaxc.part", old)
+	write("acct0001-B0FAKE0001.aaxc.part.state", old)
+	write("acct0001-B0FAKE0001.m4b.decrypting", time.Second)
+	write(".acct0001-B0FAKE0001.placed.json.tmp-123", time.Second) // an atomic write under way
+	write("acct0001-B0FAKE0002.aaxc.part", old)                    // abandoned
+	end := h.begin("acct0001", "B0FAKE0001")
+	if _, err := h.Sweep(now, "srv1"); err != nil {
+		t.Fatal(err)
+	}
+	left := func() string {
+		entries, _ := os.ReadDir(dir)
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return strings.Join(names, ",")
+	}
+	if got := left(); got != ".acct0001-B0FAKE0001.placed.json.tmp-123,acct0001-B0FAKE0001.aaxc.part,acct0001-B0FAKE0001.aaxc.part.state,acct0001-B0FAKE0001.m4b.decrypting" {
+		t.Fatalf("left %s, want the running import's files only", got)
+	}
+	end()
+	if _, err := h.Sweep(now, "srv1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := left(); got != "" {
+		t.Fatalf("left %s after the import ended", got)
+	}
+}
+
+// An import starting while a sweep runs waits for it before it is recorded
+// running (begin), so the sweep never removes a file it is about to make.
+func TestImportBeginWaitsForASweep(t *testing.T) {
+	h := NewImport(ImportOptions{TmpDir: t.TempDir()})
+	h.activeMu.Lock() // a sweep under way
+	begun := make(chan func(), 1)
+	go func() { begun <- h.begin("acct0001", "B0FAKE0001") }()
+	select {
+	case <-begun:
+		t.Fatal("an import began while the sweep ran")
+	case <-time.After(50 * time.Millisecond):
+	}
+	h.activeMu.Unlock()
+	(<-begun)()
 }
 
 // One import per account at a time: a second waits for the first. Every wait
@@ -1421,7 +1483,7 @@ func TestImportRetryAfterTheInstallFinishes(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.tmp, "acct0001-B0FAKE0002"+placedSuffix)); err != nil {
 		t.Fatalf("no placement marker: %v", err)
 	}
-	if _, err := SweepTmp(e.tmp, time.Now(), "srv1"); err != nil {
+	if _, err := sweepTmp(e.tmp, time.Now(), "srv1", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.steps = nil
@@ -2122,5 +2184,183 @@ func TestImportGateYieldsOnlyForAHolderThatYielded(t *testing.T) {
 	}
 	if waiter.Yielded() {
 		t.Fatal("the waiting import never reclaimed its slot")
+	}
+}
+
+// The imports waiting for an account's gate take it in the order they came
+// (bridge#157).
+func TestImportGateIsFirstComeFirstServed(t *testing.T) {
+	h := NewImport(ImportOptions{TmpDir: t.TempDir()})
+	release, ok := h.tryGate("acct0001", jobs.LocalReporter())
+	if !ok {
+		t.Fatal("the gate was taken")
+	}
+	g := h.gateOf("acct0001")
+	queued := func() int {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return len(g.queue)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	order := make(chan int, 3)
+	for i := 1; i <= 3; i++ {
+		go func() {
+			done, err := h.gate(ctx, "acct0001", jobs.LocalReporter())
+			if err != nil {
+				order <- -i
+				return
+			}
+			order <- i
+			time.Sleep(10 * time.Millisecond) // the next waiters' looks come and go meanwhile
+			done()
+		}()
+		for queued() != i {
+			if ctx.Err() != nil {
+				t.Fatalf("waiter %d never queued", i)
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	if _, ok := h.tryGate("acct0001", nil); ok {
+		t.Fatal("Abandon jumped the queue")
+	}
+	release()
+	for want := 1; want <= 3; want++ {
+		if got := <-order; got != want {
+			t.Fatalf("waiter %d took the gate, want %d", got, want)
+		}
+	}
+}
+
+// A waiter that gives its slot back to a parked holder holds the
+// audible.import claims until it holds a slot again, or gives up; either end
+// wakes the runner once (bridge#157), and the gate is free at the end.
+func TestImportGateClaimHold(t *testing.T) {
+	for _, mode := range []string{"handed", "cancelled"} {
+		t.Run(mode, func(t *testing.T) {
+			var wakes atomic.Int32
+			h := NewImport(ImportOptions{TmpDir: t.TempDir(), Wake: func() { wakes.Add(1) }})
+			holder := jobs.LocalReporter()
+			release, ok := h.tryGate("acct0001", holder)
+			if !ok {
+				t.Fatal("the gate was taken")
+			}
+			holder.Yield() // the holder parks
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			waiter := jobs.LocalReporter()
+			got := make(chan error, 1)
+			go func() {
+				done, err := h.gate(ctx, "acct0001", waiter)
+				if done != nil {
+					done()
+				}
+				got <- err
+			}()
+			deadline := time.Now().Add(5 * time.Second)
+			for !h.HoldClaims() || !waiter.Yielded() {
+				if time.Now().After(deadline) {
+					t.Fatal("the waiter never yielded and held the claims")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if wakes.Load() != 0 {
+				t.Fatal("woken while the hold stands")
+			}
+			if mode == "cancelled" {
+				cancel()
+				if err := <-got; !errors.Is(err, context.Canceled) {
+					t.Fatalf("a cancelled wait = %v", err)
+				}
+			} else {
+				release()
+				if err := <-got; err != nil {
+					t.Fatal(err)
+				}
+				if waiter.Yielded() {
+					t.Fatal("the waiter went on without reclaiming its slot")
+				}
+			}
+			if h.HoldClaims() || wakes.Load() != 1 {
+				t.Fatalf("after the wait: hold %t, wakes %d; want lifted, one wake", h.HoldClaims(), wakes.Load())
+			}
+			if mode == "cancelled" {
+				release()
+			}
+			if _, ok := h.tryGate("acct0001", nil); !ok {
+				t.Fatal("the gate wasn't free at the end")
+			}
+		})
+	}
+}
+
+// The claim hold ends while the waiter still waits: once the holder holds a
+// slot again (a claim then waits with its own slot), or after holdMax in all
+// with the holder still parked, so a long park never stops every account's
+// imports for its whole length. Each end wakes the runner once.
+func TestImportGateClaimHoldEnds(t *testing.T) {
+	for _, mode := range []string{"holder back", "bounded"} {
+		t.Run(mode, func(t *testing.T) {
+			var wakes atomic.Int32
+			opts := ImportOptions{TmpDir: t.TempDir(), Wake: func() { wakes.Add(1) }}
+			if mode == "bounded" {
+				opts.holdMax = 50 * time.Millisecond
+			}
+			h := NewImport(opts)
+			holder := jobs.LocalReporter()
+			release, ok := h.tryGate("acct0001", holder)
+			if !ok {
+				t.Fatal("the gate was taken")
+			}
+			holder.Yield() // the holder parks
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			waiter := jobs.LocalReporter()
+			got := make(chan error, 1)
+			go func() {
+				done, err := h.gate(ctx, "acct0001", waiter)
+				if done != nil {
+					done()
+				}
+				got <- err
+			}()
+			for !h.HoldClaims() || !waiter.Yielded() {
+				if ctx.Err() != nil {
+					t.Fatal("the waiter never yielded and held the claims")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if mode == "holder back" {
+				if err := holder.Reclaim(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for h.HoldClaims() {
+				if ctx.Err() != nil {
+					t.Fatal("the hold never ended while the waiter waited")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			select {
+			case err := <-got:
+				t.Fatalf("the waiter stopped waiting: %v", err)
+			default:
+			}
+			if wakes.Load() != 1 {
+				t.Fatalf("wakes %d, want 1", wakes.Load())
+			}
+			time.Sleep(gatePoll + gatePoll/2) // a look or two more: the hold stays lifted
+			if h.HoldClaims() {
+				t.Fatal("the hold came back")
+			}
+			release()
+			if err := <-got; err != nil {
+				t.Fatal(err)
+			}
+			if waiter.Yielded() {
+				t.Fatal("the waiter went on without reclaiming its slot")
+			}
+		})
 	}
 }

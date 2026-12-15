@@ -16,8 +16,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
+	"net"
+	"net/url"
 	"reflect"
 	"slices"
 	"sort"
@@ -199,6 +202,17 @@ type ParamSealer interface {
 // otherwise here (a podcast.fetch seals no secret, only its claim's pairing).
 type ClaimRowNeeder interface {
 	NeedsClaimRow(job Job) bool
+}
+
+// ClaimHolder is a handler that holds its kind's claims for a while: while
+// HoldClaims is true no claim asks for the kind (the lane's other kinds still
+// claim), and the handler calls Runner.Wake once it turns false. An
+// audible.import waiting on its account's gate gave its lane slot back to a
+// holder that parked: without the hold the free slot would claim the
+// account's whole queue to wait there (bridge#157). HoldClaims is read under
+// the runner's lock: it must not wait or call back into the runner.
+type ClaimHolder interface {
+	HoldClaims() bool
 }
 
 // SealFailure is a ParamSealer's failure that is safe to report: it becomes
@@ -2751,13 +2765,51 @@ func (p *Reporter) keepShareOff() {
 	}
 }
 
+// confirmTries bounds ConfirmLease's asks of a server that answers a 5xx, a
+// 408 or a 429, or doesn't answer (bridge#157: one 503 threw away a copy
+// made across devices); the waits between them double from a second, at most
+// the runner's RetryEvery, and stay inside the lease (retryDeadline).
+const confirmTries = 4
+
 // ConfirmLease proves ownership immediately before a filesystem publication. It
 // acts on the answer as the keepalive does, and also refuses a moved path: the
-// caller is about to write to the one it claimed.
+// caller is about to write to the one it claimed. A transient failure is
+// asked again (confirmTries) while the lease lasts.
 func (p *Reporter) ConfirmLease(ctx context.Context) error {
 	if p.r == nil {
 		return nil
 	}
+	for attempt := 1; ; attempt++ {
+		err := p.confirmLease(ctx)
+		if err == nil || ctx.Err() != nil || attempt >= confirmTries || !confirmAgain(err) {
+			return err
+		}
+		wait := min(time.Second<<(attempt-1), p.r.opts.RetryEvery)
+		if deadline := p.retryDeadline(); !deadline.IsZero() && time.Now().Add(wait).After(deadline) {
+			return err
+		}
+		if werr := timeutil.SleepCtx(ctx, wait); werr != nil {
+			return err
+		}
+	}
+}
+
+// confirmAgain reports whether a ConfirmLease that failed with err may get
+// through if asked again soon: the server's transient answer (a 5xx, a 408, a
+// 429 the link gave up waiting out) or none at all (the network: the request
+// failed, or its answer was cut off while it was read).
+func confirmAgain(err error) bool {
+	var refused *link.APIError
+	if errors.As(err, &refused) {
+		return refused.Transient()
+	}
+	var urlErr *url.Error
+	var netErr net.Error
+	return errors.As(err, &urlErr) || errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
+// confirmLease is one ask of ConfirmLease's.
+func (p *Reporter) confirmLease(ctx context.Context) error {
 	srv, _ := p.link()
 	if srv == nil {
 		// Dropped: nothing is published for it.

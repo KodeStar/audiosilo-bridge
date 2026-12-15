@@ -41,6 +41,11 @@ type AudibleAccounts struct {
 	// /bridge/users, read live); UsersError why they couldn't be read.
 	Users      []AudibleUser `json:"users"`
 	UsersError string        `json:"users_error"`
+	// AudibleModule is the server's Audible module flag (GET /api/v1/server's
+	// capabilities.audible, read live): false while the console's toggle is
+	// off, null when it isn't known (unpaired, not answered, an older server).
+	// The page tells the module is off only on false (bridge#158).
+	AudibleModule *bool `json:"audible_module"`
 }
 
 // AudibleAccount is one account as the page shows it.

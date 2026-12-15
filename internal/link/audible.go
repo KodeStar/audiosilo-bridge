@@ -204,11 +204,18 @@ func (c *Client) PutAudibleAccount(ctx context.Context, account string, in Audib
 }
 
 // DeleteAudibleAccount removes account on the server (its titles go with it).
-// Any 2xx or 404 acknowledges the removal, even if the body was cut short.
+// Any 2xx acknowledges the removal, even if the body was cut short, and so
+// does the server's own 404 (JSON code unknown_account: it has no such
+// account); a bare 404 is no answer of the server's (a proxy in front of a
+// restarting one sends it too), so it comes back as an error to retry
+// (bridge#158).
 func (c *Client) DeleteAudibleAccount(ctx context.Context, account string) error {
 	status, err := c.doStatus(ctx, http.MethodDelete, audiblePath(account), nil, nil, nil)
+	var known *APIError
 	switch {
-	case status >= 200 && status < 300, status == http.StatusNotFound:
+	case status >= 200 && status < 300:
+		return nil
+	case status == http.StatusNotFound && errors.As(err, &known) && known.Code == "unknown_account":
 		return nil
 	case status == http.StatusUnauthorized:
 		return ErrUnauthorized

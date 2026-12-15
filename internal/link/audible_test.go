@@ -316,6 +316,36 @@ func mustJSON(t *testing.T, v any) []byte {
 	return b
 }
 
+// A DELETE is acknowledged by a 2xx or the server's own 404 unknown_account;
+// a bare 404 (a proxy's, or one whose body was cut off) is no such answer and
+// comes back as an error to retry (bridge#158).
+func TestDeleteAudibleAccount404(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		acked      bool
+	}{
+		{"server's unknown_account", `{"error":"no such Audible account","code":"unknown_account"}`, true},
+		{"bare proxy 404", `<html>404 Not Found</html>`, false},
+		{"another route's 404 code", `{"error":"no book","code":"no_book"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer ts.Close()
+			err := newTestClient(t, ts, "token", "test").DeleteAudibleAccount(t.Context(), "abcd1234")
+			var ae *APIError
+			switch {
+			case tc.acked && err != nil:
+				t.Fatalf("got %v, want acknowledged", err)
+			case !tc.acked && (!errors.As(err, &ae) || ae.Status != http.StatusNotFound):
+				t.Fatalf("got %v, want a 404 APIError to retry", err)
+			}
+		})
+	}
+}
+
 // A DELETE's HTTP status settles the removal even when a proxy cuts off
 // its body or sends an error code normally belonging to another route.
 func TestDeleteAudibleAccountStatus(t *testing.T) {
@@ -335,7 +365,7 @@ func TestDeleteAudibleAccountStatus(t *testing.T) {
 				if !errors.Is(err, ErrUnauthorized) {
 					t.Fatalf("got %v", err)
 				}
-			case http.StatusForbidden, http.StatusBadGateway:
+			case http.StatusForbidden, http.StatusBadGateway, http.StatusNotFound:
 				if !errors.As(err, &ae) || ae.Status != code {
 					t.Fatalf("got %v", err)
 				}

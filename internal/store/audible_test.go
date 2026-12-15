@@ -306,3 +306,34 @@ func TestMigrationAudibleRemovals(t *testing.T) {
 		t.Fatalf("removal after upgrade = %+v, %v", r, err)
 	}
 }
+
+// Recording an account's mapping here, by a sign-in or a remap, ends a
+// removal of its id still owed: the mapping went to the server first, and the
+// owed DELETE would remove the account just mapped there (bridge#158).
+func TestRecordingAMappingEndsAnOwedRemoval(t *testing.T) {
+	ctx := t.Context()
+	db := open(t)
+	a := AudibleAccount{ID: "abcd1234", Label: "Chris", Marketplace: "us", CustomerHash: "h1", ServerID: "srv-1"}
+	owed := func() bool {
+		t.Helper()
+		_, err := db.NextAudibleRemoval(ctx, "pair", time.Now())
+		if err != nil && !errors.Is(err, ErrNotFound) {
+			t.Fatal(err)
+		}
+		return err == nil
+	}
+	for _, record := range []func() error{
+		func() error { return db.SignInAudibleAccount(ctx, a, time.Now()) },
+		func() error { return db.MapAudibleAccount(ctx, a) },
+	} {
+		if err := db.OweAudibleRemoval(ctx, a.ID, "pair"); err != nil || !owed() {
+			t.Fatalf("owing the removal: %v", err)
+		}
+		if err := record(); err != nil {
+			t.Fatal(err)
+		}
+		if owed() {
+			t.Fatal("the removal is still owed after the mapping was recorded")
+		}
+	}
+}

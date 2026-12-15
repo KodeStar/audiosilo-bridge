@@ -16,6 +16,22 @@ afterEach(() => {
 });
 
 describe('AudibleCard', () => {
+  it.each([
+    [false, true],
+    [true, false],
+    [null, false],
+  ] as const)(
+    'with the server module flag %s, shows the module-off notice: %s',
+    async (module, shown) => {
+      mockFetch({
+        'GET /api/accounts/audible': { body: audibleFixture({ audible_module: module }) },
+      });
+      render(<AudibleCard client={api()} />);
+      const card = await screen.findByRole('region', { name: 'Audible' });
+      expect(within(card).queryByText(/Audible module is off on the server/) !== null).toBe(shown);
+    },
+  );
+
   it('signs in: opens Amazon, takes the pasted page and the mapping', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null);
     let state: AudibleAccounts = audibleFixture();
@@ -39,8 +55,8 @@ describe('AudibleCard', () => {
     render(<AudibleCard client={api()} />);
     const card = await screen.findByRole('region', { name: 'Audible' });
     expect(within(card).getByText('Not signed in')).toBeInTheDocument();
-    // The module's toggle is the console's: the page says so.
-    expect(within(card).getByText(/Audible module is on/)).toBeInTheDocument();
+    // The module's state isn't known (the fixture's null): no notice.
+    expect(within(card).queryByText(/Audible module is off/)).not.toBeInTheDocument();
     expect(within(card).getByText(/automatic backups for new purchases/)).toBeInTheDocument();
 
     await userEvent.click(within(card).getByRole('button', { name: 'Sign in to Audible' }));

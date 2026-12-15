@@ -2877,3 +2877,42 @@ func TestClaimedJobWithoutRoomIsHeld(t *testing.T) {
 	close(gates[2])
 	waitFor(t, func() bool { s, _ := srv.finalState(2); return s == link.StateDone })
 }
+
+// holdingHandler is a test ClaimHolder.
+type holdingHandler struct {
+	handler
+	hold *atomic.Bool
+}
+
+func (h holdingHandler) HoldClaims() bool { return h.hold.Load() }
+
+// A ClaimHolder's kind is asked for by no claim while it holds (the lane's
+// other kinds still are), and again once it lifts and wakes the runner
+// (bridge#157).
+func TestClaimHolderHoldsItsKindOnly(t *testing.T) {
+	srv := newControlledServer(false)
+	var hold atomic.Bool
+	hold.Store(true)
+	held := holdingHandler{handler: handler{kind: "held.kind", lane: LaneDownload}, hold: &hold}
+	opts := testOpts()
+	opts.Lanes = map[string]int{LaneDownload: 1, LaneLight: 1}
+	r := New(openStore(t), func() Server { return srv }, nil, opts, held,
+		handler{kind: "lane.other", lane: LaneDownload}, handler{kind: "light", lane: LaneLight})
+	startControlled(t, r)
+	for range 3 {
+		c := srv.next(t, false)
+		if slices.Contains(c.kinds, "held.kind") || !slices.Contains(c.kinds, "lane.other") {
+			t.Fatalf("a claim while held asked %v", c.kinds)
+		}
+		c.answer <- nil
+	}
+	hold.Store(false)
+	r.Wake()
+	for {
+		c := srv.next(t, false)
+		if slices.Contains(c.kinds, "held.kind") {
+			break
+		}
+		c.answer <- nil
+	}
+}

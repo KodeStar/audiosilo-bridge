@@ -27,7 +27,7 @@ var ErrStagingDir = errors.New("cannot use the staging directory")
 // the open library root. It returns the affected relative path on failure.
 func PrepareProjectDir(root *os.Root, stage string) (string, error) {
 	parent := path.Dir(stage)
-	if err := makeParent(root, parent); err != nil {
+	if _, err := makeParent(root, parent); err != nil {
 		return parent, err
 	}
 	if err := root.Mkdir(stage, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {

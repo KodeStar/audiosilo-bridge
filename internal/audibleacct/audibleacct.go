@@ -288,10 +288,11 @@ type Manager struct {
 
 	mu     sync.Mutex
 	logins map[string]login
-	// sending is the accounts whose server DELETE is on its way now (Remove's
-	// own, or a heartbeat's retry), under mu: a removal is owed, and due, from
-	// its delete transaction on, and its OnChange kicks the heartbeat, whose
-	// retry must not send a second DELETE alongside Remove's (RetryRemoval).
+	// sending is the accounts with a server call on its way now, under mu: a
+	// DELETE (Remove's own, or a heartbeat's retry), or a mapping's PUT and its
+	// store write here (putMapping). A removal is owed, and due, from its
+	// delete transaction on, and its OnChange kicks the heartbeat, whose retry
+	// must not send a second DELETE alongside Remove's (RetryRemoval).
 	sending map[string]bool
 	// finishMu serialises Finish from the account lookup until the row is
 	// stored: two sign-ins of the same Amazon account finishing at once would
@@ -497,7 +498,8 @@ type Finish struct {
 // deregisters it again, so a failed sign-in leaves no device behind, and puts
 // back what it changed: the account's earlier sign-in in the vault and the
 // server's record of it (a new account removed, an existing one's earlier
-// mapping recorded again).
+// mapping recorded again, or, for an account mapped on another server, the
+// copy this sign-in put on the paired one removed: bridge#158).
 func (m *Manager) Finish(ctx context.Context, srv Server, f Finish) (store.AudibleAccount, error) {
 	if err := f.check(); err != nil {
 		return store.AudibleAccount{}, err
@@ -587,30 +589,45 @@ func (m *Manager) Finish(ctx context.Context, srv Server, f Finish) (store.Audib
 			}
 		}
 		switch {
-		case prev.ID == "":
+		case prev.ID == "", prev.ServerID != "" && prev.OnOtherServer(serverID):
+			// The paired server never had it, or had only this sign-in's
+			// copy: the earlier mapping is another server's (its copy stays).
+			// One recorded before its server's id was known is the paired
+			// server's, as Remove takes it: its mapping is put back.
 			m.removeUnkept(bg, srv, acct.ID)
-		case prev.ServerID == serverID:
+		default:
+			// Under sending, as every server call of the account.
+			_ = m.awaitSending(bg, acct.ID)
 			if _, perr := srv.PutAudibleAccount(bg, prev.ID, input(prev)); perr != nil {
 				m.o.Log.Warn("audible: recording the account's earlier mapping on the server again failed", "account", acct.ID, "err", perr)
 			}
+			m.setSending(acct.ID, false)
 		}
 	}
-	if err := putMapping(ctx, srv, &acct); err != nil {
+	var storeErr error
+	// Once the PUT is through the sign-in is kept even if the page goes away,
+	// as Map's mapping: a store write cut short would roll back a sign-in the
+	// server already recorded (its device deregistered, its mapping undone).
+	err = m.putMapping(ctx, srv, &acct, func() error {
+		sealed, err := creds.Marshal()
+		if err == nil {
+			if err = m.o.Vault.Set(name, sealed); err == nil {
+				sealedNew = true
+			}
+		}
+		if err == nil {
+			err = m.o.DB.SignInAudibleAccount(context.WithoutCancel(ctx), acct, m.o.Now())
+		}
+		storeErr = err
+		return err
+	})
+	switch {
+	case storeErr != nil:
+		rollback("store")
+		return store.AudibleAccount{}, fmt.Errorf("could not keep the sign-in: %w", storeErr)
+	case err != nil:
 		rollback("server")
 		return store.AudibleAccount{}, err
-	}
-	sealed, err := creds.Marshal()
-	if err == nil {
-		if err = m.o.Vault.Set(name, sealed); err == nil {
-			sealedNew = true
-		}
-	}
-	if err == nil {
-		err = m.o.DB.SignInAudibleAccount(ctx, acct, m.o.Now())
-	}
-	if err != nil {
-		rollback("store")
-		return store.AudibleAccount{}, fmt.Errorf("could not keep the sign-in: %w", err)
 	}
 	// Stored: a later sign-in of this Amazon account now finds this one (and
 	// its new device in the vault), so the old device's removal needs no lock.
@@ -636,14 +653,28 @@ func input(a store.AudibleAccount) link.AudibleAccountInput {
 		Policy: a.Policy}
 }
 
-// putMapping remembers the policy the console currently applies. Older
-// servers may omit it, in which case keep the locally recorded selection.
-func putMapping(ctx context.Context, srv Server, a *store.AudibleAccount) error {
+// putMapping records a's mapping on srv, then here (record, run only once the
+// PUT is through), and remembers the policy the console currently applies
+// (older servers may omit it, in which case the locally recorded selection
+// stays). A removal of a's id still owed (a failed sign-in again's while the
+// account was mapped on another server, then mapped back: bridge#158) ends
+// with record's store write, in its transaction. Its DELETE is held off
+// (sending) from before the PUT until record is done, one already on its way
+// waited for first: a heartbeat's retry in between would remove the account
+// just mapped.
+func (m *Manager) putMapping(ctx context.Context, srv Server, a *store.AudibleAccount, record func() error) error {
+	if err := m.awaitSending(ctx, a.ID); err != nil {
+		return err
+	}
+	defer m.setSending(a.ID, false)
 	got, err := srv.PutAudibleAccount(ctx, a.ID, input(*a))
-	if err == nil && got != nil && slices.Contains(Policies, got.Policy) {
+	if err != nil {
+		return err
+	}
+	if got != nil && slices.Contains(Policies, got.Policy) {
 		a.Policy = got.Policy
 	}
-	return err
+	return record()
 }
 
 // Map records a new mapping on the paired server first, then here. It returns
@@ -669,10 +700,11 @@ func (m *Manager) Map(ctx context.Context, srv Server, id string, mp Mapping) (s
 	mp.keepUserName(a, serverID)
 	a.Label, a.UserID, a.UserName, a.LibraryID, a.Policy, a.ServerID =
 		mp.label(a.Marketplace), mp.UserID, mp.UserName, mp.LibraryID, mp.Policy, serverID
-	if err := putMapping(ctx, srv, &a); err != nil {
-		return store.AudibleAccount{}, err
-	}
-	if err := m.o.DB.MapAudibleAccount(ctx, a); err != nil {
+	// Once the PUT is through the mapping is kept here even if the page goes
+	// away: a store write cut short would leave a removal still owed to take
+	// the account just mapped on the server.
+	record := func() error { return m.o.DB.MapAudibleAccount(context.WithoutCancel(ctx), a) }
+	if err := m.putMapping(ctx, srv, &a, record); err != nil {
 		return store.AudibleAccount{}, err
 	}
 	unlock() // as Finish and Remove: OnChange and the read run outside it
@@ -713,8 +745,12 @@ func (m *Manager) Remove(ctx context.Context, srv Server, id string) (warning st
 	default:
 		pairing = srv.PairingID()
 		// Owed and due from the delete transaction on: the DELETE is this
-		// Remove's own until it returns, never a heartbeat retry's too.
-		m.setSending(id, true)
+		// Remove's own until it returns, never a heartbeat retry's too. A
+		// retry already on its way (an earlier pairing's, or a failed
+		// sign-in's) is waited for: marked unchecked, its end would clear
+		// the mark under this DELETE, and its answer clear the removal this
+		// one owes (one attempt, so the wait is short; ctx no longer ends).
+		_ = m.awaitSending(ctx, id)
 		defer m.setSending(id, false)
 	}
 	if err := m.o.DB.DeleteAudibleAccount(ctx, id, pairing); err != nil {

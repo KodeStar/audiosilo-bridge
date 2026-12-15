@@ -138,7 +138,11 @@ internal/
             tools.auto_download and confined to <data>/tools: ffmpeg/ffprobe static
             builds (explicit path -> next to the binary -> $PATH -> HTTPS download,
             in-process extraction w/ per-entry name sanitization, -version
-            self-check; ported from audiosilo-server); the whisper-cli release
+            self-check; ported from audiosilo-server; Linux and Windows BtbN's
+            master build, macOS (bridge#187, the server's server#697) Martin Riedl's
+            native 8.1.2 build per arch, each zip SHA-256 pinned (macSpec, the
+            server's pins: move both together), any download's redirect to plain
+            http refused; the images use their distro's ffmpeg: Debian's, Ubuntu's in `cuda`, none in `agent`); the whisper-cli release
             binaries (EnsureWhisperCLI uses the platform and device to select an asset
             from this repository's WhisperCLIReleaseTag, sha256 verified against the release's
             checksums.txt, temp-dir extraction under a hard size budget, --help
@@ -2270,7 +2274,11 @@ internal/
             server ignores it; Job.ShareOff on the claim and update answers), job updates,
             a book's files, targeted rescan). Client.WithServerID: a copy that knows
             the id of the server it reaches (ServerID; the app's Conn sets it from
-            the pairing), which the job runner's one rule reads. Phase 2c-1: Library.Kind (missing
+            the pairing), which the job runner's one rule reads. ServerInfo (public GET
+            /api/v1/server): server_id (a pairing stored without one learns it) and
+            capabilities.audible (*bool, nil when absent), which the Accounts tab's
+            notice reads (bridge#158). DeleteAudibleAccount acknowledges a 2xx or the
+            server's JSON 404 unknown_account only. Phase 2c-1: Library.Kind (missing
             means books), Marker (no_marker -> ErrNoMarker), RescanPodcast
             (path and episode count). Every request sends X-AudioSilo-Client:
             "AudioSilo Bridge/<version> (<os>)", inside the server's auth.ParseClient
@@ -2658,7 +2666,14 @@ internal/
             already in flight keeps its reserved slot, BR-CLAIM-HOLD). Live parks hold
             admission; terminal parks and releases wake the dispatcher.
             Phase 2c-2a adds the strict Reporter.ConfirmLease publication check
-            (network errors deny commit). Phase 2c-1: optional ParamSealer.SealParams runs
+            (an error denies commit; bridge#157: a 5xx, 408, 429 or network error is
+            asked again, confirmTries (4) asks at most, waits doubling from 1 s
+            (at most RetryEvery) and only inside the lease's retryDeadline).
+            bridge#157: an optional ClaimHolder (HoldClaims, read under the
+            runner's lock in requestLanes) leaves its kind out of every claim while
+            true (the lane's other kinds still claim; the request is partial) and
+            calls Runner.Wake once it lifts: audible.import while a waiter on an
+            account's gate gave its slot back. Phase 2c-1: optional ParamSealer.SealParams runs
             BEFORE RecordClaim. A failure records sanitized empty params, fails
             closed without Run, and calls Abandon for any secret already sealed;
             a *SealFailure is reported as its code and message, any other error
@@ -3480,8 +3495,10 @@ internal/
             with a Range (206 from its end appended, anything else starts again, a
             416 at its size is done) and refuses past MaxBytes (default 4 GiB) keeping
             nothing. Phase 4b: a partial resumes only with its state file
-            (StatePath: dest+".state", {size, etag, last_modified}, written before
-            the body) agreeing with DownloadOptions.ExpectedSize and holding a
+            (StatePath: dest+".state", {size, etag, last_modified, complete}, written
+            before the body; complete once a download of a known length ended whole,
+            and a 416 with no Content-Range keeps the partial only then, bridge#157)
+            agreeing with DownloadOptions.ExpectedSize and holding a
             validator or a size; the Range carries If-Range (a strong ETag, else
             Last-Modified), so a 200 replaces the partial, and a 206 at another
             offset or for another total starts again; BeforeWrite(total, held) lets
@@ -3509,7 +3526,24 @@ internal/
             RedactAccountIDs (redact.go) as it becomes an error (snippet, a
             license's denial reasons): customer ids (labelled, or A + 10 or more
             capitals with a digit), amzn1.* ids, device serials, emails and tokens
-            go (a serial: labelled, 32+ hex, or 40 letters and digits), the ASIN
+            go (a serial: labelled, 32+ hex, or 40 letters and digits; a token: an
+            Authorization header's credential whatever its shape, an unlabelled
+            Bearer/Basic one unless it reads as a title's or a path's words
+            (bearerWords: starting with a capital, each "/" part letters, an
+            optional capital then lower case, or the last a file name, or a
+            joining word like "of"; a lower-case credential goes; never after a
+            "/"), a labelled secret (a compound key's last word: device_private_key,
+            website_cookies, csrf_token, or camelCase, DevicePrivateKey,
+            csrfToken: camelSecret) quoted (an unclosed double quote takes the
+            rest), with no space after its ":"/"=", or after a space unless label
+            and value sit inside a title (titleSecret: after a capitalized word, the
+            value a title's words that go on after it), a cookie label's structure
+            whole (redactCookieBlocks: "website_cookies": [...], map[Cookie:[...]]),
+            every pair of a Cookie/Set-Cookie header or cookie=... value (its
+            attributes stay); a label
+            right after a "/" is a path, not a key; bridge#47: "Basic Economics",
+            "The Password: A Novel" in a path stay, "password: hunter2", "Password:
+            Swordfish", "Bearer abc123", "bearer abcdefgh" go), the ASIN
             (B0..., 10 digits) and the reason stay; RedactKnown and
             Credentials.Redact also remove the account's own customer id and serial
             BY VALUE (a license's denial detail; audibleacct's Service wraps every
@@ -3602,8 +3636,12 @@ internal/
             and puts back what it changed (best effort, as the failed call may have
             been applied): a new account DELETEd on the server, an existing one's
             earlier sign-in back in the vault and its earlier mapping PUT again
-            (when it was mapped on this server), so a failed sign-in leaves no
-            device and the account as it was. A sign-in of an Amazon account already
+            (when it was mapped on this server, or recorded before its server's id
+            was known; mapped on another known server, the copy this sign-in PUT on
+            the paired one is owed a DELETE, removeUnkept, which waits for a retry's
+            DELETE already on its way: bridge#158; the earlier mapping's PUT again goes under sending too), so a failed sign-in leaves no device and the account as it was.
+            Once the PUT is through, the sign-in is kept even if the page goes away (its
+            store write runs WithoutCancel, as Map's). A sign-in of an Amazon account already
             here (customer_hash + marketplace) replaces it: same id, the old device
             deregistered after (an earlier sign-in that can't be opened is logged:
             its device stays). Finish runs one at a time from the lookup until
@@ -3620,9 +3658,10 @@ internal/
             didn't answer stays owed (audible_removals, on the pairing that
             recorded it): a heartbeat the server answered sends one that is due,
             in the background (RetryRemoval, no lock; never one already on its
-            way, Remove's own included: sending); a 2xx or 404 clears it, a
-            refusal (a non-transient 4xx) drops it with a warning, anything
-            else (a 401 too: a refused token doesn't end the pairing) backs off a
+            way, Remove's own included: sending); a 2xx or the server's 404
+            unknown_account clears it (link answers both nil; a bare 404, a proxy's,
+            is retried: bridge#158), a refusal (another non-transient 4xx) drops it
+            with a warning, anything else (a 401 too: a refused token doesn't end the pairing) backs off a
             minute doubling to an hour (a longer Retry-After, at most a day,
             wins), given up with a warning at the 168th failure (about a week
             of a server that is up), and one cut short by a stop stays due; another
@@ -3632,7 +3671,16 @@ internal/
             server may already hold (Finish's rollback, removeUnkept). An
             account mapped on another server (both server ids known) is removed
             here only. A sign-in again after a removal always gets a fresh id,
-            so a late DELETE never reaches it.
+            so a late DELETE never reaches it; an id a rollback owed a removal of
+            while it stays in use (mapped on another server) has that removal
+            ended by its next mapping on the pairing: the store write that
+            records it here (remapAudible, in its transaction) after the PUT
+            (putMapping, under sending from before the PUT until that write: a
+            DELETE already on its way is waited for first, and no heartbeat's
+            goes in between: a retry reads its removal again once marked). A retry
+            whose account is mapped here on the paired server (or either server id
+            is unknown) ends the removal unsent: none should be owed (the mapping's
+            store write ends it), and a leftover's DELETE would take the mapping (bridge#158).
             Library opens the
             sign-in and lists the library through Service (audibleacct.Audible(opts...):
             the audible package; a stub in tests), which answers ErrRefused on a
@@ -3864,7 +3912,8 @@ internal/
             listed verdict, never unlisted (an older marker's included). A joined book
             whose verdict lets it take the ASIN is read again for the title's
             Not this book mark first (unknown_account there fails the import
-            as unknown_account). Result
+            as unknown_account; any other failed read, a 429 or 5xx, leaves the
+            placed book unenriched, logged, and the import done: bridge#158). Result
             {library_id, path (the book's, from the rescan), files [{path, size}],
             bytes, enriched}; a failure is Failure {code, message} as both result
             and error. The license's key and iv live in memory and ffmpeg's argv
@@ -3889,11 +3938,23 @@ internal/
             marker is adopted (transfer.Matches: the same bytes at the planned
             path), marker written. The install links the staged copy where it can
             (PlaceRequest.LinkSource) and confirms the lease just before it
-            publishes (BeforeInstall: rep.ConfirmLease; a refusal fails the job).
+            publishes (BeforeInstall: rep.ConfirmLease, which asks a transient
+            answer again inside the lease; a refusal fails the job).
+            The account's gate (accountGate) is first come first served: a ticket
+            queue, handed on at release, a cancelled waiter leaving its place (or
+            passing on a gate handed to it meanwhile); Abandon's tryGate never jumps
+            the queue (bridge#157).
             An import waiting for its account's gate gives its lane slot back only
-            while the holder holds none (parked, or still reclaiming one: HoldsSlot; gatePoll), so the lane
-            never claims the account's whole queue to wait there; a parked import
-            (mapped) gives its slot back and reclaims it before going on. Without a
+            while the holder holds none (parked, or still reclaiming one: HoldsSlot; gatePoll),
+            and holds every audible.import claim while the holder holds none
+            (Importer.HoldClaims, jobs.ClaimHolder; the server's claim filters by
+            kind only, so another account's imports wait too, and the lane's other
+            kinds, LibriVox, still claim): lifted once the holder holds a slot
+            again, the waiter goes on or gives up, or after gateHoldMax (10 min) in
+            all, waking the runner when the last hold lifts (ImportOptions.Wake): a
+            parked holder draws one more import of the queue at most per
+            gateHoldMax, never the whole queue; a
+            parked import (mapped) gives its slot back and reclaims it before going on. Without a
             dest_path, imports of one pairing and library share a books listing for
             15 minutes (booksFor, the rescanned books refreshed by their page:
             importjob.Listing.BookAt), checking the destination's paths on the
@@ -3910,9 +3971,13 @@ internal/
             file finishes it too; a request for another destination places anew
             there (the earlier copy stays); a changed or replaced file drops the
             marker (exists), and one that can't be read now keeps it, failing to
-            try again. The result removes it. SweepTmp at start keeps only
+            try again. The result removes it. sweepTmp keeps only
             *.aaxc.part younger than 7 days (PartialMaxAge) with their state, and
-            markers and *.ready.m4b (with their .json) as young (decision 6). Deps: audibleacct (types), audible,
+            markers and *.ready.m4b (with their .json) as young (decision 6), and
+            every file of an import running now (its <account>-<asin> base, an
+            atomic write's dot-prefixed temp included, Run's begin..end); Importer.Sweep runs it under activeMu, which an import
+            starting meanwhile waits for. The app runs it at start and daily
+            (bridge#157: it ran only at start-up). Deps: audibleacct (types), audible,
             fsutil, importjob, jobs, link, mapping, placement, source, store,
             transfer.
   audiblesync/ Phase 4c: an account's places both ways. A title the Bridge remembers as a
@@ -4328,9 +4393,16 @@ internal/
             the folder would give a copy another group (set-group-ID, macOS) or a
             default ACL, or the link fails (EXDEV, no links, EPERM, EACCES): a copy
             then, its free space checked. BeforeInstall runs between the staging
-            and the install. Matches is sameAt for crash recovery. SweepStaged
-            runs once after a books mount passes a writable check. It visits
-            folders named by the staged and placement records found at startup.
+            and the install. A failed or cancelled Place removes the folders it
+            created (makeParent's list) that are still empty, innermost first, never
+            recursively (bridge#157). Matches is sameAt for crash recovery. SweepStaged
+            runs after a books mount passes a writable check, once per daily round
+            (app's audibleSwept, cleared each round, bridge#157), each folder read and
+            stat bounded by mapping.LookTimeout (a hung mount ends the sweep; the
+            root's open too, each sweep its own root: openRootWithin; a staged
+            file's folder open and remove too, each the sweep's own: ownWithin). It visits
+            folders named by the staged and placement records the temp sweeps found
+            (every round's, those since expired included).
             With no recorded folder it walks a library only if an Audible
             account on this server maps to it. The sweep
             removes only .audiosilo-import-<16 hex>.part files at least 7 days old,
@@ -5527,7 +5599,12 @@ internal/
             the box takes Endpoint as a func reading config each time.
             Phase 4b: audible.go also builds audiblejob's Importer (the
             mapping registry, the mount, the engine's ffmpeg else tools.ffmpeg_path,
-            <data>/audible/tmp swept at start) and registers audible.import.
+            <data>/audible/tmp swept at start) and registers audible.import;
+            the Importer is the runner's ClaimHolder and its Wake is
+            runner.Wake. sweepAudibleLoop runs every audibleSweepInterval (24 h):
+            Importer.Sweep over the tmp dir (running imports kept), then
+            audibleSwept cleared and sweepAudible re-run over every placement
+            folder seen so far (audibleFolders, a union across rounds).
             Phase 4a: audible.go wires audibleacct (OnChange kicks a beat) and
             registers audiblejob (so the heartbeat's kinds, and the server's
             features, gain audible); the Backend's Audible section: Audible (the

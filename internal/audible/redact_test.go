@@ -232,3 +232,100 @@ func TestLicenseThrottledRedactsTheAccount(t *testing.T) {
 		t.Fatalf("err = %s", msg)
 	}
 }
+
+// bridge#47: the credential shapes keep a title's or a path's words (allowed)
+// and still remove every credential (denied), each redaction stable when run
+// again.
+func TestRedactCredentialShapes(t *testing.T) {
+	kept := []string{
+		"placing /books/Thomas Sowell/Basic Economics/Basic Economics.m4b: permission denied",
+		"/books/Basic Economics/Chapter01-Introduction_Part.mp3: read-only file system",
+		`installing "Basic Economics/Chapter01-Introduction.mp3": file exists`,
+		"The Password: A Novel",
+		"/books/The Password: A Novel/01.m4b",
+		"Token Black",
+		"/library/Token Black/Token Black.m4b",
+		"Bearer of Bad News",
+		"Basic Instinct: no space left on device",
+		"the Authorization header was missing",
+		"the token expired; sign in again",
+		`installing "Basic Economics/Chapter One.mp3": file exists`,
+		`installing "Basic Economics-Second-Edition": file exists`,
+		"/books/Password:Swordfish/01.m4b",
+		"/books/The Password: Book/01.m4b",
+		`refreshing: Post "https://api.amazon.com/auth/token": dial tcp: i/o timeout`,
+		"open /books/Token: Black/01.m4b: permission denied",
+		"the cookie expired",
+	}
+	for _, s := range kept {
+		if got := RedactAccountIDs(s); got != s {
+			t.Errorf("changed %q to %q", s, got)
+		}
+	}
+	removed := []struct{ in, want string }{
+		{"Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic [redacted]"},
+		{"Authorization: Bearer short", "Authorization: Bearer [redacted]"},
+		{`{"authorization":"Bearer sk-abc"}`, `{"authorization":"Bearer [redacted]"}`},
+		{"header map[Authorization:[Bearer sk-abc] Accept:[*/*]]", "header map[Authorization:[Bearer [redacted]] Accept:[*/*]]"},
+		{"authorization=opaque", "authorization=[redacted]"},
+		{"sent Bearer abcdEFGH1234-ijkl.MNOP5678_qrstUVWX90 and failed", "sent Bearer [redacted] and failed"},
+		{"Basic dXNlcjpwYXNzd29yZDEyMzQ1Njc4 refused", "Basic [redacted] refused"},
+		{"password=x", "password=[redacted]"},
+		{"password:hunter2", "password:[redacted]"},
+		{`"password": "x"`, `"password": "[redacted]"`},
+		{`{"password":"two words"}`, `{"password":"[redacted]"}`},
+		{`password='two words' refused`, `password='[redacted]' refused`},
+		{`"refresh_token": "has a \"quote\" inside"`, `"refresh_token": "[redacted]"`},
+		{"token: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl", "token: [redacted]"},
+		{"session-token=abc; ubid=1", "session-token=[redacted]; ubid=1"},
+		{"cookie=x-main", "cookie=[redacted]"},
+		// Short secrets after a space, an unlabelled short credential, a
+		// quoted value a cut-off body never closed.
+		{"password: hunter2", "password: [redacted]"},
+		{"password: hunter", "password: [redacted]"},
+		{"access_token: abc123", "access_token: [redacted]"},
+		{"Cookie: x-main=abc", "Cookie: [redacted]"},
+		{"sent Bearer abc123 and failed", "sent Bearer [redacted] and failed"},
+		{"Bearer sk-abc", "Bearer [redacted]"},
+		{"Basic dXNlcjpwYXNz", "Basic [redacted]"},
+		{"Authorization header: Bearer abc123", "Authorization header: Bearer [redacted]"},
+		{`{"refresh_token":"abc`, `{"refresh_token":"[redacted]`},
+		{`password: "two words cut`, `password: "[redacted]`},
+		{"https://api.audible.com/x?access_token=abc&y=1", "https://api.audible.com/x?access_token=[redacted]&y=1"},
+		// A secret that reads as a word: at the start, after prose, or a
+		// lower-case bearer credential.
+		{"Password: Swordfish", "Password: [redacted]"},
+		{"error: Password: Swordfish refused", "error: Password: [redacted] refused"},
+		{"x-amz-access-token: Abcdefghijk", "x-amz-access-token: [redacted]"},
+		{"Bearer abcdefgh", "Bearer [redacted]"},
+		{"sent bearer xyzabc and failed", "sent bearer [redacted] and failed"},
+		// A compound key's last word is its label, in JSON and key=value.
+		{`{"device_private_key": "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n"}`, `{"device_private_key": "[redacted]"}`},
+		{"device_private_key=MIIEvQIBADANBg", "device_private_key=[redacted]"},
+		{`{"adp_token":"abc","csrf_token":"def"}`, `{"adp_token":"[redacted]","csrf_token":"[redacted]"}`},
+		{"website_cookies=abc", "website_cookies=[redacted]"},
+		{"store_authentication_cookie: abc", "store_authentication_cookie: [redacted]"},
+		// A camelCase key's last word too.
+		{`{"DevicePrivateKey":"MIIEvQIBADANBg"}`, `{"DevicePrivateKey":"[redacted]"}`},
+		{`{"csrfToken":"abc","accessToken":"def"}`, `{"csrfToken":"[redacted]","accessToken":"[redacted]"}`},
+		{`{"websiteCookies":[{"Name":"x-main","Value":"abc"}]}`, `{"websiteCookies":[redacted]}`},
+		// A cookie label's structure goes whole (a cut-off one to the end),
+		// and every pair of a Cookie or Set-Cookie header.
+		{`{"website_cookies":[{"Name":"session-id","Value":"123-4567890"},{"Name":"x-main","Value":"abc"}],"store_authentication_cookie":{"cookie":"xyz"}}`,
+			`{"website_cookies":[redacted],"store_authentication_cookie":[redacted]}`},
+		{`{"website_cookies":[{"Name":"session-id","Value":"123-4`, `{"website_cookies":[redacted]`},
+		{"header map[Accept:[*/*] Cookie:[session-id=123; x-main=abc]]", "header map[Accept:[*/*] Cookie:[redacted]]"},
+		{"Cookie: session-id=123-456; x-main=abcd; at-main=secret", "Cookie: [redacted]; x-main=[redacted]; at-main=[redacted]"},
+		{"Set-Cookie: x-main=abcdef; Domain=.amazon.com; Path=/; session-id=9", "Set-Cookie: [redacted]; Domain=.amazon.com; Path=/; session-id=[redacted]"},
+		{"cookie=session-id=1; x-main=abc", "cookie=[redacted]; x-main=[redacted]"},
+	}
+	for _, tc := range removed {
+		got := RedactAccountIDs(tc.in)
+		if got != tc.want {
+			t.Errorf("RedactAccountIDs(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if again := RedactAccountIDs(got); again != got {
+			t.Errorf("redacting %q twice changed it to %q", got, again)
+		}
+	}
+}

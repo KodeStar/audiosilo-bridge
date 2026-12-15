@@ -367,7 +367,7 @@ func downloadWhisperAsset(ctx context.Context, tag, asset, destPath string, log 
 	if err != nil {
 		return "", err
 	}
-	client := &http.Client{Timeout: 30 * time.Minute}
+	client := &http.Client{Timeout: 30 * time.Minute, CheckRedirect: httpsRedirectsOnly}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err
@@ -415,7 +415,7 @@ func fetchWhisperChecksum(ctx context.Context, tag, asset string) (string, error
 	if err != nil {
 		return "", err
 	}
-	client := &http.Client{Timeout: 2 * time.Minute}
+	client := &http.Client{Timeout: 2 * time.Minute, CheckRedirect: httpsRedirectsOnly}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "", err

@@ -56,11 +56,14 @@ type DownloadOptions struct {
 // with it, so a Range never appends another file's bytes, even under a new
 // license's URL: the validator goes out as If-Range (a changed file answers 200,
 // the whole of it), and the 206's total must be the size recorded (or the
-// license's).
+// license's). Complete records that the file reached its size (a download of
+// a known length that ended whole): a 416 with no Content-Range is taken as
+// "already whole" only then (bridge#157).
 type partialState struct {
 	Size         int64  `json:"size,omitempty"`
 	ETag         string `json:"etag,omitempty"`
 	LastModified string `json:"last_modified,omitempty"`
+	Complete     bool   `json:"complete,omitempty"`
 }
 
 // StatePath is where Download records what it knows of the partial file at
@@ -208,10 +211,12 @@ func (c *Client) Download(ctx context.Context, downloadURL, dest string, opts Do
 		}
 		held, total = have, size
 	case resp.StatusCode == http.StatusRequestedRangeNotSatisfiable && have > 0:
-		// dest may already be whole: the server says how long the file is.
+		// dest may already be whole: the server says how long the file is,
+		// or, saying nothing, the state recorded it ending whole (a size
+		// alone matching may be a partial cut at a wrong size).
 		contentRange := resp.Header.Get("Content-Range")
-		if contentRange == "" && want == have {
-			return nil // the recorded or licensed length confirms the partial is whole
+		if contentRange == "" && st.Complete && st.Size == have {
+			return nil
 		}
 		if _, size, ok := parseContentRange(contentRange); ok && size == have && (want <= 0 || want == have) {
 			return nil
@@ -241,9 +246,8 @@ func (c *Client) Download(ctx context.Context, downloadURL, dest string, opts Do
 	if held > 0 {
 		flags = os.O_WRONLY | os.O_APPEND
 	} else {
-		fresh := partialState{Size: max(total, 0), ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified")}
-		b, _ := json.Marshal(fresh)
-		if err := os.WriteFile(StatePath(dest), b, 0o600); err != nil {
+		st = partialState{Size: max(total, 0), ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified")}
+		if err := writeState(dest, st); err != nil {
 			return err
 		}
 	}
@@ -271,7 +275,23 @@ func (c *Client) Download(ctx context.Context, downloadURL, dest string, opts Do
 	if total >= 0 && held+n != total {
 		return fmt.Errorf("download ended at %d of %d bytes: %w", held+n, total, io.ErrUnexpectedEOF)
 	}
+	if total >= 0 {
+		// Recorded best effort: without it a later 416 with no Content-Range
+		// downloads the file again. The size too: a partial started with no
+		// length known (a validator alone) learned it from the 206.
+		st.Size, st.Complete = total, true
+		_ = writeState(dest, st)
+	}
 	return nil
+}
+
+// writeState records st as dest's state (StatePath).
+func writeState(dest string, st partialState) error {
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(StatePath(dest), b, 0o600)
 }
 
 // stalled is err, or ErrStalled when the stall watchdog ended the attempt (and

@@ -1,12 +1,14 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/kodestar/audiosilo-bridge/internal/api"
@@ -30,7 +32,8 @@ import (
 
 // newAudible builds the Audible accounts over the vault, the poll handler and
 // the import handler (Phase 4b). It sweeps the import's temp folder first
-// (decision 6: a partial download a job may resume stays, for 7 days).
+// (decision 6: a partial download a job may resume stays, for 7 days), as
+// sweepAudibleLoop does again each day.
 func (b *Bridge) newAudible(vault secrets.Store, db *store.DB, log *slog.Logger, server func() *link.Client,
 	serverID func() string) (*audibleacct.Manager, *audiblejob.Handler, *audiblejob.Importer) {
 	m := audibleacct.New(audibleacct.Options{Vault: vault, DB: db, Log: log, OnChange: b.Kick})
@@ -42,19 +45,60 @@ func (b *Bridge) newAudible(vault secrets.Store, db *store.DB, log *slog.Logger,
 			return nil
 		}})
 	tmp := filepath.Join(b.dataDir, "audible", "tmp")
-	folders, err := audiblejob.SweepTmp(tmp, time.Now(), serverID())
-	b.audibleFolders = folders
-	if err != nil {
-		log.Warn("audible: sweeping the import's temp folder failed", "err", err)
-	}
 	imp := audiblejob.NewImport(audiblejob.ImportOptions{Accounts: m, ServerID: serverID, Pairing: b.conn.jobsPairing, Libraries: b.libs, Mount: b.mount,
 		TmpDir: tmp, FFmpeg: b.ffmpeg, Log: log, Server: func() audiblejob.ImportServer {
 			if cl := server(); cl != nil {
 				return cl
 			}
 			return nil
-		}})
+		},
+		// The runner is built after the handlers, before anything runs.
+		Wake: func() { b.runner.Wake() }})
+	b.sweepAudibleTmp(imp, serverID(), log)
 	return m, h, imp
+}
+
+// audibleSweepInterval is how often the Audible sweeps run again while the
+// Bridge runs (bridge#157).
+const audibleSweepInterval = 24 * time.Hour
+
+// sweepAudibleTmp sweeps the import's temp folder (imp.Sweep: the running
+// imports' files stay) and adds the placement folders it found to those the
+// library sweep looks in.
+func (b *Bridge) sweepAudibleTmp(imp *audiblejob.Importer, serverID string, log *slog.Logger) {
+	folders, err := imp.Sweep(time.Now(), serverID)
+	if err != nil {
+		log.Warn("audible: sweeping the import's temp folder failed", "err", err)
+	}
+	b.audibleMu.Lock()
+	defer b.audibleMu.Unlock()
+	for _, f := range folders {
+		if !slices.Contains(b.audibleFolders, f) {
+			b.audibleFolders = append(b.audibleFolders, f)
+		}
+	}
+}
+
+// sweepAudibleLoop runs the Audible sweeps again every audibleSweepEvery
+// (the first round is the start-up's: newAudible's temp sweep, and the
+// library sweep after the first mapping check): the temp folder, then each
+// account's library once more (its round's audibleSwept cleared).
+func (b *Bridge) sweepAudibleLoop(ctx context.Context) {
+	every := cmp.Or(b.audibleSweepEvery, audibleSweepInterval)
+	tick := time.NewTicker(every)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		b.sweepAudibleTmp(b.audibleImport, b.conn.Pairing().ServerID, b.log)
+		b.audibleSwept.Clear()
+		if cl := b.conn.Client(); cl != nil {
+			b.sweepAudible(ctx, cl)
+		}
+	}
 }
 
 // Sweep an account's library or a recorded placement after its writable check.
@@ -69,11 +113,13 @@ func (b *Bridge) sweepAudible(ctx context.Context, cl *link.Client) {
 			libraries[a.LibraryID] = nil
 		}
 	}
+	b.audibleMu.Lock()
 	for _, f := range b.audibleFolders {
 		if f.Server == cl.ServerID() {
 			libraries[f.LibraryID] = append(libraries[f.LibraryID], f.Dir)
 		}
 	}
+	b.audibleMu.Unlock()
 	if len(libraries) == 0 {
 		return
 	}
@@ -179,8 +225,21 @@ func (b *Bridge) Audible(ctx context.Context) api.AudibleAccounts {
 		return out
 	}
 	// The Accounts tab's GET answers inside the page's write timeout (it takes
-	// no slowAnswer): a long 429 is said, not waited out.
+	// no slowAnswer): a long 429 is said, not waited out. The module flag is
+	// read beside the people, so a server that doesn't answer costs one
+	// request's timeout, not two in a row.
+	module := make(chan *bool, 1)
+	go func() {
+		info, err := cl.Prompt().ServerInfo(ctx)
+		if err != nil {
+			b.log.Debug("audible: reading the server's module flag failed", "err", err)
+			module <- nil
+			return
+		}
+		module <- info.Capabilities.Audible
+	}()
 	users, err := cl.Prompt().Users(ctx)
+	out.AudibleModule = <-module
 	if err != nil {
 		out.UsersError = "the server's people couldn't be read: " + err.Error()
 		return out

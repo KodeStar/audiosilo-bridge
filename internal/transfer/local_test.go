@@ -520,3 +520,94 @@ func TestPlaceCopiesWhenALinkWouldKeepAnotherGroup(t *testing.T) {
 	}
 	noTemps(t, root)
 }
+
+// bridge#157: a Place that fails or is cancelled after creating the book's
+// folders removes those it created that are still empty, never one that was
+// there before nor one another writer put something in meanwhile; a Place
+// that installs keeps them.
+func TestPlaceFailureRemovesTheFoldersItMade(t *testing.T) {
+	refused := errors.New("lease refused")
+	for _, tc := range []struct {
+		name     string
+		other    bool  // another writer puts a file in the new folder
+		err      error // BeforeInstall's answer
+		wantBook bool  // "Author/New Book" left
+	}{
+		{"refused", false, refused, false},
+		{"cancelled", false, context.Canceled, false},
+		{"another writer's file", true, refused, true},
+		{"installed", false, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "Author"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			_, err := NewLocal().Place(context.Background(), PlaceRequest{Root: root, RelPath: "Author/New Book/Disc 1/b.m4b",
+				SrcPath: source(t, "book"), BeforeInstall: func(context.Context) error {
+					if tc.other {
+						writeFile(t, filepath.Join(root, "Author", "New Book", "cover.jpg"), "jpg")
+					}
+					return tc.err
+				}})
+			if (err == nil) != (tc.err == nil) {
+				t.Fatalf("place = %v, want %v", err, tc.err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "Author")); err != nil {
+				t.Fatalf("the folder that was there went: %v", err)
+			}
+			_, err = os.Stat(filepath.Join(root, "Author", "New Book"))
+			if got := err == nil; got != tc.wantBook {
+				t.Fatalf("Author/New Book left: %t, want %t", got, tc.wantBook)
+			}
+			if _, err := os.Stat(filepath.Join(root, "Author", "New Book", "Disc 1")); (err == nil) != (tc.err == nil) {
+				t.Fatalf("Author/New Book/Disc 1 left: %v", err)
+			}
+			noTemps(t, root)
+		})
+	}
+}
+
+// Two sweeps of one mount each open a root of their own (openRootWithin, not
+// a shared look): the first to end and close its root never closes the
+// other's under its walk.
+func TestSweepRootIsItsOwn(t *testing.T) {
+	mount := t.TempDir()
+	first, err := openRootWithin(mount, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := openRootWithin(mount, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Close() }()
+	if first == second {
+		t.Fatal("two sweeps share one root")
+	}
+	_ = first.Close()
+	if _, err := second.Stat("."); err != nil {
+		t.Fatalf("the second sweep's root after the first closed its own: %v", err)
+	}
+}
+
+// A sweep's own look (ownWithin: the per-file open and remove) that a hung
+// mount holds past its bound is ErrStatTimeout, and what it returns late is
+// disposed of; one in time answers as it is.
+func TestOwnWithinBoundsALook(t *testing.T) {
+	if v, err := ownWithin("look", "/m", time.Second, func() (int, error) { return 7, nil }, nil); v != 7 || err != nil {
+		t.Fatalf("in time = %d, %v", v, err)
+	}
+	unblock, disposed := make(chan struct{}), make(chan int, 1)
+	_, err := ownWithin("look", "/m", 10*time.Millisecond, func() (int, error) {
+		<-unblock
+		return 9, nil
+	}, func(v int) { disposed <- v })
+	if !errors.Is(err, fsutil.ErrStatTimeout) {
+		t.Fatalf("a hung look = %v, want ErrStatTimeout", err)
+	}
+	close(unblock)
+	if v := <-disposed; v != 9 {
+		t.Fatalf("disposed of %d, want the late answer", v)
+	}
+}
