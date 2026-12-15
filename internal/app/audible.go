@@ -59,8 +59,7 @@ func (b *Bridge) newAudible(vault secrets.Store, db *store.DB, log *slog.Logger,
 }
 
 // audibleSweepInterval is how often the Audible sweeps run again while the
-// Bridge runs (bridge#157: they ran only at start-up, so a Bridge up for weeks
-// kept every abandoned stage).
+// Bridge runs (bridge#157).
 const audibleSweepInterval = 24 * time.Hour
 
 // sweepAudibleTmp sweeps the import's temp folder (imp.Sweep: the running

@@ -167,15 +167,12 @@ func (c *Conn) pairedClient() *link.Client {
 // not record this server's id as the new pairing's (a restart would then read
 // the new server's link as this one's, and report this server's jobs there).
 func (c *Conn) learnServerID(ctx context.Context, cl *link.Client) *link.Client {
-	var id string
 	info, err := cl.ServerInfo(ctx)
-	if err == nil {
-		id = info.ServerID
-	}
-	if err != nil || id == "" {
+	if err != nil || info.ServerID == "" {
 		c.log.Warn("bridge: the paired server's id isn't known yet; no job runs until it is", "err", err)
 		return cl
 	}
+	id := info.ServerID
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.client != cl {
