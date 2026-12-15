@@ -158,7 +158,7 @@ func (c *Conn) pairedClient() *link.Client {
 }
 
 // learnServerID asks cl's server for its id when the stored pairing has none
-// (link.FetchServerID) and keeps it, so cl's link counts for jobs from then on
+// (link.Client.ServerInfo) and keeps it, so cl's link counts for jobs from then on
 // (Bridge.server): a job of a server whose id isn't known runs nowhere. It
 // returns the link to use now: cl with the id, or cl as it was when the
 // server named none or the pairing changed meanwhile. The id is recorded only
@@ -167,7 +167,11 @@ func (c *Conn) pairedClient() *link.Client {
 // not record this server's id as the new pairing's (a restart would then read
 // the new server's link as this one's, and report this server's jobs there).
 func (c *Conn) learnServerID(ctx context.Context, cl *link.Client) *link.Client {
-	id, err := cl.FetchServerID(ctx)
+	var id string
+	info, err := cl.ServerInfo(ctx)
+	if err == nil {
+		id = info.ServerID
+	}
 	if err != nil || id == "" {
 		c.log.Warn("bridge: the paired server's id isn't known yet; no job runs until it is", "err", err)
 		return cl

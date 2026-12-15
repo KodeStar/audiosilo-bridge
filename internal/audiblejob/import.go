@@ -822,14 +822,23 @@ func (h *Importer) finish(ctx context.Context, rep *jobs.Reporter, srv ImportSer
 	case enrich:
 		// The admin may have marked the title since the placement (or a
 		// previous attempt's marker) gave the joined book its verdict.
+		// A read that fails otherwise (a 429 or 5xx, the network) gives the
+		// joined book no ASIN rather than failing a placed import: the
+		// verdict is unknown, and the book is the admin's to match
+		// (bridge#158).
 		rejected, err := srv.RejectedAudibleTitles(ctx, account)
-		if errors.Is(err, link.ErrUnknownAccount) {
+		switch {
+		case errors.Is(err, link.ErrUnknownAccount):
 			return nil, fail(CodeUnknownAccount, "The book is in the library at %s, but the server has no such Audible account: map the account again on the Bridge's Accounts tab.", rel)
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case err != nil:
+			h.o.Log.Warn("audible: reading the title's verdict before enriching a joined book failed: the book is placed without its ASIN",
+				"account", account, "asin", asin, "library", libraryID, "path", bookPath, "err", err)
+			enrich = false
+		default:
+			enrich = !rejected[asin]
 		}
-		if err != nil {
-			return nil, fmt.Errorf("checking the title before enriching a joined book: %w", err)
-		}
-		enrich = !rejected[asin]
 	}
 	enriched := false
 	if enrich {

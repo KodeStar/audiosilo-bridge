@@ -192,6 +192,24 @@ func TestImportJoinedBookUnknownAccount(t *testing.T) {
 	}
 }
 
+// A joined book's verdict the server can't give now (a 503 after the
+// placement) leaves the book placed and unenriched, and the import done
+// rather than failed (bridge#158).
+func TestImportJoinedBookVerdictUnreadable(t *testing.T) {
+	e := newImportEnv(t)
+	const book = "Other Tapes"
+	e.srv.books = []link.LibraryBook{{Path: book, Title: e.accts.title.Title, Authors: []string{e.accts.title.Author}}}
+	e.srv.rejectedErr = &link.APIError{Status: http.StatusServiceUnavailable, Message: "share_not_answering"}
+	e.srv.bookOf = func(string) string { return book }
+	out, err := e.run(context.Background(), e.params(func(p *ImportParams) { p.DestPath = book + "/CD2" }))
+	if err != nil {
+		t.Fatalf("a placed import failed on the verdict's read: %v", err)
+	}
+	if got := out.(*ImportResult); got.Path != book || got.Enriched || len(e.srv.enriched) != 0 {
+		t.Fatalf("placed %+v, enriched %v", got, e.srv.enriched)
+	}
+}
+
 func TestImportRetryWithOldDiscMarker(t *testing.T) {
 	e := newImportEnv(t)
 	const parent = "Other Tapes"

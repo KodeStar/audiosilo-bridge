@@ -892,15 +892,24 @@ func (c *Client) WithPairing(id string) *Client {
 // PairingID is the Bridge's pairing the client was made for ("" for none).
 func (c *Client) PairingID() string { return c.pairing }
 
-// FetchServerID asks the server for its id (GET /api/v1/server, the public
-// server info, where every server sends the id its pairing answer carries): a
-// pairing stored without one learns it here before its link counts.
-func (c *Client) FetchServerID(ctx context.Context) (string, error) {
-	var out struct {
-		ServerID string `json:"server_id"`
-	}
+// ServerInfo is the part of the server's public info (GET /api/v1/server) the
+// Bridge reads: its id (the one its pairing answer carries) and the Audible
+// module's flag (the console's toggle AND its Bridge requirement; nil when the
+// server sent none: an older server, or one with no Audible module).
+type ServerInfo struct {
+	ServerID     string `json:"server_id"`
+	Capabilities struct {
+		Audible *bool `json:"audible"`
+	} `json:"capabilities"`
+}
+
+// ServerInfo asks the server for its public info (GET /api/v1/server, sent
+// to anyone): a pairing stored without an id learns it here before its link
+// counts, and the Accounts tab reads whether the Audible module is on.
+func (c *Client) ServerInfo(ctx context.Context) (*ServerInfo, error) {
+	var out ServerInfo
 	if err := c.do(ctx, http.MethodGet, "/api/v1/server", nil, nil, &out); err != nil {
-		return "", err
+		return nil, err
 	}
-	return out.ServerID, nil
+	return &out, nil
 }

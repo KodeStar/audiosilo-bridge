@@ -2274,7 +2274,11 @@ internal/
             server ignores it; Job.ShareOff on the claim and update answers), job updates,
             a book's files, targeted rescan). Client.WithServerID: a copy that knows
             the id of the server it reaches (ServerID; the app's Conn sets it from
-            the pairing), which the job runner's one rule reads. Phase 2c-1: Library.Kind (missing
+            the pairing), which the job runner's one rule reads. ServerInfo (public GET
+            /api/v1/server): server_id (a pairing stored without one learns it) and
+            capabilities.audible (*bool, nil when absent), which the Accounts tab's
+            notice reads (bridge#158). DeleteAudibleAccount acknowledges a 2xx or the
+            server's JSON 404 unknown_account only. Phase 2c-1: Library.Kind (missing
             means books), Marker (no_marker -> ErrNoMarker), RescanPodcast
             (path and episode count). Every request sends X-AudioSilo-Client:
             "AudioSilo Bridge/<version> (<os>)", inside the server's auth.ParseClient
@@ -3611,8 +3615,9 @@ internal/
             and puts back what it changed (best effort, as the failed call may have
             been applied): a new account DELETEd on the server, an existing one's
             earlier sign-in back in the vault and its earlier mapping PUT again
-            (when it was mapped on this server), so a failed sign-in leaves no
-            device and the account as it was. A sign-in of an Amazon account already
+            (when it was mapped on this server; mapped on another, the copy this
+            sign-in PUT on the paired one is owed a DELETE, removeUnkept:
+            bridge#158), so a failed sign-in leaves no device and the account as it was. A sign-in of an Amazon account already
             here (customer_hash + marketplace) replaces it: same id, the old device
             deregistered after (an earlier sign-in that can't be opened is logged:
             its device stays). Finish runs one at a time from the lookup until
@@ -3629,9 +3634,10 @@ internal/
             didn't answer stays owed (audible_removals, on the pairing that
             recorded it): a heartbeat the server answered sends one that is due,
             in the background (RetryRemoval, no lock; never one already on its
-            way, Remove's own included: sending); a 2xx or 404 clears it, a
-            refusal (a non-transient 4xx) drops it with a warning, anything
-            else (a 401 too: a refused token doesn't end the pairing) backs off a
+            way, Remove's own included: sending); a 2xx or the server's 404
+            unknown_account clears it (link answers both nil; a bare 404, a proxy's,
+            is retried: bridge#158), a refusal (another non-transient 4xx) drops it
+            with a warning, anything else (a 401 too: a refused token doesn't end the pairing) backs off a
             minute doubling to an hour (a longer Retry-After, at most a day,
             wins), given up with a warning at the 168th failure (about a week
             of a server that is up), and one cut short by a stop stays due; another
@@ -3641,7 +3647,11 @@ internal/
             server may already hold (Finish's rollback, removeUnkept). An
             account mapped on another server (both server ids known) is removed
             here only. A sign-in again after a removal always gets a fresh id,
-            so a late DELETE never reaches it.
+            so a late DELETE never reaches it; an id a rollback owed a removal of
+            while it stays in use (mapped on another server) has that removal
+            cleared by its next PUT on the pairing (putMapping, under sending: a
+            DELETE already on its way is waited for first, and none goes while
+            the PUT is out).
             Library opens the
             sign-in and lists the library through Service (audibleacct.Audible(opts...):
             the audible package; a stub in tests), which answers ErrRefused on a
@@ -3873,7 +3883,8 @@ internal/
             listed verdict, never unlisted (an older marker's included). A joined book
             whose verdict lets it take the ASIN is read again for the title's
             Not this book mark first (unknown_account there fails the import
-            as unknown_account). Result
+            as unknown_account; any other failed read, a 429 or 5xx, leaves the
+            placed book unenriched, logged, and the import done: bridge#158). Result
             {library_id, path (the book's, from the rescan), files [{path, size}],
             bytes, enriched}; a failure is Failure {code, message} as both result
             and error. The license's key and iv live in memory and ffmpeg's argv

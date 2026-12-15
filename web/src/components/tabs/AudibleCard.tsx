@@ -77,10 +77,12 @@ export function AudibleCard({ client }: { client: ApiClient }) {
           new purchases. Each account belongs to one person on the server. The sign-in stays sealed
           on the Bridge.
         </p>
-        <Notice kind="info">
-          The server checks the accounts only while the Audible module is on: turn it on in the
-          console, under Settings, Modules. Signing in here works either way.
-        </Notice>
+        {data.audible_module === false && (
+          <Notice kind="warn">
+            The Audible module is off on the server, so it checks no accounts and queues no backups:
+            turn it on in the console, under Settings, Modules. Signing in here works either way.
+          </Notice>
+        )}
         {loadError && <Notice kind="error">{loadError}</Notice>}
         {notice && <Notice kind={notice.kind}>{notice.text}</Notice>}
         {!data.paired && <Notice kind="warn">Pair the Bridge with a server first.</Notice>}

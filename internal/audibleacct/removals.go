@@ -48,10 +48,11 @@ func (m *Manager) RetryRemoval(ctx context.Context, srv Server) {
 	}
 }
 
-// removeUnkept removes from srv a failed sign-in's new account, one never
-// kept here: owed like a Remove's, so a DELETE the server doesn't answer goes
-// again on the heartbeat (its id is never used again). Should the owed record
-// fail, the DELETE still goes once.
+// removeUnkept removes from srv a failed sign-in's account, one srv never
+// kept (a new one, whose id is never used again, or one mapped on another
+// server, whose mapping it again ends this: putMapping): owed like a
+// Remove's, so a DELETE the server doesn't answer goes again on the
+// heartbeat. Should the owed record fail, the DELETE still goes once.
 func (m *Manager) removeUnkept(ctx context.Context, srv Server, id string) {
 	r := store.AudibleRemoval{Account: id, Pairing: srv.PairingID()}
 	// Before the record: from it on the removal is due, and this DELETE is
@@ -65,6 +66,21 @@ func (m *Manager) removeUnkept(ctx context.Context, srv Server, id string) {
 		m.o.Log.Warn("audible: removing a failed sign-in's account from the server failed; the Bridge will try again", "account", id, "err", err)
 	}
 }
+
+// awaitSending marks account's server call as on its way (setSending), once
+// no DELETE of it is (one is a single attempt, so the wait is short); ctx's
+// error when it ends first.
+func (m *Manager) awaitSending(ctx context.Context, account string) error {
+	for !m.setSending(account, true) {
+		if err := link.Wait(ctx, sendingPoll); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sendingPoll is how often awaitSending looks again.
+const sendingPoll = 20 * time.Millisecond
 
 // setSending marks account's server DELETE as on its way (on) or no longer;
 // false when on finds one already on its way.
@@ -88,9 +104,11 @@ func (m *Manager) setSending(account string, on bool) bool {
 // rather than retried for the life of the pairing.
 const maxRemovalAttempts = 168
 
-// removeOnServer sends r's DELETE once. An answer clears r: any 2xx or a 404
-// (the server never knew it), or a refusal (a 4xx), which is returned and
-// logged. Anything else (the network, a 5xx, a 408, a 429, a refused token:
+// removeOnServer sends r's DELETE once. An answer clears r: a success (any
+// 2xx, or the server's 404 unknown_account: it never knew it; link answers
+// both nil), or a refusal (a 4xx), which is returned and logged. Anything
+// else (a bare 404, which a proxy in front of a restarting server sends too
+// (bridge#158), the network, a 5xx, a 408, a 429, a refused token:
 // the pairing, and its removals, outlive a refusal until an unpair ends it)
 // leaves r pending (true) and due again after a backoff: a minute,
 // doubling to an hour, or the answer's longer Retry-After (at most a day). One
@@ -104,10 +122,10 @@ func (m *Manager) removeOnServer(ctx context.Context, srv Server, r store.Audibl
 	var apiErr *link.APIError
 	hasStatus := errors.As(err, &apiErr)
 	switch {
-	case err == nil, hasStatus && apiErr.Status == http.StatusNotFound:
+	case err == nil:
 		m.clearRemoval(dbCtx, r.Account)
 		return false, nil
-	case hasStatus && !apiErr.Transient():
+	case hasStatus && !apiErr.Transient() && apiErr.Status != http.StatusNotFound:
 		m.o.Log.Warn("audible: server refused account removal, dropping pending removal", "account", r.Account, "err", err)
 		m.clearRemoval(dbCtx, r.Account)
 		return false, err

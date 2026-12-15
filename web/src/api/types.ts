@@ -606,6 +606,9 @@ export interface AudibleAccounts {
   libraries: AudibleLibrary[];
   users: AudibleUser[];
   users_error: string;
+  // The server's Audible module flag (GET /api/v1/server's
+  // capabilities.audible, read live): null when it isn't known.
+  audible_module: boolean | null;
 }
 
 // POST /api/accounts/audible/sign-in: open url, then paste the page Amazon

@@ -180,6 +180,11 @@ func (b *Bridge) Audible(ctx context.Context) api.AudibleAccounts {
 	}
 	// The Accounts tab's GET answers inside the page's write timeout (it takes
 	// no slowAnswer): a long 429 is said, not waited out.
+	if info, err := cl.Prompt().ServerInfo(ctx); err == nil {
+		out.AudibleModule = info.Capabilities.Audible
+	} else {
+		b.log.Debug("audible: reading the server's module flag failed", "err", err)
+	}
 	users, err := cl.Prompt().Users(ctx)
 	if err != nil {
 		out.UsersError = "the server's people couldn't be read: " + err.Error()

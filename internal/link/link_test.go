@@ -476,3 +476,33 @@ func TestNarrationContract(t *testing.T) {
 		t.Fatalf("an empty list sent %s, %v", f.sent, err)
 	}
 }
+
+// ServerInfo reads the server's id and the Audible module's flag from the
+// public GET /api/v1/server: false while the module is off, nil when the
+// server sends no flag (bridge#158).
+func TestServerInfo(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		want       *bool
+	}{
+		{"on", `{"server_id":"srv-1","capabilities":{"audible":true,"podcasts":false}}`, new(true)},
+		{"off", `{"server_id":"srv-1","capabilities":{"audible":false}}`, new(false)},
+		{"no flag", `{"server_id":"srv-1","capabilities":{"podcasts":true}}`, nil},
+		{"no capabilities", `{"server_id":"srv-1"}`, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, cl := newFake(t, http.StatusOK, tc.body)
+			info, err := cl.ServerInfo(t.Context())
+			if err != nil || info.ServerID != "srv-1" {
+				t.Fatalf("info = %+v, %v", info, err)
+			}
+			if f.last.Method != http.MethodGet || f.last.URL.Path != "/api/v1/server" {
+				t.Fatalf("asked %s %s", f.last.Method, f.last.URL.Path)
+			}
+			got := info.Capabilities.Audible
+			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+				t.Fatalf("audible = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

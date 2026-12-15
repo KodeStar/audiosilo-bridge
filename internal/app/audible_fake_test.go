@@ -36,10 +36,22 @@ type audibleServer struct {
 	puts    map[string]link.AudibleAccountInput
 	titles  []link.AudibleTitles
 	deleted []string
+	// module is GET /api/v1/server's capabilities.audible ("" sends none).
+	module string
 }
 
 func (s *audibleServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	p := r.URL.Path
+	if p == "/api/v1/server" {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		caps := `{}`
+		if s.module != "" {
+			caps = `{"audible":` + s.module + `}`
+		}
+		_, _ = io.WriteString(w, `{"name":"Home","server_id":"srv-1","capabilities":`+caps+`}`)
+		return
+	}
 	if !strings.HasPrefix(p, "/api/v1/bridge/users") && !strings.HasPrefix(p, "/api/v1/bridge/audible/") &&
 		!strings.HasSuffix(p, "/books") {
 		s.fakeServer.ServeHTTP(w, r)
@@ -136,6 +148,22 @@ func TestAudibleAccountThroughTheBridge(t *testing.T) {
 	page := b.Audible(ctx)
 	if !page.Paired || len(page.Users) != 1 || page.Users[0].Name != "Chris" || len(page.Libraries) != 1 || page.UsersError != "" {
 		t.Fatalf("page = %+v", page)
+	}
+	// bridge#158: the server's module flag, null when it sends none.
+	for _, tc := range []struct {
+		module string
+		want   any
+	}{{"", nil}, {"false", false}, {"true", true}} {
+		fs.mu.Lock()
+		fs.module = tc.module
+		fs.mu.Unlock()
+		var got struct {
+			AudibleModule any `json:"audible_module"`
+		}
+		raw, _ := json.Marshal(b.Audible(ctx))
+		if err := json.Unmarshal(raw, &got); err != nil || got.AudibleModule != tc.want {
+			t.Fatalf("module %q: audible_module = %v, want %v (%s)", tc.module, got.AudibleModule, tc.want, raw)
+		}
 	}
 	if err := b.FinishAudibleSignIn(ctx, api.AudibleFinish{Login: "nosuch", AudibleMapping: api.AudibleMapping{UserID: 3, LibraryID: 1, Policy: "manual"}}); err == nil {
 		t.Fatal("an unknown sign-in finished")

@@ -291,6 +291,7 @@ export function audibleFixture(over: Partial<AudibleAccounts> = {}): AudibleAcco
     libraries: [{ id: 1, name: 'Books' }],
     users: [{ id: 3, name: 'Chris', admin: true }],
     users_error: '',
+    audible_module: null,
     ...over,
   };
 }

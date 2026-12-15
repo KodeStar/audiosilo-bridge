@@ -84,13 +84,16 @@ func TestRemovalBackoffAcrossRestart(t *testing.T) {
 	}
 }
 
+// The server's answers end a removal: its 404 unknown_account (link answers
+// it nil, as a success) and a refusal; a bare 404 (a proxy's, bridge#158) is
+// no answer of the server's, so the removal stays owed.
 func TestRemovalTerminalAnswers(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		err     error
 		refused bool
 	}{
-		{"missing", &link.APIError{Status: http.StatusNotFound}, false},
+		{"missing", nil, false},
 		{"forbidden", &link.APIError{Status: http.StatusForbidden}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -111,6 +114,32 @@ func TestRemovalTerminalAnswers(t *testing.T) {
 			e.noPendingRemoval(t)
 		})
 	}
+}
+
+// A bare 404 (a proxy in front of a restarting server, no unknown_account
+// code: link returns it as an APIError) leaves the removal owed, and the next
+// due heartbeat sends it again (bridge#158).
+func TestRemovalBare404StaysOwed(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	now := time.Now()
+	e.m.o.Now = func() time.Time { return now }
+	a := e.signIn(t)
+	e.srv.delErr = &link.APIError{Status: http.StatusNotFound, Message: "Not Found"}
+	warning, err := e.m.Remove(ctx, e.srv, a.ID)
+	if err != nil || !strings.Contains(warning, "will try again") {
+		t.Fatalf("remove = %q, %v", warning, err)
+	}
+	if r, err := e.db.NextAudibleRemoval(ctx, e.srv.PairingID(), now.Add(time.Hour)); err != nil || r.Account != a.ID {
+		t.Fatalf("owed removal = %+v, %v", r, err)
+	}
+	e.srv.delErr = nil
+	now = now.Add(time.Hour)
+	e.retry()
+	if len(e.srv.deleted) != 2 {
+		t.Fatalf("DELETEs %v, want the retry's too", e.srv.deleted)
+	}
+	e.noPendingRemoval(t)
 }
 
 // A removal the server never confirmed never holds up a sign-in again of the
@@ -412,4 +441,87 @@ func TestRemovalGivenUpAfterMaxAttempts(t *testing.T) {
 		t.Fatalf("DELETE calls: %v, logs: %s", e.srv.deleted, e.logs)
 	}
 	e.noPendingRemoval(t)
+}
+
+// bridge#158: a sign-in again that fails while the account is mapped on
+// another server removes the copy it put on the paired server (the earlier
+// mapping is the other server's: nothing to put back here), and the removal
+// stays owed while that server doesn't answer. Mapping the account onto the
+// paired server then ends the owed removal: its late DELETE would remove the
+// account just mapped.
+func TestFailedSignInAgainOnAnotherServerRemovesItsCopy(t *testing.T) {
+	e := newEnv(t)
+	a := e.signIn(t)
+	// Paired since with another server: the account is mapped on the first.
+	e.srv.serverID, e.srv.pairing = "srv-2", "pairing-2"
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.srv.onPut = cancel // the store write after the PUT fails
+	e.srv.delErr = &link.APIError{Status: http.StatusBadGateway}
+	st, _ := e.m.Start("us")
+	if _, err := e.m.Finish(ctx, e.srv, Finish{Login: st.Login,
+		RedirectURL: "https://www.amazon.com/ap/maplanding?openid.oa2.authorization_code=" + stubCode, Mapping: mapping()}); err == nil {
+		t.Fatal("the sign-in was kept")
+	}
+	if len(e.srv.deleted) != 1 || e.srv.deleted[0] != a.ID {
+		t.Fatalf("DELETEs %v, want the paired server's copy of %s removed", e.srv.deleted, a.ID)
+	}
+	if kept, err := e.m.Account(t.Context(), a.ID); err != nil || kept.ServerID != "srv-1" {
+		t.Fatalf("the account = %+v, %v; want it still the first server's", kept, err)
+	}
+	if r, err := e.db.NextAudibleRemoval(t.Context(), "pairing-2", time.Now().AddDate(1, 0, 0)); err != nil || r.Account != a.ID {
+		t.Fatalf("owed removal = %+v, %v", r, err)
+	}
+
+	// Mapped onto the paired server now: the owed DELETE is over.
+	e.srv.onPut, e.srv.delErr = nil, nil
+	if _, err := e.m.Map(t.Context(), e.srv, a.ID, mapping()); err != nil {
+		t.Fatal(err)
+	}
+	e.m.o.Now = func() time.Time { return time.Now().AddDate(1, 0, 0) }
+	e.retry()
+	if len(e.srv.deleted) != 1 {
+		t.Fatalf("DELETEs %v after mapping the account here, want none more", e.srv.deleted)
+	}
+	if _, ok := e.srv.put[a.ID]; !ok {
+		t.Fatal("the account's mapping is gone from the paired server")
+	}
+	e.noPendingRemoval(t)
+}
+
+// A mapping's PUT waits for a DELETE of the account already on its way (a
+// heartbeat's retry), so the DELETE never lands after it.
+func TestMappingWaitsForADeleteOnItsWay(t *testing.T) {
+	e := newEnv(t)
+	a := e.signIn(t)
+	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
+		t.Fatal(err)
+	}
+	reached, release := make(chan struct{}), make(chan struct{})
+	e.srv.onDelete = func() {
+		close(reached)
+		<-release
+	}
+	go e.retry()
+	<-reached
+	e.srv.mu.Lock()
+	e.srv.onDelete = nil
+	e.srv.mu.Unlock()
+	mapped := make(chan error, 1)
+	go func() {
+		_, err := e.m.Map(context.Background(), e.srv, a.ID, mapping())
+		mapped <- err
+	}()
+	select {
+	case err := <-mapped:
+		t.Fatalf("the mapping went while the DELETE was on its way: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if err := <-mapped; err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := e.srv.put[a.ID]; !ok {
+		t.Fatal("the mapping isn't on the server after the DELETE")
+	}
 }
