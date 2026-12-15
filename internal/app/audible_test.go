@@ -270,6 +270,10 @@ func TestAudibleErrorKinds(t *testing.T) {
 		{"amazon fails", registerErr(t, http.StatusInternalServerError), api.ErrUnreachable, "Amazon couldn't take the sign-in"},
 		{"amazon unreachable", fmt.Errorf("%w: %w", audibleacct.ErrRegister, transport), api.ErrUnreachable, "Amazon couldn't take the sign-in"},
 		{"server refuses", &link.APIError{Status: 404, Code: "unknown_user", Message: "no such user"}, api.ErrRefused, "the server refused the account: no such user"},
+		{"server limits", &link.APIError{Status: 429, Message: "Too Many Requests", RetryAfter: 30 * time.Second, RetryAfterSet: true},
+			api.ErrRefused, "The server is limiting the Bridge's requests. Try again in 30 seconds."},
+		{"server limits, no wait", &link.APIError{Status: 429, Message: "Too Many Requests"}, api.ErrRefused,
+			"The server is limiting the Bridge's requests. Try again in a minute."},
 		{"server fails", &link.APIError{Status: 503, Message: "Service Unavailable"}, api.ErrUnreachable, "HTTP 503"},
 		{"server unreachable", &url.Error{Op: "Put", URL: "http://srv/api", Err: errors.New("EOF")}, api.ErrUnreachable, "couldn't be reached"},
 		{"bridge token refused", link.ErrUnauthorized, api.ErrRefused, ""},
@@ -291,6 +295,27 @@ func TestAudibleErrorKinds(t *testing.T) {
 	local := errors.New("disk full")
 	if got := audibleError(local); got != local {
 		t.Fatalf("a local failure = %v, want it as it is (a logged 500)", got)
+	}
+}
+
+// The Accounts tab's people line names the wait a 429 asked for (after the
+// link gave up waiting it out), or a minute with none, never the link's
+// "still rate limiting" text (bridge#156).
+func TestAudibleUsersError(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{fmt.Errorf("the server is still rate limiting the Bridge (attempt 3): %w",
+			&link.APIError{Status: http.StatusTooManyRequests, RetryAfter: 2 * time.Minute, RetryAfterSet: true}),
+			"The server is limiting the Bridge's requests, so its people couldn't be read. Reload this page in 2 minutes."},
+		{&link.APIError{Status: http.StatusTooManyRequests}, "The server is limiting the Bridge's requests, so its people couldn't be read. Reload this page in a minute."},
+		{&link.APIError{Status: http.StatusBadGateway, Message: "Bad Gateway"}, "the server's people couldn't be read: server answered 502: Bad Gateway"},
+	} {
+		if got := usersError(tc.err); got != tc.want {
+			t.Errorf("usersError(%v) = %q, want %q", tc.err, got, tc.want)
+		}
 	}
 }
 

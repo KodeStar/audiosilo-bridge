@@ -80,8 +80,8 @@ func pairError(serverURL string, err error) error {
 			"Fix that (see the Bridge's log), make a new code in the server's console and pair again.", ns.cause)
 	case errors.As(err, &apiErr) && (apiErr.Status == http.StatusNotFound || apiErr.Status == http.StatusMethodNotAllowed):
 		return api.Errorf(api.ErrRefused, "that server doesn't know about a Bridge (update it to a version with the Bridge)")
-	case errors.As(err, &apiErr) && apiErr.Status == http.StatusTooManyRequests && apiErr.RetryAfterSet:
-		return api.Errorf(api.ErrRefused, "The server is limiting pairing requests. Try again %s.", pairRetryTime(apiErr.RetryAfter))
+	case errors.As(err, &apiErr) && apiErr.Status == http.StatusTooManyRequests:
+		return api.Errorf(api.ErrRefused, "The server is limiting pairing requests. Try again %s.", retryWhen(apiErr))
 	case errors.As(err, &apiErr) && apiErr.Status < http.StatusInternalServerError:
 		return api.Errorf(api.ErrRefused, "the server refused the pairing: %s", apiErr.Message)
 	case errors.As(err, &apiErr):
@@ -108,7 +108,15 @@ func pairError(serverURL string, err error) error {
 	return api.Errorf(api.ErrUnreachable, "Pairing with the server at %s failed (%v). Try again.", addr, err)
 }
 
-func pairRetryTime(wait time.Duration) string {
+// retryWhen words when a person may ask again after the server's 429: the
+// wait its Retry-After asked for (link reads a date one against the answer's
+// own Date, so the Bridge's clock doesn't change it), else "in a minute"
+// (bridge#156: a 429 with no Retry-After read as a refusal before).
+func retryWhen(limited *link.APIError) string {
+	if !limited.RetryAfterSet {
+		return "in a minute"
+	}
+	wait := limited.RetryAfter
 	if wait <= 0 {
 		return "now"
 	}

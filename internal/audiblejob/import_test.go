@@ -1461,6 +1461,24 @@ func TestImportRescanRetries(t *testing.T) {
 	}
 }
 
+// A rescan the server answers 503 share_not_answering with Retry-After: 30
+// waits the 30 s it asks for, not the 5 s and 10 s of a plain failure
+// (bridge#156), and then finishes.
+func TestImportRescanWaitsOutRetryAfter(t *testing.T) {
+	e := newImportEnv(t)
+	notAnswering := &link.APIError{Status: http.StatusServiceUnavailable, Code: "share_not_answering",
+		RetryAfter: 30 * time.Second, RetryAfterSet: true}
+	e.srv.rescanErr = []error{notAnswering, notAnswering}
+	if _, err := e.run(t.Context(), e.params(nil)); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if want := []time.Duration{30 * time.Second, 30 * time.Second}; !slices.Equal(e.waits, want) {
+		t.Fatalf("waited %v before the rescans, want %v", e.waits, want)
+	}
+}
+
 func TestImportRescanPreservesExhaustedRateLimit(t *testing.T) {
 	e := newImportEnv(t)
 	busy := tooMany(time.Second)

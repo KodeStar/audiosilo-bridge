@@ -294,6 +294,7 @@ type harness struct {
 	// pairing is the Bridge's pairing now (Options.Pairing, with serverID).
 	pairing  string
 	progress []jobs.Progress
+	waits    []time.Duration // Options.Wait's, in order
 	mu       sync.Mutex
 }
 
@@ -347,7 +348,12 @@ func newHarness(t *testing.T) *harness {
 		ServerID: func() string { return x.serverID },
 		Pairing:  func() jobs.Pairing { return jobs.Pairing{ID: x.pairing, ServerID: x.serverID} },
 		Free:     func(string) (int64, error) { return x.free, nil },
-		Wait:     func(ctx context.Context, _ time.Duration) error { return ctx.Err() },
+		Wait: func(ctx context.Context, d time.Duration) error {
+			x.mu.Lock()
+			x.waits = append(x.waits, d)
+			x.mu.Unlock()
+			return ctx.Err()
+		},
 		onProgress: func(p jobs.Progress) {
 			x.mu.Lock()
 			x.progress = append(x.progress, p)

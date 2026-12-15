@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -140,6 +141,64 @@ func TestClaim(t *testing.T) {
 	f.status, f.body = http.StatusConflict, `{"error":"send a status first","code":"no_heartbeat"}`
 	if _, err := c.Claim(context.Background(), []string{"bridge.verify"}, 0); !errors.Is(err, ErrNoHeartbeat) {
 		t.Fatalf("no heartbeat = %v", err)
+	}
+}
+
+// A claim's and a report's lease is read against the answer's Date: a
+// Bridge clock 30 s ahead of the server's or 30 s behind it keeps the whole
+// two minutes (bridge#156). With clocks that agree, or no Date, it is the
+// server's lease_until as sent.
+func TestJobLeaseExpiryFollowsAnswerDate(t *testing.T) {
+	t.Parallel()
+	const lease = 2 * time.Minute
+	var date time.Time
+	var sendDate bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if sendDate {
+			w.Header().Set("Date", date.UTC().Format(http.TimeFormat))
+		} else {
+			w.Header()["Date"] = nil // net/http sends none
+		}
+		until := date.Truncate(time.Second).Add(lease).UTC().Format(time.RFC3339Nano)
+		_, _ = fmt.Fprintf(w, `{"id":7,"kind":"bridge.verify","state":"running","attempts":1,"lease_until":%q}`, until)
+	}))
+	defer server.Close()
+	c := newTestClient(t, server, "tok", "0.9.0")
+	running := StateRunning
+	for _, tc := range []struct {
+		name     string
+		skew     time.Duration // the server's clock minus the Bridge's
+		sendDate bool
+		want     time.Duration // the lease left on the Bridge's clock
+	}{
+		{"Bridge ahead", -30 * time.Second, true, lease},
+		{"Bridge behind", 30 * time.Second, true, lease},
+		{"clocks agree", 0, true, lease},
+		{"no Date, Bridge ahead", -30 * time.Second, false, lease - 30*time.Second},
+	} {
+		date, sendDate = time.Now().Add(tc.skew), tc.sendDate
+		claimed, err := c.Claim(t.Context(), []string{"bridge.verify"}, 0)
+		if err != nil {
+			t.Fatalf("%s: claim: %v", tc.name, err)
+		}
+		reported, err := c.UpdateJob(t.Context(), 7, Update{Attempt: 1, State: &running})
+		if err != nil {
+			t.Fatalf("%s: update: %v", tc.name, err)
+		}
+		for what, job := range map[string]*Job{"claim": claimed, "report": reported} {
+			// The Date and lease_until are whole seconds: a second either way.
+			if left := time.Until(job.LeaseExpiry()); left < tc.want-time.Second-dateSlack || left > tc.want+time.Second {
+				t.Errorf("%s: the %s's lease ends in %v, want %v", tc.name, what, left, tc.want)
+			}
+		}
+	}
+	var none Job
+	if got := none.LeaseExpiry(); !got.IsZero() {
+		t.Errorf("no lease_until: LeaseExpiry = %v", got)
+	}
+	bad := "soon"
+	if got := (&Job{LeaseUntil: &bad}).LeaseExpiry(); !got.IsZero() {
+		t.Errorf("an unreadable lease_until: LeaseExpiry = %v", got)
 	}
 }
 

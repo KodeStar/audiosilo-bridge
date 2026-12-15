@@ -985,7 +985,7 @@ func (h *Handler) finish(ctx context.Context, f *fetch, srv Server) (*Result, er
 		if _, limited := link.RateLimited(err); limited || ctx.Err() != nil || attempt == rescanAttempts {
 			return nil, fmt.Errorf("the book is in the library at %s, but the server couldn't index it: %w", f.st.Dest, err)
 		}
-		if werr := h.o.Wait(ctx, time.Duration(attempt)*5*time.Second); werr != nil {
+		if werr := h.o.Wait(ctx, link.RescanWait(ctx, err, attempt)); werr != nil {
 			return nil, werr
 		}
 	}

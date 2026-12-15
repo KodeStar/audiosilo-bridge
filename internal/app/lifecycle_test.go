@@ -647,7 +647,7 @@ func TestPairRateLimitWait(t *testing.T) {
 		{"short wait", 1400 * time.Millisecond, true, "The server is limiting pairing requests. Try again in 2 seconds."},
 		{"one second", time.Second, true, "The server is limiting pairing requests. Try again in 1 second."},
 		{"explicit zero", 0, true, "The server is limiting pairing requests. Try again now."},
-		{"no header", 0, false, "the server refused the pairing: too many attempts, try again later"},
+		{"no header", 0, false, "The server is limiting pairing requests. Try again in a minute."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			refusal := &link.APIError{Status: http.StatusTooManyRequests, Message: "too many attempts, try again later",

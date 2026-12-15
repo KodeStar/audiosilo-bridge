@@ -568,6 +568,24 @@ func TestFetchRescanFailureResumesAtRescan(t *testing.T) {
 	}
 }
 
+// A rescan the server answers 503 share_not_answering with Retry-After: 30
+// waits the 30 s it asks for, not the 5 s and 10 s of a plain failure
+// (bridge#156), and then finishes.
+func TestFetchRescanWaitsOutRetryAfter(t *testing.T) {
+	x := newHarness(t)
+	notAnswering := &link.APIError{Status: http.StatusServiceUnavailable, Code: "share_not_answering",
+		RetryAfter: 30 * time.Second, RetryAfterSet: true}
+	x.srv.rescanErr = []error{notAnswering, notAnswering}
+	if _, err := x.run(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if want := []time.Duration{30 * time.Second, 30 * time.Second}; !slices.Equal(x.waits, want) {
+		t.Fatalf("waited %v before the rescans, want %v", x.waits, want)
+	}
+}
+
 func TestFetchRescanPreservesExhaustedRateLimit(t *testing.T) {
 	x := newHarness(t)
 	busy := &link.APIError{Status: http.StatusTooManyRequests}

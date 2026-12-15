@@ -241,13 +241,23 @@ func (b *Bridge) Audible(ctx context.Context) api.AudibleAccounts {
 	users, err := cl.Prompt().Users(ctx)
 	out.AudibleModule = <-module
 	if err != nil {
-		out.UsersError = "the server's people couldn't be read: " + err.Error()
+		out.UsersError = usersError(err)
 		return out
 	}
 	for _, u := range users {
 		out.Users = append(out.Users, api.AudibleUser{ID: u.ID, Name: u.DisplayName, Admin: u.Admin})
 	}
 	return out
+}
+
+// usersError is the Accounts tab's line when the server's people couldn't be
+// read: a 429 says when to reload (bridge#156), anything else the error.
+func usersError(err error) string {
+	if limited, ok := link.RateLimited(err); ok {
+		return "The server is limiting the Bridge's requests, so its people couldn't be read. Reload this page " +
+			retryWhen(limited) + "."
+	}
+	return "the server's people couldn't be read: " + err.Error()
 }
 
 // StartAudibleSignIn begins a sign-in.
@@ -342,6 +352,8 @@ func audibleError(err error) error {
 		return api.Errorf(api.ErrUnreachable, "Amazon couldn't take the sign-in just now: open the Amazon sign-in again and retry")
 	case errors.Is(err, audibleacct.ErrRegister), errors.Is(err, link.ErrUnauthorized):
 		return api.Errorf(api.ErrRefused, "%v", err)
+	case errors.As(err, &apiErr) && apiErr.Status == http.StatusTooManyRequests:
+		return api.Errorf(api.ErrRefused, "The server is limiting the Bridge's requests. Try again %s.", retryWhen(apiErr))
 	case errors.As(err, &apiErr) && apiErr.Status < http.StatusInternalServerError:
 		return api.Errorf(api.ErrRefused, "the server refused the account: %s", apiErr.Message)
 	case errors.As(err, &apiErr):

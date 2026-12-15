@@ -74,6 +74,48 @@ type Job struct {
 	// sidecars.generate job with contribute "issue" runs (server#218). On the
 	// claim and report answers only; an older server sends none.
 	ShareOff bool `json:"share_off,omitempty"`
+
+	// receivedAt is when the Bridge read the answer that carried the job, and
+	// serverDate that answer's Date header (zero when it sent none): what
+	// LeaseExpiry reads LeaseUntil against.
+	receivedAt, serverDate time.Time
+}
+
+// LeaseExpiry is the job's lease end on the Bridge's clock: the time the
+// server's lease_until leaves after its answer's Date, counted from when the
+// Bridge read that answer, so a Bridge clock ahead of or behind the server's
+// keeps the whole lease (bridge#156). Date has a second's resolution, rounded
+// down, so with clocks that agree it reads up to a second (and the answer's
+// way here) behind the Bridge's: within that the server's lease_until is
+// taken as it is. No Date (a job not read from an answer) is the same. Zero
+// for no lease (a parked job has none) or one that can't be read.
+func (j *Job) LeaseExpiry() time.Time {
+	if j.LeaseUntil == nil {
+		return time.Time{}
+	}
+	until, err := time.Parse(time.RFC3339, *j.LeaseUntil)
+	if err != nil {
+		return time.Time{}
+	}
+	if j.serverDate.IsZero() {
+		return until
+	}
+	if skew := j.serverDate.Sub(j.receivedAt); skew > 0 || skew < -dateSlack {
+		return j.receivedAt.Add(until.Sub(j.serverDate))
+	}
+	return until
+}
+
+// dateSlack is how far an answer's Date may read behind the Bridge's clock
+// with the two clocks agreeing: its second's resolution, rounded down, and
+// the answer's time on the way.
+const dateSlack = 2 * time.Second
+
+// answered notes when the Bridge read a job's answer and the answer's Date
+// (LeaseExpiry).
+func (j *Job) answered(h http.Header, at time.Time) {
+	j.receivedAt = at
+	j.serverDate, _ = http.ParseTime(h.Get("Date"))
 }
 
 // Requester names the admin who queued a job.
@@ -810,6 +852,9 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, payload
 		}
 		if err := json.Unmarshal(raw, out); err != nil {
 			return resp.StatusCode, unusableError{fmt.Errorf("decode the server's answer to %s %s: %w", method, u.Path, err)}
+		}
+		if job, ok := out.(*Job); ok {
+			job.answered(resp.Header, time.Now())
 		}
 		return resp.StatusCode, nil
 	}

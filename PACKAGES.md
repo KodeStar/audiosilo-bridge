@@ -2302,11 +2302,24 @@ internal/
             Transient is the status rule a retry goes by: a 5xx, a 408 or a 429
             may be answered differently if asked again, any other status not
             (jobs' report retry, mapping.BookReadSettled).
+            Job.LeaseExpiry is lease_until on the Bridge's clock: the time it leaves
+            after the answer's Date, counted from when the answer was read (claim
+            and PATCH answers note both, unexported, never on the wire), so a
+            Bridge clock ahead or behind keeps the whole lease (bridge#156). Date
+            is whole seconds rounded down: within dateSlack (2 s) behind the
+            Bridge's clock, and with no Date, lease_until is taken as sent.
             Backoff.Do handles a 429 before it reaches a job. A required job
             request retries until 10 s before the lease expiry known at its
             first refusal. It honors Retry-After within that budget, including
             waits over a minute, and gives up at once when the next ask would
-            fall past it. A lease expiry
+            fall past it. An explicit zero asks again at once the first time;
+            inside the budget a zero after another 429 in a row waits zeroFloor
+            (1 s), so a server answering zero is never asked in a tight loop
+            (bridge#156; outside it Tries bounds the asks).
+            RescanWait is the Audible import's and the LibriVox fetch's wait
+            between rescans: attempt x 5 s, or a 5xx's longer Retry-After (a
+            share_not_answering 503's 30 s), at most a minute and inside a known
+            lease budget. A lease expiry
             already past at the first refusal (a lapsed lease, or the Bridge's
             clock ahead of the server's) leaves the default. Outside a known
             lease the default is 3 attempts
@@ -2324,8 +2337,9 @@ internal/
             Client.Prompt: the Accounts tab's people read) waits at most 10 s
             per 429 and answers a longer
             Retry-After (a pairing lockout's) at once, inside the page's 60 s
-            write timeout. The pairing page shows when to try again if the
-            server sent a valid Retry-After.
+            write timeout. The pairing page shows when to try again (a minute
+            with no valid Retry-After), and so does the Accounts tab for a 429
+            on its people read or an account's map (app.retryWhen, bridge#156).
             Backoff.Wait also supplies the mapping check's hold duration.
             A 2xx it can't use (not the JSON expected, a pairing with no token)
             is ErrUnusableAnswer (bridge#28), worded as its cause, which the
@@ -2589,7 +2603,13 @@ internal/
             more and holds nothing.
   jobs/     the generic runner. The claim and successful job reports supply
             lease_until for the handler's link requests, including ConfirmLease
-            before publishing an episode or deleting one for retention.
+            before publishing an episode or deleting one for retention: read as
+            link.Job.LeaseExpiry (against the answer's Date, so clock skew keeps
+            the whole lease), and only from the newest report's answer
+            (Reporter.report numbers them; ConfirmLease reports beside the
+            keepalive, so a park's answer coming back after a newer report renewed
+            the lease, or a running one after a newer park's, is ignored, bridge#156;
+            a running answer with no lease_until leaves the last).
             After a required request exhausts its 429
             retries, a server-queued job (its handler a ServerQueuedHandler:
             podcast, Audible and LibriVox kinds) reports failed with the
@@ -3901,8 +3921,8 @@ internal/
             (audible.Decrypt to .m4b; out of space or quota, in ffmpeg's words too,
             is disk_full), install (transfer.Local.Place; a read-only filesystem or
             a permission refusal is not_writable), rescan (the placed file; the
-            server answers the book path, retried 3 times; failing says the book is
-            placed), enrich (the ASIN; asin_set is enriched false, no failure; 429s
+            server answers the book path, retried 3 times, link.RescanWait apart;
+            failing says the book is placed), enrich (the ASIN; asin_set is enriched false, no failure; 429s
             waited out as the poll's enrichment does, enrichLimit, then enriched
             false). The books of the library the file could join (joinedBooks: at
             its own path, its folder or a disc set's folder above it) each get a
@@ -4258,7 +4278,7 @@ internal/
             sections are looked for again after the removals),
             ONE fsutil.RenameNoReplace staging -> book folder (a
             folder that raced in takes the fallback once, never replaced), then
-            the rescan (up to 3 tries, with 429s handled by link alone). State <data>/librivox/<library_id>-<id>.json,
+            the rescan (up to 3 tries, link.RescanWait apart, with 429s handled by link alone). State <data>/librivox/<library_id>-<id>.json,
             one per library and project, so fetches of one project into two
             libraries never touch each other's staging (state.go: the
             library, the paired server's id (bridge#69: a state of another
