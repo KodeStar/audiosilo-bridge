@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -1700,6 +1701,7 @@ func TestConfirmLeaseRetriesATransientAnswer(t *testing.T) {
 	}{
 		{"503 then through", []error{unavailable}, true, 2},
 		{"network then through", []error{network}, true, 2},
+		{"answer cut off then through", []error{fmt.Errorf("reading the answer: %w", io.ErrUnexpectedEOF)}, true, 2},
 		{"503 every time", []error{unavailable, unavailable, unavailable, unavailable, unavailable}, false, confirmTries},
 		{"refused", []error{&link.APIError{Status: http.StatusForbidden}}, false, 1},
 	} {

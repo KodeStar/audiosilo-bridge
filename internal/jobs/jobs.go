@@ -16,8 +16,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/url"
 	"reflect"
 	"slices"
@@ -2794,14 +2796,16 @@ func (p *Reporter) ConfirmLease(ctx context.Context) error {
 
 // confirmAgain reports whether a ConfirmLease that failed with err may get
 // through if asked again soon: the server's transient answer (a 5xx, a 408, a
-// 429 the link gave up waiting out) or none at all (the network).
+// 429 the link gave up waiting out) or none at all (the network: the request
+// failed, or its answer was cut off while it was read).
 func confirmAgain(err error) bool {
 	var refused *link.APIError
 	if errors.As(err, &refused) {
 		return refused.Transient()
 	}
-	var netErr *url.Error
-	return errors.As(err, &netErr)
+	var urlErr *url.Error
+	var netErr net.Error
+	return errors.As(err, &urlErr) || errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 // confirmLease is one ask of ConfirmLease's.
