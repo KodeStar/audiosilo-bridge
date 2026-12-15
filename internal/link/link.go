@@ -115,7 +115,7 @@ const dateSlack = 2 * time.Second
 // (LeaseExpiry).
 func (j *Job) answered(h http.Header, at time.Time) {
 	j.receivedAt = at
-	j.serverDate, _ = http.ParseTime(h.Get("Date"))
+	j.serverDate = timeutil.AnswerDate(h)
 }
 
 // Requester names the admin who queued a job.
@@ -861,7 +861,7 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, payload
 	err = answerError(resp.StatusCode, raw)
 	var ae *APIError
 	if errors.As(err, &ae) {
-		ae.RetryAfter, ae.RetryAfterSet = timeutil.RetryAfter(resp.Header.Get("Retry-After"), timeutil.AnswerTime(resp.Header))
+		ae.RetryAfter, ae.RetryAfterSet = timeutil.RetryAfter(resp.Header)
 	}
 	return resp.StatusCode, err
 }

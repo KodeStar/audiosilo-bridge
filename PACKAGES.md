@@ -168,15 +168,15 @@ internal/
             link.Wait is it. It checks cancellation first, even for a zero or
             negative delay, so an ended context never loses a race to an
             expired timer.
-            RetryAfter is the one Retry-After parser (RFC 9110, bridge#161):
-            delay seconds as 1*DIGIT (an oversized number saturates; no sign,
-            fraction or other spelling) or an HTTP date, either capped at 24 h.
-            AnswerTime is the reference a date is read against: the answer's
-            own Date header, else the Bridge's now, so a clock skew between
-            the hosts doesn't change the wait. The server link, the Audible
-            client and the feed fetches all use both; the feed rounds the wait
-            down to whole seconds. Each client sets its own limit on how long
-            to wait.
+            RetryAfter(header) is the one Retry-After parser (RFC 9110,
+            bridge#161): delay seconds as 1*DIGIT (an oversized number
+            saturates; no sign, fraction or other spelling) or an HTTP date,
+            either capped at 24 h. A date is read against the answer's own Date
+            (AnswerDate), else the Bridge's now, so a clock skew between the
+            hosts doesn't change the wait. The server link, the Audible client
+            and the feed fetches all use it; the feed rounds the wait down to
+            whole seconds. AnswerDate is also what link's lease reads (zero
+            with no Date). Each client sets its own limit on how long to wait.
   fsutil/   small filesystem helpers shared by the engine and the writers
             (WriteFileAtomic, ...). Phase 4b: install*.go (moved from podcast)
             InstallNoReplace(root, temp, name, link): an exclusive hard link (it
@@ -2297,7 +2297,7 @@ internal/
             ErrNoBook, ErrNotIndexable (a rescan's 404 not_indexable), else *APIError. HTML proxy pages never become error messages.
             RetryAfter carries a 429's
             Retry-After as read by timeutil.RetryAfter (a date against the
-            answer's Date, timeutil.AnswerTime), capped at a day; RetryAfterSet
+            answer's Date), capped at a day; RetryAfterSet
             distinguishes a valid zero wait from a missing or invalid header;
             Transient is the status rule a retry goes by: a 5xx, a 408 or a 429
             may be answered differently if asked again, any other status not

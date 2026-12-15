@@ -62,28 +62,35 @@ func TestRetryAfter(t *testing.T) {
 		{"1e3", 0, false}, {"0x10", 0, false}, {"1_0", 0, false}, {"5s", 0, false},
 		{"５", 0, false}, // a fullwidth digit is no ASCII digit
 	} {
-		if wait, ok := RetryAfter(tc.header, now); wait != tc.wait || ok != tc.ok {
-			t.Errorf("RetryAfter(%q) = (%v, %t), want (%v, %t)", tc.header, wait, ok, tc.wait, tc.ok)
+		if wait, ok := retryAfter(tc.header, now); wait != tc.wait || ok != tc.ok {
+			t.Errorf("retryAfter(%q) = (%v, %t), want (%v, %t)", tc.header, wait, ok, tc.wait, tc.ok)
 		}
 	}
 }
 
-func TestAnswerTime(t *testing.T) {
+func TestRetryAfterAnswerDate(t *testing.T) {
 	date := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	h := http.Header{"Date": {date.Format(http.TimeFormat)}}
-	if got := AnswerTime(h); !got.Equal(date) {
-		t.Errorf("AnswerTime(Date %s) = %v", h.Get("Date"), got)
+	if got := AnswerDate(h); !got.Equal(date) {
+		t.Errorf("AnswerDate(Date %s) = %v", h.Get("Date"), got)
 	}
 	// Whatever the Bridge's clock says, the wait is the answer's Retry-After
 	// date read on the answer's own clock.
 	h.Set("Retry-After", date.Add(time.Minute).Format(http.TimeFormat))
-	if wait, ok := RetryAfter(h.Get("Retry-After"), AnswerTime(h)); wait != time.Minute || !ok {
+	if wait, ok := RetryAfter(h); wait != time.Minute || !ok {
 		t.Errorf("a dated answer's Retry-After = (%v, %t), want a minute", wait, ok)
 	}
+	// With no Date to read it against, a date is read on the Bridge's clock.
+	h = http.Header{"Retry-After": {time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)}}
+	if wait, ok := RetryAfter(h); !ok || wait < 59*time.Minute || wait > time.Hour {
+		t.Errorf("an undated answer's Retry-After = (%v, %t), want about an hour", wait, ok)
+	}
+	if wait, ok := RetryAfter(http.Header{}); wait != 0 || ok {
+		t.Errorf("no Retry-After = (%v, %t)", wait, ok)
+	}
 	for _, bad := range []string{"", "yesterday"} {
-		before := time.Now()
-		if got := AnswerTime(http.Header{"Date": {bad}}); got.Before(before) || got.After(time.Now()) {
-			t.Errorf("AnswerTime(Date %q) = %v, want the Bridge's now", bad, got)
+		if got := AnswerDate(http.Header{"Date": {bad}}); !got.IsZero() {
+			t.Errorf("AnswerDate(Date %q) = %v, want zero", bad, got)
 		}
 	}
 }

@@ -248,7 +248,7 @@ func header(s string) string {
 // for (an HTTP date read against the answer's Date). Unreadable headers give
 // no wait.
 func retryAfterSeconds(h http.Header) int {
-	wait, _ := timeutil.RetryAfter(h.Get("Retry-After"), timeutil.AnswerTime(h))
+	wait, _ := timeutil.RetryAfter(h)
 	return int(wait / time.Second)
 }
 

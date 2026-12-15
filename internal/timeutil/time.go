@@ -26,13 +26,27 @@ func SleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// RetryAfter reads a Retry-After value (RFC 9110 section 10.2.3): delay
-// seconds (one or more ASCII digits, nothing else; a number too large for any
-// wait saturates) or an HTTP date, measured from now (AnswerTime: the answer's
-// own Date, so a date is read on the clock that wrote it). Either is capped at
-// one day. An explicit zero and a past date both ask for a retry at once; a
+// RetryAfter reads an HTTP answer's Retry-After (RFC 9110 section 10.2.3):
+// delay seconds (one or more ASCII digits, nothing else; a number too large
+// for any wait saturates) or an HTTP date, measured from the answer's own
+// Date (AnswerDate, else the Bridge's now), so a clock skew between the two
+// hosts doesn't stretch or shrink the wait. Either is capped at one day. An
+// explicit zero and a past date both ask for a retry at once; no header, a
 // sign, a fraction or anything else unreadable is no value (false).
-func RetryAfter(value string, now time.Time) (time.Duration, bool) {
+func RetryAfter(h http.Header) (time.Duration, bool) {
+	value := h.Get("Retry-After")
+	if value == "" {
+		return 0, false
+	}
+	now := AnswerDate(h)
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return retryAfter(value, now)
+}
+
+// retryAfter is RetryAfter's reading of value, a date measured from now.
+func retryAfter(value string, now time.Time) (time.Duration, bool) {
 	const limit = 24 * time.Hour
 	trimmed := strings.TrimSpace(value)
 	if trimmed != "" && strings.Trim(trimmed, "0123456789") == "" {
@@ -47,13 +61,12 @@ func RetryAfter(value string, now time.Time) (time.Duration, bool) {
 	return min(max(date.Sub(now), 0), limit), true
 }
 
-// AnswerTime is the time an HTTP answer was made by its own clock (its Date
-// header), else time.Now(): the reference an HTTP-date Retry-After in the
-// same answer is measured from, so a clock skew between the two hosts does
-// not stretch or shrink the wait.
-func AnswerTime(h http.Header) time.Time {
-	if date, err := http.ParseTime(h.Get("Date")); err == nil {
-		return date
+// AnswerDate is when an HTTP answer was made by its own clock (its Date
+// header); zero when it sent none or one that can't be read.
+func AnswerDate(h http.Header) time.Time {
+	date, err := http.ParseTime(h.Get("Date"))
+	if err != nil {
+		return time.Time{}
 	}
-	return time.Now()
+	return date
 }
