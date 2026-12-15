@@ -111,12 +111,11 @@ func scanAudibleAccount(row interface{ Scan(...any) error }) (AudibleAccount, er
 // mapped to another server, person or library than a's: the next audible.sync
 // lists its titles again. A stale sync error (the job's and the push's) clears
 // with the mapping; a wait Audible asked for stays (the device is the same). A
-// new account has nothing to forget. Any removal of a's id still owed on the
-// server ends: a's mapping is recorded there before here.
+// new account has nothing to forget. A removal of a's id still owed on the
+// server ends: a's mapping is recorded there before here, and the removal
+// would take the account just mapped (bridge#158).
 func remapAudible(ctx context.Context, tx *sql.Tx, a AudibleAccount) error {
-	// Recorded on the paired server first: a removal of a's id still owed
-	// there would remove the account just mapped (bridge#158).
-	if _, err := tx.ExecContext(ctx, `DELETE FROM audible_removals WHERE account = ?`, a.ID); err != nil {
+	if err := clearAudibleRemoval(ctx, tx, a.ID); err != nil {
 		return err
 	}
 	var server string

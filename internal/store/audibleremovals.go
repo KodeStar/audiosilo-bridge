@@ -55,6 +55,12 @@ func (db *DB) DeferAudibleRemoval(ctx context.Context, account string, until tim
 
 // ClearAudibleRemoval forgets account's removal (the server answered it).
 func (db *DB) ClearAudibleRemoval(ctx context.Context, account string) error {
-	_, err := db.sql.ExecContext(ctx, `DELETE FROM audible_removals WHERE account = ?`, account)
+	return clearAudibleRemoval(ctx, db.sql, account)
+}
+
+// clearAudibleRemoval forgets account's removal through ex (the database or a
+// transaction).
+func clearAudibleRemoval(ctx context.Context, ex execer, account string) error {
+	_, err := ex.ExecContext(ctx, `DELETE FROM audible_removals WHERE account = ?`, account)
 	return err
 }
