@@ -250,6 +250,8 @@ type ImportOptions struct {
 	Wait    func(ctx context.Context, d time.Duration) error
 	// onProgress sees every progress the job reports (tests).
 	onProgress func(jobs.Progress)
+	// holdMax bounds a gate waiter's claim hold (tests; 0 is gateHoldMax).
+	holdMax time.Duration
 }
 
 // Importer runs audible.import, one at a time per account (two accounts
@@ -379,6 +381,9 @@ func NewImport(o ImportOptions) *Importer {
 	if o.Wake == nil {
 		o.Wake = func() {}
 	}
+	if o.holdMax <= 0 {
+		o.holdMax = gateHoldMax
+	}
 	return &Importer{o: o, local: transfer.NewLocal(), gates: map[string]*accountGate{}, active: map[string]int{}}
 }
 
@@ -386,8 +391,8 @@ func NewImport(o ImportOptions) *Importer {
 // account's gate has given its lane slot back to a holder that parked
 // (jobs.ClaimHolder): the free slot would otherwise claim the account's whole
 // queue to wait there (bridge#157). Every account's imports wait meanwhile
-// (the server's claim filters by kind only); the lane's other kinds still
-// claim.
+// (the server's claim filters by kind only), until the holder holds a slot
+// again, and gateHoldMax at most; the lane's other kinds still claim.
 func (h *Importer) HoldClaims() bool { return h.held.Load() > 0 }
 
 // hold starts a waiter's claim hold; its unhold ends it, waking the runner
@@ -1134,8 +1139,14 @@ func (h *Importer) report(rep *jobs.Reporter, pr jobs.Progress) {
 }
 
 // gatePoll is how often an import waiting for its account's gate looks
-// whether the import holding it gave its lane slot back.
+// whether the import holding it gave its lane slot back, or took one again.
 const gatePoll = 2 * time.Second
+
+// gateHoldMax is the longest a gate waiter holds the audible.import claims
+// (HoldClaims) in all: past it, a holder still without its slot draws one
+// more import of its account to wait at a time, and the other accounts'
+// imports are claimed again.
+const gateHoldMax = 10 * time.Minute
 
 // gate waits until no other import of the account runs: one download per
 // account (Audible's limits are per account). The waiters take it in the
@@ -1149,14 +1160,24 @@ func (h *Importer) gate(ctx context.Context, account string, rep *jobs.Reporter)
 	h.report(rep, jobs.Progress{Step: StepLicense, Code: jobs.SayAccountBackupWait})
 	tick := time.NewTicker(gatePoll)
 	defer tick.Stop()
-	// Lifted once this import holds a slot again (or gave up): Reclaim
-	// queues it first in line for the lane, which no claim then asks for.
-	var unhold func()
-	defer func() {
+	// The claim hold: on while the holder is without its slot, lifted once it
+	// holds one again (a claim then waits here with its own slot, as this one
+	// did), once this import goes on or gives up, and after holdMax in all,
+	// so a holder parked for long (a library's share down) stops every
+	// account's imports for that long at most.
+	var (
+		unhold  func()
+		since   time.Time
+		heldFor time.Duration
+	)
+	lift := func() {
 		if unhold != nil {
+			heldFor += time.Since(since)
 			unhold()
+			unhold = nil
 		}
-	}()
+	}
+	defer lift()
 	for {
 		// A holder without its lane slot (parked, or still reclaiming one)
 		// needs one again to go on, so this import waits without one then,
@@ -1164,10 +1185,14 @@ func (h *Importer) gate(ctx context.Context, account string, rep *jobs.Reporter)
 		// free slot would have the lane claim the account's whole queue to
 		// wait here. While the holder keeps its own, this one keeps its slot
 		// too. The hold starts before the Yield wakes the dispatchers.
-		if holder := g.holder.Load(); unhold == nil && holder != nil && !holder.HoldsSlot() {
-			unhold = h.hold()
+		holder := g.holder.Load()
+		away := holder != nil && !holder.HoldsSlot()
+		switch {
+		case away && unhold == nil && heldFor < h.o.holdMax:
+			unhold, since = h.hold(), time.Now()
 			rep.Yield()
-			tick.Stop() // the ticket alone ends the wait now
+		case unhold != nil && (!away || heldFor+time.Since(since) >= h.o.holdMax):
+			lift()
 		}
 		select {
 		case <-ticket:

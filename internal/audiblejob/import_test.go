@@ -2294,3 +2294,73 @@ func TestImportGateClaimHold(t *testing.T) {
 		})
 	}
 }
+
+// The claim hold ends while the waiter still waits: once the holder holds a
+// slot again (a claim then waits with its own slot), or after holdMax in all
+// with the holder still parked, so a long park never stops every account's
+// imports for its whole length. Each end wakes the runner once.
+func TestImportGateClaimHoldEnds(t *testing.T) {
+	for _, mode := range []string{"holder back", "bounded"} {
+		t.Run(mode, func(t *testing.T) {
+			var wakes atomic.Int32
+			opts := ImportOptions{TmpDir: t.TempDir(), Wake: func() { wakes.Add(1) }}
+			if mode == "bounded" {
+				opts.holdMax = 50 * time.Millisecond
+			}
+			h := NewImport(opts)
+			holder := jobs.LocalReporter()
+			release, ok := h.tryGate("acct0001", holder)
+			if !ok {
+				t.Fatal("the gate was taken")
+			}
+			holder.Yield() // the holder parks
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			waiter := jobs.LocalReporter()
+			got := make(chan error, 1)
+			go func() {
+				done, err := h.gate(ctx, "acct0001", waiter)
+				if done != nil {
+					done()
+				}
+				got <- err
+			}()
+			for !h.HoldClaims() || !waiter.Yielded() {
+				if ctx.Err() != nil {
+					t.Fatal("the waiter never yielded and held the claims")
+				}
+				time.Sleep(time.Millisecond)
+			}
+			if mode == "holder back" {
+				if err := holder.Reclaim(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for h.HoldClaims() {
+				if ctx.Err() != nil {
+					t.Fatal("the hold never ended while the waiter waited")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			select {
+			case err := <-got:
+				t.Fatalf("the waiter stopped waiting: %v", err)
+			default:
+			}
+			if wakes.Load() != 1 {
+				t.Fatalf("wakes %d, want 1", wakes.Load())
+			}
+			time.Sleep(gatePoll + gatePoll/2) // a look or two more: the hold stays lifted
+			if h.HoldClaims() {
+				t.Fatal("the hold came back")
+			}
+			release()
+			if err := <-got; err != nil {
+				t.Fatal(err)
+			}
+			if waiter.Yielded() {
+				t.Fatal("the waiter went on without reclaiming its slot")
+			}
+		})
+	}
+}

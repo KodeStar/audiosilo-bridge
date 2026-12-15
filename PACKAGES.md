@@ -3939,12 +3939,14 @@ internal/
             the queue (bridge#157).
             An import waiting for its account's gate gives its lane slot back only
             while the holder holds none (parked, or still reclaiming one: HoldsSlot; gatePoll),
-            and from then until it holds a slot again (or gives up) holds every
-            audible.import claim (Importer.HoldClaims, jobs.ClaimHolder; the
-            server's claim filters by kind only, so another account's imports wait
-            too, and the lane's other kinds, LibriVox, still claim), waking the
-            runner when the last hold lifts (ImportOptions.Wake): a parked holder
-            draws one more import of the queue at most, never the whole queue; a
+            and holds every audible.import claim while the holder holds none
+            (Importer.HoldClaims, jobs.ClaimHolder; the server's claim filters by
+            kind only, so another account's imports wait too, and the lane's other
+            kinds, LibriVox, still claim): lifted once the holder holds a slot
+            again, the waiter goes on or gives up, or after gateHoldMax (10 min) in
+            all, waking the runner when the last hold lifts (ImportOptions.Wake): a
+            parked holder draws one more import of the queue at most per
+            gateHoldMax, never the whole queue; a
             parked import (mapped) gives its slot back and reclaims it before going on. Without a
             dest_path, imports of one pairing and library share a books listing for
             15 minutes (booksFor, the rescanned books refreshed by their page:
