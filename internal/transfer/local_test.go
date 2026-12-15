@@ -590,3 +590,24 @@ func TestSweepRootIsItsOwn(t *testing.T) {
 		t.Fatalf("the second sweep's root after the first closed its own: %v", err)
 	}
 }
+
+// A sweep's own look (ownWithin: the per-file open and remove) that a hung
+// mount holds past its bound is ErrStatTimeout, and what it returns late is
+// disposed of; one in time answers as it is.
+func TestOwnWithinBoundsALook(t *testing.T) {
+	if v, err := ownWithin("look", "/m", time.Second, func() (int, error) { return 7, nil }, nil); v != 7 || err != nil {
+		t.Fatalf("in time = %d, %v", v, err)
+	}
+	unblock, disposed := make(chan struct{}), make(chan int, 1)
+	_, err := ownWithin("look", "/m", 10*time.Millisecond, func() (int, error) {
+		<-unblock
+		return 9, nil
+	}, func(v int) { disposed <- v })
+	if !errors.Is(err, fsutil.ErrStatTimeout) {
+		t.Fatalf("a hung look = %v, want ErrStatTimeout", err)
+	}
+	close(unblock)
+	if v := <-disposed; v != 9 {
+		t.Fatalf("disposed of %d, want the late answer", v)
+	}
+}

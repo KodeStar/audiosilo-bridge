@@ -65,24 +65,27 @@ func SweepStaged(ctx context.Context, mount string, cutoff time.Time, stillMappe
 		if (len(folders) > 0 && !dirs[path.Dir(rel)]) || !e.Type().IsRegular() || !stagedName.MatchString(e.Name()) {
 			return nil
 		}
-		// Pin the parent for the final check and unlink.
-		parent, err := root.OpenRoot(path.Dir(rel))
+		// Pin the parent for the final check and unlink, each look bounded
+		// too: a sweep a hung mount holds here would hold the daily round.
+		full := filepath.Join(mount, filepath.FromSlash(rel))
+		parent, err := ownWithin("open staged folder", full, mapping.LookTimeout,
+			func() (*os.Root, error) { return root.OpenRoot(path.Dir(rel)) }, closeRoot)
 		if err == nil {
 			var info fs.FileInfo
-			info, err = fsutil.LookWithin("lstat staged", filepath.Join(mount, filepath.FromSlash(rel)), mapping.LookTimeout,
+			info, err = fsutil.LookWithin("lstat staged", full, mapping.LookTimeout,
 				func(string) (fs.FileInfo, error) { return parent.Lstat(e.Name()) })
-			if errors.Is(err, fsutil.ErrStatTimeout) {
-				_ = parent.Close()
-				return err
-			}
 			if err == nil && info.Mode().IsRegular() && !info.ModTime().After(cutoff) && !inUse(e.Name()) {
 				if !stillMapped() {
 					_ = parent.Close()
 					return context.Canceled
 				}
-				err = parent.Remove(e.Name())
+				_, err = ownWithin("remove staged", full, mapping.LookTimeout,
+					func() (struct{}, error) { return struct{}{}, parent.Remove(e.Name()) }, nil)
 			}
 			_ = parent.Close()
+		}
+		if errors.Is(err, fsutil.ErrStatTimeout) {
+			return err
 		}
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			failures = append(failures, err)
@@ -98,27 +101,45 @@ func SweepStaged(ctx context.Context, mount string, cutoff time.Time, stillMappe
 // still out to a later caller: two sweeps of one mount would share one root,
 // and the first to end would close it under the other).
 func openRootWithin(mount string, d time.Duration) (*os.Root, error) {
-	type opened struct {
-		root *os.Root
-		err  error
+	return ownWithin("open staged sweep", mount, d, func() (*os.Root, error) { return os.OpenRoot(mount) }, closeRoot)
+}
+
+// ownWithin is op bounded by d, the caller's own (never shared with another
+// caller, as fsutil.LookWithin's are): an op a hung mount holds past d is
+// ErrStatTimeout at p, and late (when set) disposes of what it returns once
+// it does.
+func ownWithin[T any](what, p string, d time.Duration, op func() (T, error), late func(T)) (T, error) {
+	type answer struct {
+		val T
+		err error
 	}
-	done := make(chan opened, 1)
+	done := make(chan answer, 1)
 	go func() {
-		root, err := os.OpenRoot(mount)
-		done <- opened{root, err}
+		v, err := op()
+		done <- answer{v, err}
 	}()
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {
-	case o := <-done:
-		return o.root, o.err
+	case a := <-done:
+		return a.val, a.err
 	case <-t.C:
-		go func() {
-			if o := <-done; o.root != nil {
-				_ = o.root.Close()
-			}
-		}()
-		return nil, &fs.PathError{Op: "open staged sweep", Path: mount, Err: fsutil.ErrStatTimeout}
+		if late != nil {
+			go func() {
+				if a := <-done; a.err == nil {
+					late(a.val)
+				}
+			}()
+		}
+		var zero T
+		return zero, &fs.PathError{Op: what, Path: p, Err: fsutil.ErrStatTimeout}
+	}
+}
+
+// closeRoot closes a root a bounded open returned late.
+func closeRoot(r *os.Root) {
+	if r != nil {
+		_ = r.Close()
 	}
 }
 

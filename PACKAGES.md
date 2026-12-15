@@ -4392,7 +4392,8 @@ internal/
             runs after a books mount passes a writable check, once per daily round
             (app's audibleSwept, cleared each round, bridge#157), each folder read and
             stat bounded by mapping.LookTimeout (a hung mount ends the sweep; the
-            root's open too, each sweep its own root: openRootWithin). It visits
+            root's open too, each sweep its own root: openRootWithin; a staged
+            file's folder open and remove too, each the sweep's own: ownWithin). It visits
             folders named by the staged and placement records the temp sweeps found
             (every round's, those since expired included).
             With no recorded folder it walks a library only if an Audible
