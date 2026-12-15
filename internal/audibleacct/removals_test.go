@@ -716,3 +716,26 @@ func TestRetryReadsTheRemovalAgainUnderItsMark(t *testing.T) {
 	}
 	e.noPendingRemoval(t)
 }
+
+// A mapping whose page goes away once its PUT is through is still recorded
+// here, ending the removal owed: a store write cut short would leave the next
+// heartbeat to DELETE the account just mapped on the server.
+func TestMappingCancelledAfterItsPutIsKept(t *testing.T) {
+	e := newEnv(t)
+	a := e.signIn(t)
+	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	e.srv.onPut = cancel
+	if _, err := e.m.Map(ctx, e.srv, a.ID, mapping()); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	e.srv.onPut = nil
+	e.retry()
+	if len(e.srv.deleted) != 0 {
+		t.Fatalf("DELETEs %v after mapping the account here, want none", e.srv.deleted)
+	}
+	e.noPendingRemoval(t)
+}

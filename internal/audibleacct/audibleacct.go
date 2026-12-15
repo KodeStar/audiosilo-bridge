@@ -694,7 +694,11 @@ func (m *Manager) Map(ctx context.Context, srv Server, id string, mp Mapping) (s
 	mp.keepUserName(a, serverID)
 	a.Label, a.UserID, a.UserName, a.LibraryID, a.Policy, a.ServerID =
 		mp.label(a.Marketplace), mp.UserID, mp.UserName, mp.LibraryID, mp.Policy, serverID
-	if err := m.putMapping(ctx, srv, &a, func() error { return m.o.DB.MapAudibleAccount(ctx, a) }); err != nil {
+	// Once the PUT is through the mapping is kept here even if the page goes
+	// away: a store write cut short would leave a removal still owed to take
+	// the account just mapped on the server.
+	record := func() error { return m.o.DB.MapAudibleAccount(context.WithoutCancel(ctx), a) }
+	if err := m.putMapping(ctx, srv, &a, record); err != nil {
 		return store.AudibleAccount{}, err
 	}
 	unlock() // as Finish and Remove: OnChange and the read run outside it
