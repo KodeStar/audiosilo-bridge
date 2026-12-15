@@ -199,7 +199,7 @@ func RootFS(root *os.Root) LibraryFS { return root.FS().(LibraryFS) }
 // Missing folders are created (0755 under the umask); a failure or a cancel
 // removes those it created that are still empty (bridge#157). The caller
 // checks the mapping is still writable before calling.
-func (l *Local) Place(ctx context.Context, req PlaceRequest) (PlaceResult, error) {
+func (l *Local) Place(ctx context.Context, req PlaceRequest) (_ PlaceResult, err error) {
 	if err := ctx.Err(); err != nil {
 		return PlaceResult{}, err
 	}
@@ -244,9 +244,8 @@ func (l *Local) Place(ctx context.Context, req PlaceRequest) (PlaceResult, error
 	}
 	dir := path.Dir(rel)
 	made, err := makeParent(root, dir)
-	placed := false
 	defer func() {
-		if !placed {
+		if err != nil {
 			removeEmpty(root, made)
 		}
 	}()
@@ -283,11 +282,9 @@ func (l *Local) Place(ctx context.Context, req PlaceRequest) (PlaceResult, error
 		if !same {
 			return PlaceResult{}, fmt.Errorf("%w: %s", ErrExists, rel)
 		}
-		placed = true
 		res.AlreadyPresent = true
 		return res, nil
 	}
-	placed = true
 	syncFolder(root, dir)
 	return res, nil
 }
