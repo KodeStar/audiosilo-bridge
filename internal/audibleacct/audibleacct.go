@@ -588,9 +588,11 @@ func (m *Manager) Finish(ctx context.Context, srv Server, f Finish) (store.Audib
 			}
 		}
 		switch {
-		case prev.ID == "", prev.OnOtherServer(serverID):
+		case prev.ID == "", prev.ServerID != "" && prev.OnOtherServer(serverID):
 			// The paired server never had it, or had only this sign-in's
 			// copy: the earlier mapping is another server's (its copy stays).
+			// One recorded before its server's id was known is the paired
+			// server's, as Remove takes it: its mapping is put back.
 			m.removeUnkept(bg, srv, acct.ID)
 		default:
 			if _, perr := srv.PutAudibleAccount(bg, prev.ID, input(prev)); perr != nil {

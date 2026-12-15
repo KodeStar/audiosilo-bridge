@@ -3628,9 +3628,10 @@ internal/
             and puts back what it changed (best effort, as the failed call may have
             been applied): a new account DELETEd on the server, an existing one's
             earlier sign-in back in the vault and its earlier mapping PUT again
-            (when it was mapped on this server; mapped on another, the copy this
-            sign-in PUT on the paired one is owed a DELETE, removeUnkept:
-            bridge#158), so a failed sign-in leaves no device and the account as it was. A sign-in of an Amazon account already
+            (when it was mapped on this server, or recorded before its server's id
+            was known; mapped on another known server, the copy this sign-in PUT on
+            the paired one is owed a DELETE, removeUnkept, which waits for a retry's
+            DELETE already on its way: bridge#158), so a failed sign-in leaves no device and the account as it was. A sign-in of an Amazon account already
             here (customer_hash + marketplace) replaces it: same id, the old device
             deregistered after (an earlier sign-in that can't be opened is logged:
             its device stays). Finish runs one at a time from the lookup until

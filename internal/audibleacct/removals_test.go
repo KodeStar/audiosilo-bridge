@@ -489,6 +489,35 @@ func TestFailedSignInAgainOnAnotherServerRemovesItsCopy(t *testing.T) {
 	e.noPendingRemoval(t)
 }
 
+// An account recorded before its server's id was known is the paired
+// server's, as Remove takes it: a failed sign-in again puts its earlier
+// mapping back there rather than removing the account (and its titles).
+func TestFailedSignInAgainKeepsAnAccountOfNoKnownServer(t *testing.T) {
+	e := newEnv(t)
+	e.srv.noServerID = true
+	a := e.signIn(t)
+	if a.ServerID != "" {
+		t.Fatalf("the account's server = %q, want none known", a.ServerID)
+	}
+	e.srv.noServerID = false
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	e.srv.onPut = cancel // the store write after the PUT fails
+	st, _ := e.m.Start("us")
+	if _, err := e.m.Finish(ctx, e.srv, Finish{Login: st.Login,
+		RedirectURL: "https://www.amazon.com/ap/maplanding?openid.oa2.authorization_code=" + stubCode,
+		Mapping:     Mapping{UserID: 4, UserName: "Sam", LibraryID: 2, Policy: "all"}}); err == nil {
+		t.Fatal("the sign-in was kept")
+	}
+	if len(e.srv.deleted) != 0 {
+		t.Fatalf("DELETEs %v, want the earlier mapping put back", e.srv.deleted)
+	}
+	if in := e.srv.put[a.ID]; in.UserID != 3 || in.LibraryID != 1 {
+		t.Fatalf("the server keeps %+v, want the earlier mapping", in)
+	}
+	e.noPendingRemoval(t)
+}
+
 // A mapping's PUT waits for a DELETE of the account already on its way (a
 // heartbeat's retry), so the DELETE never lands after it.
 func TestMappingWaitsForADeleteOnItsWay(t *testing.T) {
@@ -524,4 +553,41 @@ func TestMappingWaitsForADeleteOnItsWay(t *testing.T) {
 	if _, ok := e.srv.put[a.ID]; !ok {
 		t.Fatal("the mapping isn't on the server after the DELETE")
 	}
+}
+
+// A failed sign-in's removal (removeUnkept) waits for a heartbeat's DELETE of
+// the account already on its way: marked unchecked, its own end would clear
+// the mark under that DELETE, and a mapping's PUT could then go before it
+// lands.
+func TestRemoveUnkeptWaitsForADeleteOnItsWay(t *testing.T) {
+	e := newEnv(t)
+	a := e.signIn(t)
+	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
+		t.Fatal(err)
+	}
+	reached, release := make(chan struct{}), make(chan struct{})
+	e.srv.onDelete = func() {
+		close(reached)
+		<-release
+	}
+	retried := make(chan struct{})
+	go func() { defer close(retried); e.retry() }()
+	<-reached
+	e.srv.mu.Lock()
+	e.srv.onDelete = nil
+	e.srv.mu.Unlock()
+	removed := make(chan struct{})
+	go func() { defer close(removed); e.m.removeUnkept(context.Background(), e.srv, a.ID) }()
+	select {
+	case <-removed:
+		t.Fatal("the rollback's DELETE went while another was on its way")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-retried
+	<-removed
+	if len(e.srv.deleted) != 2 {
+		t.Fatalf("DELETEs %v, want the retry's then the rollback's", e.srv.deleted)
+	}
+	e.noPendingRemoval(t)
 }

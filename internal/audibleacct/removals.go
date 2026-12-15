@@ -56,8 +56,13 @@ func (m *Manager) RetryRemoval(ctx context.Context, srv Server) {
 func (m *Manager) removeUnkept(ctx context.Context, srv Server, id string) {
 	r := store.AudibleRemoval{Account: id, Pairing: srv.PairingID()}
 	// Before the record: from it on the removal is due, and this DELETE is
-	// the only one on its way.
-	m.setSending(id, true)
+	// the only one on its way. A heartbeat's retry of an earlier one already
+	// on its way is waited for: marked unchecked, this DELETE's end would
+	// clear the mark under it, and a mapping's PUT (putMapping) could then go
+	// before that retry lands.
+	if err := m.awaitSending(ctx, id); err != nil {
+		return
+	}
 	defer m.setSending(id, false)
 	if err := m.o.DB.OweAudibleRemoval(ctx, r.Account, r.Pairing); err != nil {
 		m.o.Log.Warn("audible: recording a failed sign-in's server removal failed", "account", id, "err", err)
