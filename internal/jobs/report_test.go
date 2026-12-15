@@ -256,7 +256,7 @@ func TestCancelCauseWordsTheServersReason(t *testing.T) {
 		{"either", nil, link.ErrCancelledHere, "the job was cancelled"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			stop := (&Reporter{}).answer(c.got, c.err, false)
+			stop := (&Reporter{}).answer(c.got, c.err, false, 0)
 			if stop == nil || !errors.Is(stop, errCancelRequested) || stop.Error() != c.want {
 				t.Fatalf("cause = %v, want %q", stop, c.want)
 			}
@@ -267,7 +267,7 @@ func TestCancelCauseWordsTheServersReason(t *testing.T) {
 			}
 		})
 	}
-	if stop := (&Reporter{}).answer(&link.Job{Error: "a park's message"}, nil, true); stop != nil {
+	if stop := (&Reporter{}).answer(&link.Job{Error: "a park's message"}, nil, true, 0); stop != nil {
 		t.Fatalf("an error with no cancel asked = %v", stop)
 	}
 	// A parked report's own message as the job's error is no server reason:
@@ -276,12 +276,12 @@ func TestCancelCauseWordsTheServersReason(t *testing.T) {
 	// here when the answer comes.
 	for _, back := range []string{"a park's message", "a park's message: exit 1"} {
 		parked := &Reporter{parked: true, parkMsg: "a park's message:\texit 1"}
-		if stop := parked.answer(&link.Job{CancelRequested: true, Error: back}, nil, true); stop == nil ||
+		if stop := parked.answer(&link.Job{CancelRequested: true, Error: back}, nil, true, 0); stop == nil ||
 			stop.Error() != errCancelRequested.Error() {
 			t.Fatalf("a cancel of a parked job (error %q) = %v", back, stop)
 		}
 	}
-	if stop := (&Reporter{}).answer(&link.Job{CancelRequested: true, Error: "a park's message"}, nil, true); stop == nil ||
+	if stop := (&Reporter{}).answer(&link.Job{CancelRequested: true, Error: "a park's message"}, nil, true, 0); stop == nil ||
 		stop.Error() != errCancelRequested.Error() {
 		t.Fatalf("a cancel answering a parked report of a job unparked since = %v", stop)
 	}
@@ -305,14 +305,38 @@ func TestJobRetryDeadlineFollowsLease(t *testing.T) {
 		t.Fatalf("claim retry deadline = %v", got)
 	}
 	renewal := now.Add(2 * time.Minute).Format(time.RFC3339Nano)
-	rep.answer(&link.Job{LeaseUntil: &renewal}, nil, false)
-	rep.answer(nil, &link.APIError{Status: http.StatusTooManyRequests}, false)
+	rep.answer(&link.Job{LeaseUntil: &renewal}, nil, false, rep.report())
+	rep.answer(nil, &link.APIError{Status: http.StatusTooManyRequests}, false, rep.report())
 	if got := rep.retryDeadline(); !got.Equal(now.Add(2*time.Minute - leaseMargin)) {
 		t.Fatalf("renewed retry deadline = %v", got)
 	}
-	rep.answer(&link.Job{State: link.StateNeedsAttention}, nil, true)
+	rep.answer(&link.Job{State: link.StateNeedsAttention}, nil, true, rep.report())
 	if got := rep.retryDeadline(); !got.IsZero() {
 		t.Fatalf("parked retry deadline = %v", got)
+	}
+}
+
+// Only the newest report's answer sets the lease: a park's answer (no lease)
+// that comes back after a newer report (ConfirmLease's, beside the
+// keepalive) renewed the lease leaves it, and so does an older running
+// answer after a newer park's (bridge#156).
+func TestJobLeaseFollowsTheNewestReport(t *testing.T) {
+	now := time.Now().UTC()
+	renewal := now.Add(2 * time.Minute).Format(time.RFC3339Nano)
+	rep := &Reporter{}
+	park, confirm := rep.report(), rep.report()
+	rep.answer(&link.Job{State: link.StateRunning, LeaseUntil: &renewal}, nil, false, confirm)
+	rep.answer(&link.Job{State: link.StateNeedsAttention}, nil, true, park)
+	if got := rep.retryDeadline(); !got.Equal(now.Add(2*time.Minute - leaseMargin)) {
+		t.Fatalf("a late park answer left the retry deadline at %v", got)
+	}
+
+	keepalive, park := rep.report(), rep.report()
+	rep.answer(&link.Job{State: link.StateNeedsAttention}, nil, true, park)
+	later := now.Add(3 * time.Minute).Format(time.RFC3339Nano)
+	rep.answer(&link.Job{State: link.StateRunning, LeaseUntil: &later}, nil, false, keepalive)
+	if got := rep.retryDeadline(); !got.IsZero() {
+		t.Fatalf("a late running answer after a park set the retry deadline to %v", got)
 	}
 }
 
@@ -351,7 +375,9 @@ func TestRateLimitedJob(t *testing.T) {
 			defer api.Close()
 			cl, _ := link.New(api.URL, "", "dev")
 			db, srv := openStore(t), newFakeServer()
-			until := time.Now().Add(leaseMargin + time.Second).Format(time.RFC3339Nano)
+			// Room for the three 429s after the first explicit zero, each
+			// floored at a second (link's zeroFloor), not for the fifth's 60.
+			until := time.Now().Add(leaseMargin + 5*time.Second).Format(time.RFC3339Nano)
 			srv.add(&link.Job{ID: 31, Kind: "k.scan", Attempts: 1, LeaseUntil: &until})
 			r := New(db, func() Server { return srv }, nil, testOpts(), handler{kind: "k.scan", lane: LaneLight, queued: tc.queued,
 				fn: func(ctx context.Context, _ Job, _ *Reporter) (any, error) {

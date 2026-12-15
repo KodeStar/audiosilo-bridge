@@ -76,7 +76,7 @@ func (c *Client) doSigned(ctx context.Context, method, path string, body []byte,
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		he := &httpError{StatusCode: resp.StatusCode, Method: method, Path: pathOnly(path), Body: snippet(data)}
 		if retryable(resp.StatusCode) {
-			he.RetryAfter, _ = timeutil.RetryAfter(resp.Header.Get("Retry-After"), time.Now(), timeutil.Audible)
+			he.RetryAfter, _ = timeutil.RetryAfter(resp.Header)
 		}
 		return he
 	}

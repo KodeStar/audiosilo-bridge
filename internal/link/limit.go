@@ -13,9 +13,10 @@ import (
 )
 
 // Backoff bounds how a job waits out the server's 429s to one call: the
-// answer's Retry-After when it sent one (an explicit zero asks again at once),
-// else First, doubling with each 429 in a row; Tries asks in all, each wait
-// at most Max.
+// answer's Retry-After when it sent one (an explicit zero asks again at once;
+// inside a lease budget only the first time, zeroFloor after that), else
+// First, doubling with each 429 in a row; Tries asks in all, each wait at
+// most Max.
 type Backoff struct {
 	Tries      int
 	First, Max time.Duration
@@ -54,6 +55,14 @@ func (b Backoff) Wait(e *APIError, limited int) (time.Duration, bool) {
 	return wait, true
 }
 
+// zeroFloor is Do's least wait, inside a lease budget, after a 429 in a row
+// whose Retry-After asks for less (an explicit zero, or a date under a second
+// away read on the Bridge's clock for an answer with no Date): the budget asks
+// without a bound on tries, so a server that keeps answering zero would
+// otherwise be asked with no pause at all until it ends (bridge#156). Outside
+// one, Tries bounds it.
+const zeroFloor = time.Second
+
 // Outside a known job lease the default allows three attempts. A handler
 // that can defer work earlier supplies its own Backoff.
 var requestBackoff = Backoff{Tries: 3, First: time.Second, Max: time.Minute, clamp: true, useLease: true}
@@ -74,6 +83,21 @@ type retryDeadlineKey struct{}
 // lease. Calls with their own Backoff keep their own policy.
 func WithRetryDeadline(ctx context.Context, deadline func() time.Time) context.Context {
 	return context.WithValue(ctx, retryDeadlineKey{}, deadline)
+}
+
+// leaseDeadline is the end of ctx's 429 budget (WithRetryDeadline) while it is
+// still ahead; zero with none, or one already past (a lapsed lease, or, for a
+// lease read from an answer with no Date, the Bridge's clock ahead of the
+// server's: Job.LeaseExpiry), which leaves the ordinary budget.
+func leaseDeadline(ctx context.Context) time.Time {
+	deadline, _ := ctx.Value(retryDeadlineKey{}).(func() time.Time)
+	if deadline == nil {
+		return time.Time{}
+	}
+	if until := deadline(); until.After(time.Now()) {
+		return until
+	}
+	return time.Time{}
 }
 
 // WithLastError keeps the last refusal's original message after retries.
@@ -126,17 +150,11 @@ func (b Backoff) Do(ctx context.Context, wait func(context.Context, time.Duratio
 			return err
 		}
 		if attempt == 1 && b.useLease {
-			if deadline, _ := ctx.Value(retryDeadlineKey{}).(func() time.Time); deadline != nil {
-				// A deadline already past (a lapsed lease, or the Bridge's clock
-				// ahead of the server's) leaves the ordinary budget.
-				if until = deadline(); until.After(time.Now()) {
-					var cancel context.CancelFunc
-					callCtx, cancel = context.WithDeadline(ctx, until)
-					defer cancel()
-					b.Tries = math.MaxInt
-				} else {
-					until = time.Time{}
-				}
+			if until = leaseDeadline(ctx); !until.IsZero() {
+				var cancel context.CancelFunc
+				callCtx, cancel = context.WithDeadline(ctx, until)
+				defer cancel()
+				b.Tries = math.MaxInt
 			}
 		}
 		delay, retry := b.Wait(busy, attempt)
@@ -145,6 +163,9 @@ func (b Backoff) Do(ctx context.Context, wait func(context.Context, time.Duratio
 		}
 		if !until.IsZero() && busy.RetryAfterSet {
 			delay = busy.RetryAfter // the lease bounds the wait, even for a Retry-After over Max
+			if delay < zeroFloor && attempt > 1 {
+				delay = zeroFloor
+			}
 		}
 		if !busy.RetryAfterSet && delay > 0 {
 			delay = delay/2 + rand.N(delay-delay/2) //nolint:gosec // jitter only spreads retries
@@ -167,6 +188,32 @@ func (b Backoff) Do(ctx context.Context, wait func(context.Context, time.Duratio
 		return err
 	}
 	return fmt.Errorf("the server is still rate limiting the Bridge (attempt %d): %w", attempt, err)
+}
+
+// Rescan waits: RescanWait's step per attempt and its most.
+const (
+	rescanStep    = 5 * time.Second
+	rescanWaitMax = time.Minute
+)
+
+// RescanWait is how long a job waits before asking again after its attempt-th
+// rescan failed with err (a server busy or restarting): attempt x 5 s, or a
+// 5xx's Retry-After when longer (a share_not_answering 503 asks for 30 s,
+// bridge#156), at most a minute and never past a running job's lease budget
+// (WithRetryDeadline; one already past, as in Backoff.Do, leaves the minute).
+// A 429 is no rescan's to wait out: the link already spent its own budget on
+// it.
+func RescanWait(ctx context.Context, err error, attempt int) time.Duration {
+	wait := time.Duration(max(attempt, 1)) * rescanStep
+	var busy *APIError
+	if errors.As(err, &busy) && busy.Status >= http.StatusInternalServerError && busy.RetryAfterSet {
+		wait = max(wait, busy.RetryAfter)
+	}
+	wait = min(wait, rescanWaitMax)
+	if until := leaseDeadline(ctx); !until.IsZero() {
+		wait = min(wait, time.Until(until))
+	}
+	return wait
 }
 
 // Wait waits d, or until ctx ends (timeutil.SleepCtx). An ended ctx always

@@ -3,6 +3,7 @@
 package source
 
 import (
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -42,11 +43,23 @@ type Record struct {
 	Preorder bool
 }
 
-// ParsePosition reads a single numeric series position from a listing or a record.
+// decimalPosition is a series position written as a plain decimal number:
+// ASCII digits, then at most one fraction.
+var decimalPosition = regexp.MustCompile(`^[0-9]+(\.[0-9]+)?$`)
+
+// ParsePosition reads a single numeric series position from a listing or a
+// record: a plain decimal ("3", "2.5", "0"), spaces around it ignored. Only
+// that: strconv.ParseFloat's other spellings (a sign, an exponent, hex,
+// underscores, NaN, Inf) are no series position a person writes, and NaN or
+// Inf would compare as no number in matching and ordering (bridge#161).
 func ParsePosition(s string) (float64, bool) {
-	v, err := strconv.ParseFloat(strings.TrimSpace(s), 64)
-	if err != nil {
+	s = strings.TrimSpace(s)
+	if !decimalPosition.MatchString(s) {
 		return 0, false
+	}
+	v, err := strconv.ParseFloat(s, 64)
+	if err != nil {
+		return 0, false // more digits than a float64 holds
 	}
 	return v, true
 }

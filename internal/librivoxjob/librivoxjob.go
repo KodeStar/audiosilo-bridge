@@ -737,8 +737,8 @@ func (h *Handler) prepare(f *fetch) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	rel, err := transfer.PrepareProjectDir(root, f.staging())
-	if errors.Is(err, transfer.ErrStagingDir) {
+	rel, err := prepareProjectDir(root, f.staging())
+	if errors.Is(err, errStagingDir) {
 		return fail(CodeNotWritable, "The Bridge can't use %s in the library as its staging folder.", rel)
 	}
 	if err != nil {
@@ -985,7 +985,7 @@ func (h *Handler) finish(ctx context.Context, f *fetch, srv Server) (*Result, er
 		if _, limited := link.RateLimited(err); limited || ctx.Err() != nil || attempt == rescanAttempts {
 			return nil, fmt.Errorf("the book is in the library at %s, but the server couldn't index it: %w", f.st.Dest, err)
 		}
-		if werr := h.o.Wait(ctx, time.Duration(attempt)*5*time.Second); werr != nil {
+		if werr := h.o.Wait(ctx, link.RescanWait(ctx, err, attempt)); werr != nil {
 			return nil, werr
 		}
 	}

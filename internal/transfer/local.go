@@ -243,7 +243,7 @@ func (l *Local) Place(ctx context.Context, req PlaceRequest) (_ PlaceResult, err
 		}
 	}
 	dir := path.Dir(rel)
-	made, err := makeParent(root, dir)
+	made, err := MakeParent(root, dir)
 	defer func() {
 		if err != nil {
 			removeEmpty(root, made)
@@ -289,11 +289,11 @@ func (l *Local) Place(ctx context.Context, req PlaceRequest) (_ PlaceResult, err
 	return res, nil
 }
 
-// makeParent creates the library folders that will hold a staged file or
+// MakeParent creates the library folders that will hold a staged file or
 // project, and returns those it created, outermost first (those made before
 // a failure too). One in the way that isn't a folder is an error, as
 // MkdirAll's.
-func makeParent(root *os.Root, dir string) ([]string, error) {
+func MakeParent(root *os.Root, dir string) ([]string, error) {
 	if dir == "" || dir == "." {
 		return nil, nil
 	}
@@ -338,7 +338,7 @@ func isFolder(root *os.Root, rel string) error {
 	return nil
 }
 
-// removeEmpty removes the folders a failed Place created (makeParent's),
+// removeEmpty removes the folders a failed Place created (MakeParent's),
 // innermost first, each only while it is empty (never recursively: another
 // writer may have put something there meanwhile).
 func removeEmpty(root *os.Root, made []string) {

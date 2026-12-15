@@ -1244,15 +1244,7 @@ func (r *Runner) dropOtherServers(id string) {
 // jobOf is a claimed job as a Handler sees it.
 func jobOf(j *link.Job) Job {
 	return Job{ID: j.ID, Kind: j.Kind, LibraryID: j.LibraryID, Path: j.Path, Params: j.Params, Attempt: j.Attempts, Priority: j.Priority,
-		shareOff: j.ShareOff, leaseUntil: leaseExpiry(j)}
-}
-
-func leaseExpiry(j *link.Job) time.Time {
-	if j.LeaseUntil == nil {
-		return time.Time{}
-	}
-	until, _ := time.Parse(time.RFC3339, *j.LeaseUntil)
-	return until
+		shareOff: j.ShareOff, leaseUntil: j.LeaseExpiry()}
 }
 
 // storedJob is a job the store recorded, as a Handler sees it.
@@ -2078,7 +2070,10 @@ type Reporter struct {
 	// dirty: progress changed since it was last sent (and stored).
 	dirty      bool
 	sentAt     time.Time
-	leaseUntil time.Time // claim or latest successful report, under mu
+	leaseUntil time.Time // claim or the newest report's answer, under mu
+	// reports counts the reports sent (report), so answer can tell the
+	// newest one's answer from an older one's that arrives after it.
+	reports uint64
 	// failing records a transient failure. Any successful report, including a
 	// ConfirmLease or a Refresh, clears it. warned keeps subsequent failures
 	// quiet until a report gets through (bridge#31).
@@ -2518,8 +2513,7 @@ func (p *Reporter) sendLocked() (goOn bool, srv Server, got *link.Job, stop, err
 			p.r.log.Warn("bridge: recording progress failed", "job", p.job.ID, "err", err)
 		}
 	}
-	got, err = srv.UpdateJob(link.SingleAttempt(ctx), p.job.ID, u)
-	if stop = p.answer(got, err, parked); stop != nil {
+	if got, stop, err = p.update(link.SingleAttempt(ctx), srv, u, parked); stop != nil {
 		return false, srv, got, stop, err
 	}
 	switch {
@@ -2644,18 +2638,40 @@ func unreachable(err error) bool {
 	return !errors.As(err, &refused) || refused.Transient()
 }
 
+// update sends u as the job's newest report and reads the server's answer
+// (answer, which takes the lease only from the newest report's).
+func (p *Reporter) update(ctx context.Context, srv Server, u link.Update, parked bool) (got *link.Job, stop, err error) {
+	report := p.report()
+	got, err = srv.UpdateJob(ctx, p.job.ID, u)
+	return got, p.answer(got, err, parked, report), err
+}
+
+// report numbers a report about to be sent, for its answer (answer).
+func (p *Reporter) report() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.reports++
+	return p.reports
+}
+
 // answer reads the server's answer to an update: the job follows a moved path,
 // and a cancel request, a lost claim or a refused token is the cause it returns
 // (nil while the job goes on), which acted ends the job's context with. Its
 // share_off is heard's. parked: the update reported the job parked (or, sending
-// no error of its own, went out while it was).
-func (p *Reporter) answer(got *link.Job, err error, parked bool) (stop error) {
+// no error of its own, went out while it was). report is the update's number
+// (Reporter.report): only the newest report's answer sets the lease, so a
+// park's answer (no lease) that arrives after a newer report renewed it, or a
+// running one after a newer park's, is no lease the server holds (bridge#156:
+// ConfirmLease reports beside the keepalive).
+func (p *Reporter) answer(got *link.Job, err error, parked bool, report uint64) (stop error) {
 	if err == nil {
 		p.mu.Lock()
 		if got.Path != nil && *got.Path != "" {
 			p.path = *got.Path
 		}
-		if until := leaseExpiry(got); until.After(p.leaseUntil) || got.State == link.StateNeedsAttention {
+		// A running answer always carries a lease; one that carries none
+		// (an older fake, a field it couldn't read) leaves the last.
+		if until := got.LeaseExpiry(); report == p.reports && (!until.IsZero() || got.State == link.StateNeedsAttention) {
 			p.leaseUntil = until
 		}
 		p.mu.Unlock()
@@ -2688,7 +2704,7 @@ func (p *Reporter) answer(got *link.Job, err error, parked bool) (stop error) {
 const leaseMargin = 10 * time.Second
 
 // retryDeadline is the end of a running job's 429 budget (link.WithRetryDeadline):
-// leaseMargin before the lease its claim or latest report answer carried.
+// leaseMargin before the lease its claim or newest report's answer carried (answer).
 func (p *Reporter) retryDeadline() time.Time {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -2819,10 +2835,11 @@ func (p *Reporter) confirmLease(ctx context.Context) error {
 		return errOtherServer
 	}
 	state := link.StateRunning
+	report := p.report()
 	got, err := srv.UpdateJob(ctx, p.job.ID, link.Update{Attempt: p.job.Attempt, State: &state})
 	// It sends no error, so a parked job's stays its park's message.
 	parked, _ := p.parkState()
-	if p.acted(srv, got, p.answer(got, err, parked), err) {
+	if p.acted(srv, got, p.answer(got, err, parked, report), err) {
 		if err != nil {
 			return err
 		}
@@ -2875,8 +2892,7 @@ func (p *Reporter) refreshOnce(ctx context.Context) error {
 		pr, parked, parkMsg := p.progress, p.parked, p.parkMsg
 		p.mu.Unlock()
 		u, _ := p.updateOf(pr, parked, parkMsg)
-		got, err := srv.UpdateJob(ctx, p.job.ID, u)
-		stop := p.answer(got, err, parked)
+		got, stop, err := p.update(ctx, srv, u, parked)
 		// Noted under sendMu, as send does, so an older report's outcome never
 		// lands over a newer one's.
 		switch {
@@ -2904,8 +2920,7 @@ func (p *Reporter) sendNow(ctx context.Context) (got *link.Job, stop, err error)
 	pr, parked, parkMsg := p.progress, p.parked, p.parkMsg
 	p.mu.Unlock()
 	u, _ := p.updateOf(pr, parked, parkMsg)
-	got, err = p.srv.UpdateJob(link.SingleAttempt(ctx), p.job.ID, u)
-	return got, p.answer(got, err, parked), err
+	return p.update(link.SingleAttempt(ctx), p.srv, u, parked)
 }
 
 // heldCancelWait bounds heldCancel's ask, so a server that doesn't answer holds

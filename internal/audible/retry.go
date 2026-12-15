@@ -55,7 +55,7 @@ func sendWithBackoff(ctx context.Context, hc *http.Client, sleep func(context.Co
 		if !retryable(resp.StatusCode) || attempt == maxAttempts {
 			return resp, nil
 		}
-		wait, ok := timeutil.RetryAfter(resp.Header.Get("Retry-After"), time.Now(), timeutil.Audible)
+		wait, ok := timeutil.RetryAfter(resp.Header)
 		if !ok {
 			wait = backoffBase << (attempt - 1)
 		}

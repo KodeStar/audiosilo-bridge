@@ -168,11 +168,15 @@ internal/
             link.Wait is it. It checks cancellation first, even for a zero or
             negative delay, so an ended context never loses a race to an
             expired timer.
-            RetryAfter reads seconds or an HTTP date and caps either at 24 h.
-            The server link accepts digits only and caps oversized digit strings.
-            Audible and feed requests also accept a leading plus and require
-            seconds to fit an int. Feed dates are read as received in whole
-            seconds. Each client sets its own limit on how long to wait.
+            RetryAfter(header) is the one Retry-After parser (RFC 9110,
+            bridge#161): delay seconds as 1*DIGIT (an oversized number
+            saturates; no sign, fraction or other spelling) or an HTTP date,
+            either capped at 24 h. A date is read against the answer's own Date
+            (AnswerDate), else the Bridge's now, so a clock skew between the
+            hosts doesn't change the wait. The server link, the Audible client
+            and the feed fetches all use it; the feed rounds the wait down to
+            whole seconds. AnswerDate is also what link's lease reads (zero
+            with no Date). Each client sets its own limit on how long to wait.
   fsutil/   small filesystem helpers shared by the engine and the writers
             (WriteFileAtomic, ...). Phase 4b: install*.go (moved from podcast)
             InstallNoReplace(root, temp, name, link): an exclusive hard link (it
@@ -2292,18 +2296,38 @@ internal/
             cancel was asked), ErrNoHeartbeat,
             ErrNoBook, ErrNotIndexable (a rescan's 404 not_indexable), else *APIError. HTML proxy pages never become error messages.
             RetryAfter carries a 429's
-            Retry-After as read by timeutil.RetryAfter, capped at a day; RetryAfterSet
+            Retry-After as read by timeutil.RetryAfter (a date against the
+            answer's Date), capped at a day; RetryAfterSet
             distinguishes a valid zero wait from a missing or invalid header;
             Transient is the status rule a retry goes by: a 5xx, a 408 or a 429
             may be answered differently if asked again, any other status not
             (jobs' report retry, mapping.BookReadSettled).
+            Job.LeaseExpiry is lease_until on the Bridge's clock: the time it leaves
+            after the answer's Date, counted from when the answer was read (claim
+            and PATCH answers note both, unexported, never on the wire), so a
+            Bridge clock ahead or behind keeps the whole lease (bridge#156). Date
+            is whole seconds rounded down: within dateSlack (2 s) behind the
+            Bridge's clock, and with no Date, lease_until is taken as sent;
+            read against a Date, the time left counts from a second after it
+            (the latest the answer can have been made), so the rounding never
+            stretches the lease past the server's.
             Backoff.Do handles a 429 before it reaches a job. A required job
             request retries until 10 s before the lease expiry known at its
             first refusal. It honors Retry-After within that budget, including
             waits over a minute, and gives up at once when the next ask would
-            fall past it. A lease expiry
-            already past at the first refusal (a lapsed lease, or the Bridge's
-            clock ahead of the server's) leaves the default. Outside a known
+            fall past it. An explicit zero asks again at once the first time;
+            inside the budget a wait under a second (a zero, or a date read on
+            the Bridge's clock for an answer with no Date) after another 429 in
+            a row waits zeroFloor (1 s), so a server answering zero is never
+            asked in a tight loop
+            (bridge#156; outside it Tries bounds the asks).
+            RescanWait is the Audible import's and the LibriVox fetch's wait
+            between rescans: attempt x 5 s, or a 5xx's longer Retry-After (a
+            share_not_answering 503's 30 s), at most a minute and inside a known
+            lease budget. A lease expiry
+            already past at the first refusal (a lapsed lease, or, for one read
+            from an answer with no Date, the Bridge's clock ahead of the
+            server's) leaves the default. Outside a known
             lease the default is 3 attempts
             with waits capped at 60 s. A missing or invalid header starts at
             0.5 to 1 s and doubles with jitter. Cancellation interrupts the
@@ -2319,8 +2343,11 @@ internal/
             Client.Prompt: the Accounts tab's people read) waits at most 10 s
             per 429 and answers a longer
             Retry-After (a pairing lockout's) at once, inside the page's 60 s
-            write timeout. The pairing page shows when to try again if the
-            server sent a valid Retry-After.
+            write timeout. The pairing page shows when to try again (a minute
+            with no valid Retry-After), and so does the Accounts tab for a 429
+            on its people read or an account's map (app.retryWhen, bridge#156);
+            a sign-in's finish says to open the Amazon sign-in again after the
+            wait (app.finishError: a finish spends its sign-in).
             Backoff.Wait also supplies the mapping check's hold duration.
             A 2xx it can't use (not the JSON expected, a pairing with no token)
             is ErrUnusableAnswer (bridge#28), worded as its cause, which the
@@ -2584,7 +2611,13 @@ internal/
             more and holds nothing.
   jobs/     the generic runner. The claim and successful job reports supply
             lease_until for the handler's link requests, including ConfirmLease
-            before publishing an episode or deleting one for retention.
+            before publishing an episode or deleting one for retention: read as
+            link.Job.LeaseExpiry (against the answer's Date, so clock skew keeps
+            the whole lease), and only from the newest report's answer
+            (Reporter.report numbers them; ConfirmLease reports beside the
+            keepalive, so a park's answer coming back after a newer report renewed
+            the lease, or a running one after a newer park's, is ignored, bridge#156;
+            a running answer with no lease_until leaves the last).
             After a required request exhausts its 429
             retries, a server-queued job (its handler a ServerQueuedHandler:
             podcast, Audible and LibriVox kinds) reports failed with the
@@ -3896,8 +3929,8 @@ internal/
             (audible.Decrypt to .m4b; out of space or quota, in ffmpeg's words too,
             is disk_full), install (transfer.Local.Place; a read-only filesystem or
             a permission refusal is not_writable), rescan (the placed file; the
-            server answers the book path, retried 3 times; failing says the book is
-            placed), enrich (the ASIN; asin_set is enriched false, no failure; 429s
+            server answers the book path, retried 3 times, link.RescanWait apart;
+            failing says the book is placed), enrich (the ASIN; asin_set is enriched false, no failure; 429s
             waited out as the poll's enrichment does, enrichLimit, then enriched
             false). The books of the library the file could join (joinedBooks: at
             its own path, its folder or a disc set's folder above it) each get a
@@ -4253,7 +4286,7 @@ internal/
             sections are looked for again after the removals),
             ONE fsutil.RenameNoReplace staging -> book folder (a
             folder that raced in takes the fallback once, never replaced), then
-            the rescan (up to 3 tries, with 429s handled by link alone). State <data>/librivox/<library_id>-<id>.json,
+            the rescan (up to 3 tries, link.RescanWait apart, with 429s handled by link alone). State <data>/librivox/<library_id>-<id>.json,
             one per library and project, so fetches of one project into two
             libraries never touch each other's staging (state.go: the
             library, the paired server's id (bridge#69: a state of another
@@ -4319,7 +4352,7 @@ internal/
             isn't; the time is forgotten once a
             check finds the library mapped again, writable or not, the state
             keeping its age); once a
-            day (strayWalkEvery) sweepStrays calls transfer.StagedProjects in each checked writable
+            day (strayWalkEvery) sweepStrays calls stagedProjects (project_dirs.go) in each checked writable
             books library's root and author folders (each folder read bounded,
             fsutil.ReadDirWithin, the author folders' reads together by
             strayWalkTime, 2 min, in a random order each walk) for folders named exactly
@@ -4370,7 +4403,10 @@ internal/
             the Source/Acquirer interfaces and the manager's Key went in Phase 4b;
             the manager's folder walk, probe and OpenAudible reader were not
             imported). ParsePosition reads a single number for Audible listings,
-            importjob matching and metaops' series positions. importjob.rangeStart reads ranges.
+            importjob matching and metaops' series positions: a plain decimal
+            only (digits, at most one fraction, spaces around it ignored), never
+            ParseFloat's sign, exponent, hex, underscores, NaN or Inf (bridge#161).
+            importjob.rangeStart reads ranges.
   transfer/ Local only (SFTP and Index were not kept): CleanRel (mapping.SafeJoin's
             rules, no empty path, no hidden (dot) segment anywhere: the server
             never indexes one), OnDisk(fsys, rel) over a LibraryFS
@@ -4394,7 +4430,7 @@ internal/
             default ACL, or the link fails (EXDEV, no links, EPERM, EACCES): a copy
             then, its free space checked. BeforeInstall runs between the staging
             and the install. A failed or cancelled Place removes the folders it
-            created (makeParent's list) that are still empty, innermost first, never
+            created (MakeParent's list) that are still empty, innermost first, never
             recursively (bridge#157). Matches is sameAt for crash recovery. SweepStaged
             runs after a books mount passes a writable check, once per daily round
             (app's audibleSwept, cleared each round, bridge#157), each folder read and
@@ -4413,9 +4449,9 @@ internal/
             recheck after reclaiming it (mapping.WritableAt's rule).
             PrivateDir names their files, creates the private directory and
             runs each job's sweep policy. Both use the seven-day StagingMaxAge.
-            PrepareProjectDir and Local.Place create library parents through
-            the open root. StagedProjects finds LibriVox project directories
-            for the fetch handler's ownership checks before removal.
+            MakeParent creates library parents through the open root, for
+            Local.Place and librivoxjob's staging folder (its project_dirs.go,
+            moved there from here, bridge#161: LibriVox-only).
             Deps: fsutil, jobs, link, mapping, progress.
   progress/ throttled byte-progress Reader (1 MiB) for the download; the
             transfer copies in EmitEvery steps for the same cadence.

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strconv"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -41,62 +40,57 @@ func TestSleepCtx(t *testing.T) {
 }
 
 func TestRetryAfter(t *testing.T) {
-	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	now := time.Date(2026, 11, 2, 12, 0, 0, 250_000_000, time.UTC)
 	const day = 24 * time.Hour
+	at := func(d time.Duration) string { return now.Add(d).Format(http.TimeFormat) }
 	for _, tc := range []struct {
 		header string
 		wait   time.Duration
 		ok     bool
 	}{
-		{"0", 0, true}, {" 30 ", 30 * time.Second, true},
-		{now.Add(time.Minute).Format(http.TimeFormat), time.Minute, true},
-		{now.Add(-time.Minute).Format(http.TimeFormat), 0, true},
-		{"86401", day, true}, {now.Add(2 * day).Format(http.TimeFormat), day, true},
-		{"", 0, false}, {"soon", 0, false}, {"-5", 0, false},
+		{"0", 0, true}, {" 30 ", 30 * time.Second, true}, {"00", 0, true},
+		{"86401", day, true}, {"9999999999", day, true},
+		{"9223372036854775807", day, true}, {"18446744073709551616", day, true},
+		{"9999999999999999999999999999", day, true},
+		// A date is measured from now to the date's whole second.
+		{at(time.Minute), time.Minute - 250*time.Millisecond, true},
+		{"  " + at(2*time.Second) + "  ", 1750 * time.Millisecond, true},
+		{at(-time.Minute), 0, true}, {at(2 * day), day, true},
+		// Only 1*DIGIT or an HTTP date: no sign, fraction, unit or blank.
+		{"", 0, false}, {"   ", 0, false}, {"soon", 0, false},
+		{"+5", 0, false}, {"-1", 0, false}, {"-0", 0, false}, {"1.5", 0, false},
+		{"1e3", 0, false}, {"0x10", 0, false}, {"1_0", 0, false}, {"5s", 0, false},
+		{"５", 0, false}, // a fullwidth digit is no ASCII digit
 	} {
-		for _, source := range []RetryAfterSource{Server, Audible, Feed} {
-			if wait, ok := RetryAfter(tc.header, now, source); wait != tc.wait || ok != tc.ok {
-				t.Errorf("source %d, %q = (%v, %t), want (%v, %t)", source, tc.header, wait, ok, tc.wait, tc.ok)
-			}
+		if wait, ok := retryAfter(tc.header, now); wait != tc.wait || ok != tc.ok {
+			t.Errorf("retryAfter(%q) = (%v, %t), want (%v, %t)", tc.header, wait, ok, tc.wait, tc.ok)
 		}
 	}
 }
 
-func TestRetryAfterSourceSyntax(t *testing.T) {
-	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		header                string
-		wait                  time.Duration
-		server, audible, feed bool
-	}{
-		{"+3", 3 * time.Second, false, true, true},
-		{"-0", 0, false, true, true},
-		{"9999999999", 24 * time.Hour, true, strconv.IntSize == 64, strconv.IntSize == 64},
-		{"18446744074", 24 * time.Hour, true, strconv.IntSize == 64, strconv.IntSize == 64},
-		{"9223372036854775807", 24 * time.Hour, true, strconv.IntSize == 64, strconv.IntSize == 64},
-		{"  " + now.Add(time.Minute).Format(http.TimeFormat) + "  ", time.Minute, true, true, false},
-		{"9999999999999999999999999999", 24 * time.Hour, true, false, false},
-	} {
-		for source, accepted := range map[RetryAfterSource]bool{Server: tc.server, Audible: tc.audible, Feed: tc.feed} {
-			want := time.Duration(0)
-			if accepted {
-				want = tc.wait
-			}
-			if wait, ok := RetryAfter(tc.header, now, source); wait != want || ok != accepted {
-				t.Errorf("source %d, %q = (%v, %t), want (%v, %t)", source, tc.header, wait, ok, want, accepted)
-			}
-		}
+func TestRetryAfterAnswerDate(t *testing.T) {
+	date := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
+	h := http.Header{"Date": {date.Format(http.TimeFormat)}}
+	if got := AnswerDate(h); !got.Equal(date) {
+		t.Errorf("AnswerDate(Date %s) = %v", h.Get("Date"), got)
 	}
-}
-
-func TestRetryAfterDatePrecision(t *testing.T) {
-	now := time.Date(2026, 11, 2, 12, 0, 0, 250_000_000, time.UTC)
-	header := now.Add(2 * time.Second).Format(http.TimeFormat)
-	for source, want := range map[RetryAfterSource]time.Duration{
-		Server: 1750 * time.Millisecond, Audible: 1750 * time.Millisecond, Feed: time.Second,
-	} {
-		if wait, ok := RetryAfter(header, now, source); wait != want || !ok {
-			t.Errorf("source %d, %q = (%v, %t), want (%v, true)", source, header, wait, ok, want)
+	// Whatever the Bridge's clock says, the wait is the answer's Retry-After
+	// date read on the answer's own clock.
+	h.Set("Retry-After", date.Add(time.Minute).Format(http.TimeFormat))
+	if wait, ok := RetryAfter(h); wait != time.Minute || !ok {
+		t.Errorf("a dated answer's Retry-After = (%v, %t), want a minute", wait, ok)
+	}
+	// With no Date to read it against, a date is read on the Bridge's clock.
+	h = http.Header{"Retry-After": {time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)}}
+	if wait, ok := RetryAfter(h); !ok || wait < 59*time.Minute || wait > time.Hour {
+		t.Errorf("an undated answer's Retry-After = (%v, %t), want about an hour", wait, ok)
+	}
+	if wait, ok := RetryAfter(http.Header{}); wait != 0 || ok {
+		t.Errorf("no Retry-After = (%v, %t)", wait, ok)
+	}
+	for _, bad := range []string{"", "yesterday"} {
+		if got := AnswerDate(http.Header{"Date": {bad}}); !got.IsZero() {
+			t.Errorf("AnswerDate(Date %q) = %v, want zero", bad, got)
 		}
 	}
 }

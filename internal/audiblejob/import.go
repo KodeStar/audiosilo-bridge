@@ -1596,7 +1596,7 @@ func (h *Importer) rescan(ctx context.Context, srv ImportServer, libraryID int64
 		if _, limited := link.RateLimited(err); limited || ctx.Err() != nil || attempt == rescanAttempts {
 			break
 		}
-		if werr := h.o.Wait(ctx, time.Duration(attempt)*5*time.Second); werr != nil {
+		if werr := h.o.Wait(ctx, link.RescanWait(ctx, err, attempt)); werr != nil {
 			return "", werr
 		}
 	}
