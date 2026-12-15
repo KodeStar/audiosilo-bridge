@@ -87,8 +87,11 @@ type Job struct {
 // keeps the whole lease (bridge#156). Date has a second's resolution, rounded
 // down, so with clocks that agree it reads up to a second (and the answer's
 // way here) behind the Bridge's: within that the server's lease_until is
-// taken as it is. No Date (a job not read from an answer) is the same. Zero
-// for no lease (a parked job has none) or one that can't be read.
+// taken as it is. Read against a Date, the time left is counted from the
+// latest the answer can have been made, a second after its Date, so the
+// rounding never stretches the lease past the server's. No Date (a job not
+// read from an answer) is lease_until as sent. Zero for no lease (a parked
+// job has none) or one that can't be read.
 func (j *Job) LeaseExpiry() time.Time {
 	if j.LeaseUntil == nil {
 		return time.Time{}
@@ -101,7 +104,7 @@ func (j *Job) LeaseExpiry() time.Time {
 		return until
 	}
 	if skew := j.serverDate.Sub(j.receivedAt); skew > 0 || skew < -dateSlack {
-		return j.receivedAt.Add(until.Sub(j.serverDate))
+		return j.receivedAt.Add(until.Sub(j.serverDate.Add(time.Second)))
 	}
 	return until
 }

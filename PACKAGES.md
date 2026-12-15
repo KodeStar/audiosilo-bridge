@@ -2307,7 +2307,10 @@ internal/
             and PATCH answers note both, unexported, never on the wire), so a
             Bridge clock ahead or behind keeps the whole lease (bridge#156). Date
             is whole seconds rounded down: within dateSlack (2 s) behind the
-            Bridge's clock, and with no Date, lease_until is taken as sent.
+            Bridge's clock, and with no Date, lease_until is taken as sent;
+            read against a Date, the time left counts from a second after it
+            (the latest the answer can have been made), so the rounding never
+            stretches the lease past the server's.
             Backoff.Do handles a 429 before it reaches a job. A required job
             request retries until 10 s before the lease expiry known at its
             first refusal. It honors Retry-After within that budget, including
@@ -2320,8 +2323,9 @@ internal/
             between rescans: attempt x 5 s, or a 5xx's longer Retry-After (a
             share_not_answering 503's 30 s), at most a minute and inside a known
             lease budget. A lease expiry
-            already past at the first refusal (a lapsed lease, or the Bridge's
-            clock ahead of the server's) leaves the default. Outside a known
+            already past at the first refusal (a lapsed lease, or, for one read
+            from an answer with no Date, the Bridge's clock ahead of the
+            server's) leaves the default. Outside a known
             lease the default is 3 attempts
             with waits capped at 60 s. A missing or invalid header starts at
             0.5 to 1 s and doubles with jitter. Cancellation interrupts the

@@ -145,9 +145,9 @@ func TestClaim(t *testing.T) {
 }
 
 // A claim's and a report's lease is read against the answer's Date: a
-// Bridge clock 30 s ahead of the server's or 30 s behind it keeps the whole
-// two minutes (bridge#156). With clocks that agree, or no Date, it is the
-// server's lease_until as sent.
+// Bridge clock 30 s ahead of the server's or 30 s behind it keeps the two
+// minutes, less at most the Date's second of rounding (bridge#156). With
+// clocks that agree, or no Date, it is the server's lease_until as sent.
 func TestJobLeaseExpiryFollowsAnswerDate(t *testing.T) {
 	t.Parallel()
 	const lease = 2 * time.Minute
@@ -190,6 +190,17 @@ func TestJobLeaseExpiryFollowsAnswerDate(t *testing.T) {
 			if left := time.Until(job.LeaseExpiry()); left < tc.want-time.Second-dateSlack || left > tc.want+time.Second {
 				t.Errorf("%s: the %s's lease ends in %v, want %v", tc.name, what, left, tc.want)
 			}
+		}
+	}
+	// Read against a Date, the lease left counts from a second after it (the
+	// latest the answer can have been made), never more than the server holds.
+	read := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	for _, skew := range []time.Duration{-30 * time.Second, 30 * time.Second} {
+		date := read.Add(skew)
+		until := date.Add(lease).Format(time.RFC3339Nano)
+		job := Job{LeaseUntil: &until, receivedAt: read, serverDate: date}
+		if got, want := job.LeaseExpiry(), read.Add(lease-time.Second); !got.Equal(want) {
+			t.Errorf("skew %v: LeaseExpiry = %v, want %v", skew, got, want)
 		}
 	}
 	var none Job

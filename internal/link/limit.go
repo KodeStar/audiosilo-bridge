@@ -84,8 +84,9 @@ func WithRetryDeadline(ctx context.Context, deadline func() time.Time) context.C
 }
 
 // leaseDeadline is the end of ctx's 429 budget (WithRetryDeadline) while it is
-// still ahead; zero with none, or one already past (a lapsed lease, or the
-// Bridge's clock ahead of the server's), which leaves the ordinary budget.
+// still ahead; zero with none, or one already past (a lapsed lease, or, for a
+// lease read from an answer with no Date, the Bridge's clock ahead of the
+// server's: Job.LeaseExpiry), which leaves the ordinary budget.
 func leaseDeadline(ctx context.Context) time.Time {
 	deadline, _ := ctx.Value(retryDeadlineKey{}).(func() time.Time)
 	if deadline == nil {
