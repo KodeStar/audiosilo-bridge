@@ -280,7 +280,9 @@ func TestRateLimitedRetryAfter(t *testing.T) {
 	defer server.Close()
 	c := newTestClient(t, server, "tok", "0.9.0")
 	c.wait = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
-	skewed := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(http.TimeFormat) }
+	// One instant for both headers of a case, so they never straddle a second.
+	base := time.Now()
+	skewed := func(d time.Duration) string { return base.Add(d).UTC().Format(http.TimeFormat) }
 	for _, tc := range []struct {
 		header   string
 		min, max time.Duration
