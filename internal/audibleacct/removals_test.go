@@ -738,6 +738,30 @@ func TestRetryReadsTheRemovalAgainUnderItsMark(t *testing.T) {
 	e.noPendingRemoval(t)
 }
 
+// The read again under the mark on its own: a removal answered between a
+// heartbeat's read and its mark (another heartbeat's DELETE) is not sent again,
+// though its account is still another server's (so the account check above
+// would let it go).
+func TestRetryReadsAnAnsweredRemovalAgainUnderItsMark(t *testing.T) {
+	e := newEnv(t)
+	a := e.signIn(t)
+	e.pairElsewhere()
+	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
+		t.Fatal(err)
+	}
+	s := &mapInRetry{Store: e.db}
+	s.inNext = func() {
+		if err := e.db.ClearAudibleRemoval(t.Context(), a.ID); err != nil {
+			t.Error(err)
+		}
+	}
+	e.m.o.DB = s
+	e.retry()
+	if len(e.srv.deleted) != 0 {
+		t.Fatalf("DELETEs %v of a removal already answered, want none", e.srv.deleted)
+	}
+}
+
 // A mapping whose page goes away once its PUT is through is still recorded
 // here, ending the removal owed: a store write cut short would leave the next
 // heartbeat to DELETE the account just mapped on the server.
@@ -762,9 +786,9 @@ func TestMappingCancelledAfterItsPutIsKept(t *testing.T) {
 	e.noPendingRemoval(t)
 }
 
-// bridge#158: v0.7.0's mapping never ended a removal owed, so an upgraded
-// Bridge may owe one for an account now mapped on the paired server. The
-// heartbeat ends it unsent: its DELETE would take the account's mapping.
+// bridge#158: a removal left owed for an account mapped on the paired server
+// (none should be: the mapping's store write ends it) ends unsent on the
+// heartbeat: its DELETE would take the account's mapping.
 func TestRetryEndsALeftoverRemovalOfAnAccountMappedHere(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

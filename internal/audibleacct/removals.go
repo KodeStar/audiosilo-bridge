@@ -56,11 +56,12 @@ func (m *Manager) RetryRemoval(ctx context.Context, srv Server) {
 	r = again
 	// An account mapped here on the paired server is not removed there: only
 	// a rollback owes a removal of an account still kept, the copy it put on
-	// the paired server while the account is mapped on another one. A
-	// removal owed with the account mapped here is a leftover (v0.7.0's
-	// mapping never ended one: bridge#158) and its DELETE would take the
-	// account's mapping, so it ends unsent. As Remove, an account or link of
-	// no known server id is the paired server's.
+	// the paired server while the account is mapped on another one. None is
+	// owed with the account mapped here (a mapping's or a sign-in's store
+	// write ends it), but one left there whatever the cause would take the
+	// account's mapping with its DELETE (bridge#158), so it ends unsent. As
+	// Remove, an account or link of no known server id is the paired
+	// server's.
 	a, err := m.o.DB.GetAudibleAccount(ctx, r.Account)
 	switch {
 	case err == nil && (a.ServerID == "" || !a.OnOtherServer(srv.ServerID())):
