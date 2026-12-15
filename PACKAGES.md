@@ -3671,9 +3671,11 @@ internal/
             here only. A sign-in again after a removal always gets a fresh id,
             so a late DELETE never reaches it; an id a rollback owed a removal of
             while it stays in use (mapped on another server) has that removal
-            cleared by its next PUT on the pairing (putMapping, under sending: a
-            DELETE already on its way is waited for first, and none goes while
-            the PUT is out).
+            ended by its next mapping on the pairing: the store write that
+            records it here (remapAudible, in its transaction) after the PUT
+            (putMapping, under sending from before the PUT until that write: a
+            DELETE already on its way is waited for first, and no heartbeat's
+            goes in between).
             Library opens the
             sign-in and lists the library through Service (audibleacct.Audible(opts...):
             the audible package; a stub in tests), which answers ErrRefused on a

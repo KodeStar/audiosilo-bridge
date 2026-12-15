@@ -633,3 +633,44 @@ func TestRemoveWaitsForADeleteOnItsWay(t *testing.T) {
 	}
 	e.noPendingRemoval(t)
 }
+
+// failingClear fails every ClearAudibleRemoval, and runs inMap (a heartbeat
+// landing between a mapping's PUT and its store write) before each
+// MapAudibleAccount.
+type failingClear struct {
+	Store
+	inMap func()
+}
+
+func (failingClear) ClearAudibleRemoval(context.Context, string) error {
+	return errors.New("could not clear the removal")
+}
+
+func (s failingClear) MapAudibleAccount(ctx context.Context, a store.AudibleAccount) error {
+	s.inMap()
+	return s.Store.MapAudibleAccount(ctx, a)
+}
+
+// A removal owed when the account is mapped onto the paired server never goes
+// after the mapping's PUT: not from a heartbeat between the PUT and the store
+// write, nor from one after it, even when the store can't clear a removal on
+// its own (the write that records the mapping ends it).
+func TestMappingEndsAnOwedRemovalWithItsStoreWrite(t *testing.T) {
+	e := newEnv(t)
+	a := e.signIn(t)
+	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
+		t.Fatal(err)
+	}
+	e.m.o.DB = failingClear{Store: e.db, inMap: e.retry}
+	if _, err := e.m.Map(t.Context(), e.srv, a.ID, mapping()); err != nil {
+		t.Fatal(err)
+	}
+	e.retry()
+	if len(e.srv.deleted) != 0 {
+		t.Fatalf("DELETEs %v after mapping the account here, want none", e.srv.deleted)
+	}
+	if _, ok := e.srv.put[a.ID]; !ok {
+		t.Fatal("the account's mapping is gone from the paired server")
+	}
+	e.noPendingRemoval(t)
+}

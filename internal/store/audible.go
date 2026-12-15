@@ -111,8 +111,14 @@ func scanAudibleAccount(row interface{ Scan(...any) error }) (AudibleAccount, er
 // mapped to another server, person or library than a's: the next audible.sync
 // lists its titles again. A stale sync error (the job's and the push's) clears
 // with the mapping; a wait Audible asked for stays (the device is the same). A
-// new account has nothing to forget.
+// new account has nothing to forget. Any removal of a's id still owed on the
+// server ends: a's mapping is recorded there before here.
 func remapAudible(ctx context.Context, tx *sql.Tx, a AudibleAccount) error {
+	// Recorded on the paired server first: a removal of a's id still owed
+	// there would remove the account just mapped (bridge#158).
+	if _, err := tx.ExecContext(ctx, `DELETE FROM audible_removals WHERE account = ?`, a.ID); err != nil {
+		return err
+	}
 	var server string
 	var user, library int64
 	err := tx.QueryRowContext(ctx, `SELECT server_id, user_id, library_id FROM audible_accounts WHERE id = ?`, a.ID).
@@ -177,7 +183,8 @@ func (db *DB) AudibleAccountByCustomer(ctx context.Context, hash, marketplace st
 // SignInAudibleAccount records a new sign-in of a (insert, or a known id's
 // sign-in replaced): its label, marketplace, customer hash, mapping and device
 // profile are a's, it works as of at, and any refusal or error is forgotten. A
-// known account keeps its created_at and poll counts.
+// known account keeps its created_at and poll counts. A removal of its id
+// still owed ends (remapAudible).
 func (db *DB) SignInAudibleAccount(ctx context.Context, a AudibleAccount, at time.Time) error {
 	ts := timestamp(at)
 	tx, err := db.sql.BeginTx(ctx, nil)
@@ -205,8 +212,8 @@ func (db *DB) SignInAudibleAccount(ctx context.Context, a AudibleAccount, at tim
 
 // MapAudibleAccount records a's mapping (label, server, user, library, policy,
 // sync) on its row; one to another server, person or library starts the push
-// loop's feed again and forgets the places waiting to be pushed. ErrNotFound:
-// no such account.
+// loop's feed again and forgets the places waiting to be pushed, and a removal
+// of its id still owed ends (remapAudible). ErrNotFound: no such account.
 func (db *DB) MapAudibleAccount(ctx context.Context, a AudibleAccount) error {
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
