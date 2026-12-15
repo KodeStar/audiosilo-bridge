@@ -702,16 +702,23 @@ func TestSafeFileName(t *testing.T) {
 	}
 }
 
+// A 416 with no Content-Range says nothing of the file's length: the partial
+// is taken whole only when its state recorded it ending whole at its size
+// (allowed); a size that merely matches (recorded or licensed) downloads it
+// again (denied: bridge#157).
 func TestDownload416WithoutContentRange(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
 		recorded, licensed int64
+		complete           bool
 		calls              int
 	}{
-		{"complete by recorded size", 4, 0, 1},
-		{"complete by licensed size", 0, 4, 1},
-		{"partial", 8, 8, 2},
-		{"unknown length", 0, 0, 2},
+		{"recorded complete", 4, 0, true, 1},
+		{"recorded complete at another size", 8, 0, true, 2},
+		{"recorded size only", 4, 0, false, 2},
+		{"licensed size only", 0, 4, false, 2},
+		{"partial", 8, 8, false, 2},
+		{"unknown length", 0, 0, false, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
@@ -725,7 +732,7 @@ func TestDownload416WithoutContentRange(t *testing.T) {
 			}))
 			defer ts.Close()
 			dest := filepath.Join(t.TempDir(), "book.aaxc")
-			writePartial(t, dest, "done", &partialState{Size: tc.recorded, ETag: `"v1"`})
+			writePartial(t, dest, "done", &partialState{Size: tc.recorded, ETag: `"v1"`, Complete: tc.complete})
 			err := testClient(t, ts.URL).Download(context.Background(), ts.URL+"/f", dest, DownloadOptions{ExpectedSize: tc.licensed})
 			got, _ := os.ReadFile(dest)
 			want := "done"
@@ -736,5 +743,34 @@ func TestDownload416WithoutContentRange(t *testing.T) {
 				t.Fatalf("partial = %q after %d requests: %v", got, calls, err)
 			}
 		})
+	}
+}
+
+// A download that ends whole records it (partialState.Complete), so a later
+// run's Range answered 416 with no Content-Range keeps it.
+func TestDownloadRecordsItsCompletion(t *testing.T) {
+	calls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Header.Get("Range") != "" {
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("ETag", `"v1"`)
+		_, _ = w.Write([]byte("download"))
+	}))
+	defer ts.Close()
+	dest := filepath.Join(t.TempDir(), "book.aaxc")
+	cl := testClient(t, ts.URL)
+	for range 2 {
+		if err := cl.Download(context.Background(), ts.URL+"/f", dest, DownloadOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st, _ := readState(dest); !st.Complete || st.Size != 8 || calls != 2 {
+		t.Fatalf("state %+v after %d requests", st, calls)
+	}
+	if got, _ := os.ReadFile(dest); string(got) != "download" {
+		t.Fatalf("file = %q", got)
 	}
 }

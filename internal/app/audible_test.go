@@ -122,6 +122,43 @@ func TestAudibleSweepUsesExpiredPlacementRecord(t *testing.T) {
 	}
 }
 
+// bridge#157: the Audible sweeps run again while the Bridge runs (daily; a
+// test's short interval here), so a stage left after the start-up's round
+// goes without a restart: in the import's temp folder and in the library,
+// whose round marker is cleared each time.
+func TestAudibleSweepsRunAgainWhileRunning(t *testing.T) {
+	b, ctx := pairedBridge(t, &setupServer{kind: "new"})
+	root := checkedBooksMount(t, b)
+	a := store.AudibleAccount{ID: "acct0001", LibraryID: 1, ServerID: b.conn.Client().ServerID(), Marketplace: "us"}
+	if err := b.db.SignInAudibleAccount(ctx, a, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	b.sweepAudible(ctx, b.conn.Client()) // the start-up's round, before the stages below
+	staged := oldPlaceTemp(t, root, "Author/Book")
+	tmp := filepath.Join(b.dataDir, "audible", "tmp")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	part := filepath.Join(tmp, "acct0001-B0FAKE0009.aaxc.part")
+	if err := os.WriteFile(part, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-8 * 24 * time.Hour)
+	if err := os.Chtimes(part, old, old); err != nil {
+		t.Fatal(err)
+	}
+	b.audibleSweepEvery = 20 * time.Millisecond
+	loop, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() { defer close(done); b.sweepAudibleLoop(loop) }()
+	defer func() { stop(); <-done }()
+	waitFor(t, "the periodic sweeps", func() bool {
+		_, libErr := os.Stat(staged)
+		_, tmpErr := os.Stat(part)
+		return errors.Is(libErr, os.ErrNotExist) && errors.Is(tmpErr, os.ErrNotExist)
+	})
+}
+
 // registerErr is a real Register failure against an identity API answering
 // status, wrapped as audibleacct.Finish wraps it.
 func registerErr(t *testing.T, status int) error {
@@ -282,7 +319,9 @@ func TestHeartbeatRetriesAudibleRemovalOnlyOnItsPairing(t *testing.T) {
 						t.Errorf("DELETE %s", r.URL.Path)
 					}
 					deletes.Add(1)
+					// The server's own 404 (a bare one is retried: bridge#158).
 					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"error":"no such Audible account","code":"unknown_account"}`))
 					return
 				}
 				if beatFails.Load() && r.URL.Path == "/api/v1/bridge/status" {

@@ -6,9 +6,13 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
+	"github.com/kodestar/audiosilo-bridge/internal/mapping"
 )
 
 var stagedName = regexp.MustCompile("^" + regexp.QuoteMeta(tempPrefix) + "[0-9a-f]{16}\\.part$")
@@ -17,8 +21,11 @@ var stagedName = regexp.MustCompile("^" + regexp.QuoteMeta(tempPrefix) + "[0-9a-
 // a Place here is still using (staging). WalkDir does not follow symlinks.
 // Known placement folders restrict the walk to their entries and the ancestors
 // leading to them. With no records, an account's library may have older temps anywhere.
+// It runs on a live share (daily, bridge#157): each folder read and stat is
+// bounded by mapping.LookTimeout, and one a hung mount holds ends the sweep
+// (every look after it would cost as much).
 func SweepStaged(ctx context.Context, mount string, cutoff time.Time, stillMapped func() bool, folders ...string) error {
-	root, err := os.OpenRoot(mount)
+	root, err := fsutil.LookWithin("open staged sweep", mount, mapping.LookTimeout, os.OpenRoot)
 	if err != nil {
 		return err
 	}
@@ -37,9 +44,12 @@ func SweepStaged(ctx context.Context, mount string, cutoff time.Time, stillMappe
 		}
 	}
 	var failures []error
-	err = fs.WalkDir(root.FS(), ".", func(rel string, e fs.DirEntry, walkErr error) error {
+	err = fs.WalkDir(boundedFS{root.FS(), mount}, ".", func(rel string, e fs.DirEntry, walkErr error) error {
 		if err := ctx.Err(); err != nil {
 			return err
+		}
+		if errors.Is(walkErr, fsutil.ErrStatTimeout) {
+			return walkErr
 		}
 		if walkErr != nil {
 			failures = append(failures, walkErr)
@@ -59,7 +69,12 @@ func SweepStaged(ctx context.Context, mount string, cutoff time.Time, stillMappe
 		parent, err := root.OpenRoot(path.Dir(rel))
 		if err == nil {
 			var info fs.FileInfo
-			info, err = parent.Lstat(e.Name())
+			info, err = fsutil.LookWithin("lstat staged", filepath.Join(mount, filepath.FromSlash(rel)), mapping.LookTimeout,
+				func(string) (fs.FileInfo, error) { return parent.Lstat(e.Name()) })
+			if errors.Is(err, fsutil.ErrStatTimeout) {
+				_ = parent.Close()
+				return err
+			}
 			if err == nil && info.Mode().IsRegular() && !info.ModTime().After(cutoff) && !inUse(e.Name()) {
 				if !stillMapped() {
 					_ = parent.Close()
@@ -75,4 +90,24 @@ func SweepStaged(ctx context.Context, mount string, cutoff time.Time, stillMappe
 		return nil
 	})
 	return errors.Join(append(failures, err)...)
+}
+
+// boundedFS is a library's root as WalkDir reads it, each look bounded by
+// mapping.LookTimeout (fsutil.LookWithin, keyed by the mount's path): a folder
+// a hung mount holds answers ErrStatTimeout rather than holding the sweep.
+type boundedFS struct {
+	fsys  fs.FS
+	mount string
+}
+
+func (b boundedFS) Open(name string) (fs.File, error) { return b.fsys.Open(name) }
+
+func (b boundedFS) Stat(name string) (fs.FileInfo, error) {
+	return fsutil.LookWithin("stat staged", filepath.Join(b.mount, filepath.FromSlash(name)), mapping.LookTimeout,
+		func(string) (fs.FileInfo, error) { return fs.Stat(b.fsys, name) })
+}
+
+func (b boundedFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	return fsutil.LookWithin("readdir staged", filepath.Join(b.mount, filepath.FromSlash(name)), mapping.LookTimeout,
+		func(string) ([]fs.DirEntry, error) { return fs.ReadDir(b.fsys, name) })
 }

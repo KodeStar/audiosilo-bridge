@@ -2666,7 +2666,14 @@ internal/
             already in flight keeps its reserved slot, BR-CLAIM-HOLD). Live parks hold
             admission; terminal parks and releases wake the dispatcher.
             Phase 2c-2a adds the strict Reporter.ConfirmLease publication check
-            (network errors deny commit). Phase 2c-1: optional ParamSealer.SealParams runs
+            (an error denies commit; bridge#157: a 5xx, 408, 429 or network error is
+            asked again, confirmTries (4) asks at most, waits doubling from 1 s
+            (at most RetryEvery) and only inside the lease's retryDeadline).
+            bridge#157: an optional ClaimHolder (HoldClaims, read under the
+            runner's lock in requestLanes) leaves its kind out of every claim while
+            true (the lane's other kinds still claim; the request is partial) and
+            calls Runner.Wake once it lifts: audible.import while a waiter on an
+            account's gate gave its slot back. Phase 2c-1: optional ParamSealer.SealParams runs
             BEFORE RecordClaim. A failure records sanitized empty params, fails
             closed without Run, and calls Abandon for any secret already sealed;
             a *SealFailure is reported as its code and message, any other error
@@ -3488,8 +3495,10 @@ internal/
             with a Range (206 from its end appended, anything else starts again, a
             416 at its size is done) and refuses past MaxBytes (default 4 GiB) keeping
             nothing. Phase 4b: a partial resumes only with its state file
-            (StatePath: dest+".state", {size, etag, last_modified}, written before
-            the body) agreeing with DownloadOptions.ExpectedSize and holding a
+            (StatePath: dest+".state", {size, etag, last_modified, complete}, written
+            before the body; complete once a download of a known length ended whole,
+            and a 416 with no Content-Range keeps the partial only then, bridge#157)
+            agreeing with DownloadOptions.ExpectedSize and holding a
             validator or a size; the Range carries If-Range (a strong ETag, else
             Last-Modified), so a 200 replaces the partial, and a 206 at another
             offset or for another total starts again; BeforeWrite(total, held) lets
@@ -3909,11 +3918,21 @@ internal/
             marker is adopted (transfer.Matches: the same bytes at the planned
             path), marker written. The install links the staged copy where it can
             (PlaceRequest.LinkSource) and confirms the lease just before it
-            publishes (BeforeInstall: rep.ConfirmLease; a refusal fails the job).
+            publishes (BeforeInstall: rep.ConfirmLease, which asks a transient
+            answer again inside the lease; a refusal fails the job).
+            The account's gate (accountGate) is first come first served: a ticket
+            queue, handed on at release, a cancelled waiter leaving its place (or
+            passing on a gate handed to it meanwhile); Abandon's tryGate never jumps
+            the queue (bridge#157).
             An import waiting for its account's gate gives its lane slot back only
-            while the holder holds none (parked, or still reclaiming one: HoldsSlot; gatePoll), so the lane
-            never claims the account's whole queue to wait there; a parked import
-            (mapped) gives its slot back and reclaims it before going on. Without a
+            while the holder holds none (parked, or still reclaiming one: HoldsSlot; gatePoll),
+            and from then until it holds a slot again (or gives up) holds every
+            audible.import claim (Importer.HoldClaims, jobs.ClaimHolder; the
+            server's claim filters by kind only, so another account's imports wait
+            too, and the lane's other kinds, LibriVox, still claim), waking the
+            runner when the last hold lifts (ImportOptions.Wake): a parked holder
+            draws one more import of the queue at most, never the whole queue; a
+            parked import (mapped) gives its slot back and reclaims it before going on. Without a
             dest_path, imports of one pairing and library share a books listing for
             15 minutes (booksFor, the rescanned books refreshed by their page:
             importjob.Listing.BookAt), checking the destination's paths on the
@@ -3930,9 +3949,13 @@ internal/
             file finishes it too; a request for another destination places anew
             there (the earlier copy stays); a changed or replaced file drops the
             marker (exists), and one that can't be read now keeps it, failing to
-            try again. The result removes it. SweepTmp at start keeps only
+            try again. The result removes it. SweepTmp keeps only
             *.aaxc.part younger than 7 days (PartialMaxAge) with their state, and
-            markers and *.ready.m4b (with their .json) as young (decision 6). Deps: audibleacct (types), audible,
+            markers and *.ready.m4b (with their .json) as young (decision 6), and
+            every file of an import running now (its <account>-<asin> base, Run's
+            begin..end); Importer.Sweep runs it under activeMu, which an import
+            starting meanwhile waits for. The app runs it at start and daily
+            (bridge#157: it ran only at start-up). Deps: audibleacct (types), audible,
             fsutil, importjob, jobs, link, mapping, placement, source, store,
             transfer.
   audiblesync/ Phase 4c: an account's places both ways. A title the Bridge remembers as a
@@ -4348,9 +4371,14 @@ internal/
             the folder would give a copy another group (set-group-ID, macOS) or a
             default ACL, or the link fails (EXDEV, no links, EPERM, EACCES): a copy
             then, its free space checked. BeforeInstall runs between the staging
-            and the install. Matches is sameAt for crash recovery. SweepStaged
-            runs once after a books mount passes a writable check. It visits
-            folders named by the staged and placement records found at startup.
+            and the install. A failed or cancelled Place removes the folders it
+            created (makeParent's list) that are still empty, innermost first, never
+            recursively (bridge#157). Matches is sameAt for crash recovery. SweepStaged
+            runs after a books mount passes a writable check, once per daily round
+            (app's audibleSwept, cleared each round, bridge#157), each folder read and
+            stat bounded by mapping.LookTimeout (a hung mount ends the sweep). It visits
+            folders named by the staged and placement records the temp sweeps found
+            (every round's, those since expired included).
             With no recorded folder it walks a library only if an Audible
             account on this server maps to it. The sweep
             removes only .audiosilo-import-<16 hex>.part files at least 7 days old,
@@ -5547,7 +5575,12 @@ internal/
             the box takes Endpoint as a func reading config each time.
             Phase 4b: audible.go also builds audiblejob's Importer (the
             mapping registry, the mount, the engine's ffmpeg else tools.ffmpeg_path,
-            <data>/audible/tmp swept at start) and registers audible.import.
+            <data>/audible/tmp swept at start) and registers audible.import;
+            the Importer is the runner's ClaimHolder and its Wake is
+            runner.Wake. sweepAudibleLoop runs every audibleSweepInterval (24 h):
+            Importer.Sweep over the tmp dir (running imports kept), then
+            audibleSwept cleared and sweepAudible re-run over every placement
+            folder seen so far (audibleFolders, a union across rounds).
             Phase 4a: audible.go wires audibleacct (OnChange kicks a beat) and
             registers audiblejob (so the heartbeat's kinds, and the server's
             features, gain audible); the Backend's Audible section: Audible (the

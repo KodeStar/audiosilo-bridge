@@ -113,9 +113,16 @@ type Bridge struct {
 	// audiblePush the position sync's push loop (Phase 4c).
 	audible     *audibleacct.Manager
 	audiblePush *audiblesync.Pusher
-	// Placement folders known at startup, including records that have since expired.
-	audibleFolders []audiblejob.PlacementFolder
-	audibleSwept   sync.Map
+	// audibleImport is audible.import's handler (its temp folder is swept at
+	// the start and daily: sweepAudibleLoop).
+	audibleImport *audiblejob.Importer
+	// audibleFolders are the placement folders the temp sweeps found (every
+	// round's, records since expired included), under audibleMu; audibleSwept
+	// the libraries the round's library sweep has done (cleared each round).
+	audibleMu         sync.Mutex
+	audibleFolders    []audiblejob.PlacementFolder
+	audibleSwept      sync.Map
+	audibleSweepEvery time.Duration
 	// est caches the heartbeat's estimates (estimates.go of the engine wiring).
 	est estimatesCache
 	// bg runs the tasks a change starts in the background (the re-admits after a
@@ -267,13 +274,12 @@ func New(ctx context.Context, opts Options) (*Bridge, string, error) {
 	corrector := correct.New(correct.Options{Meta: meta, Tokens: b.tokens,
 		BaseURL: cfg.Contribution.APIBaseURL, CoreRepo: cfg.Contribution.CoreRepo, KV: db, ServerID: serverID, Log: opts.Logger})
 	var audiblePoll *audiblejob.Handler
-	var audibleImport *audiblejob.Importer
-	b.audible, audiblePoll, audibleImport = b.newAudible(vault, db, opts.Logger, b.conn.Client, serverID)
+	b.audible, audiblePoll, b.audibleImport = b.newAudible(vault, db, opts.Logger, b.conn.Client, serverID)
 	var audibleSync *audiblesync.Handler
 	audibleSync, b.audiblePush = b.newAudibleSync(db, opts.Logger, serverID)
 	b.runner = jobs.New(db, b.server, b.tokenRefused, jobs.Options{Log: opts.Logger, Pairing: conn.jobsPairing},
 		verifier, b.gen, b.gen.DescribeJob(), b.gen.ChaptersJob(), b.gen.ReadalongJob(), b.gen.ContributeJob(), corrector, b.podcasts, b.podcasts.PollJob(), b.podcasts.FetchJob(), b.podcasts.RetainJob(),
-		audiblePoll, audibleImport, audibleSync, b.newLibrivox(meta, opts.Logger, serverID))
+		audiblePoll, b.audibleImport, audibleSync, b.newLibrivox(meta, opts.Logger, serverID))
 	// The contributing stage asks a share job's run about its share through the
 	// runner, which finds a job still waiting for its lane slot too.
 	b.gen.AskThrough(b.runner)
@@ -395,8 +401,9 @@ func (b *Bridge) Run(ctx context.Context) error {
 		"key_source", string(b.keySrc), "paired", b.conn.Client() != nil)
 
 	var wg sync.WaitGroup
-	wg.Add(5)
+	wg.Add(6)
 	go func() { defer wg.Done(); b.runEngine(ctx) }()
+	go func() { defer wg.Done(); b.sweepAudibleLoop(ctx) }()
 	go func() { defer wg.Done(); heartbeatLoop(ctx, b.kick, b.beat) }()
 	go func() { defer wg.Done(); b.runner.Run(ctx) }()
 	go func() { defer wg.Done(); b.audiblePush.Run(ctx) }()

@@ -520,3 +520,50 @@ func TestPlaceCopiesWhenALinkWouldKeepAnotherGroup(t *testing.T) {
 	}
 	noTemps(t, root)
 }
+
+// bridge#157: a Place that fails or is cancelled after creating the book's
+// folders removes those it created that are still empty, never one that was
+// there before nor one another writer put something in meanwhile; a Place
+// that installs keeps them.
+func TestPlaceFailureRemovesTheFoldersItMade(t *testing.T) {
+	refused := errors.New("lease refused")
+	for _, tc := range []struct {
+		name     string
+		other    bool  // another writer puts a file in the new folder
+		err      error // BeforeInstall's answer
+		wantBook bool  // "Author/New Book" left
+	}{
+		{"refused", false, refused, false},
+		{"cancelled", false, context.Canceled, false},
+		{"another writer's file", true, refused, true},
+		{"installed", false, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Mkdir(filepath.Join(root, "Author"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			_, err := NewLocal().Place(context.Background(), PlaceRequest{Root: root, RelPath: "Author/New Book/Disc 1/b.m4b",
+				SrcPath: source(t, "book"), BeforeInstall: func(context.Context) error {
+					if tc.other {
+						writeFile(t, filepath.Join(root, "Author", "New Book", "cover.jpg"), "jpg")
+					}
+					return tc.err
+				}})
+			if (err == nil) != (tc.err == nil) {
+				t.Fatalf("place = %v, want %v", err, tc.err)
+			}
+			if _, err := os.Stat(filepath.Join(root, "Author")); err != nil {
+				t.Fatalf("the folder that was there went: %v", err)
+			}
+			_, err = os.Stat(filepath.Join(root, "Author", "New Book"))
+			if got := err == nil; got != tc.wantBook {
+				t.Fatalf("Author/New Book left: %t, want %t", got, tc.wantBook)
+			}
+			if _, err := os.Stat(filepath.Join(root, "Author", "New Book", "Disc 1")); (err == nil) != (tc.err == nil) {
+				t.Fatalf("Author/New Book/Disc 1 left: %v", err)
+			}
+			noTemps(t, root)
+		})
+	}
+}

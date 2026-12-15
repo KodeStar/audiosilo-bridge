@@ -22,8 +22,10 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
 	"github.com/kodestar/audiosilo-bridge/internal/mapping"
@@ -194,8 +196,9 @@ func RootFS(root *os.Root) LibraryFS { return root.FS().(LibraryFS) }
 //     ErrExists (or AlreadyPresent when it is these bytes). A failure or a
 //     cancel (ctx) leaves no staged copy behind.
 //
-// Missing folders are created (0755 under the umask). The caller checks the
-// mapping is still writable before calling.
+// Missing folders are created (0755 under the umask); a failure or a cancel
+// removes those it created that are still empty (bridge#157). The caller
+// checks the mapping is still writable before calling.
 func (l *Local) Place(ctx context.Context, req PlaceRequest) (PlaceResult, error) {
 	if err := ctx.Err(); err != nil {
 		return PlaceResult{}, err
@@ -240,7 +243,14 @@ func (l *Local) Place(ctx context.Context, req PlaceRequest) (PlaceResult, error
 		}
 	}
 	dir := path.Dir(rel)
-	if err := makeParent(root, dir); err != nil {
+	made, err := makeParent(root, dir)
+	placed := false
+	defer func() {
+		if !placed {
+			removeEmpty(root, made)
+		}
+	}()
+	if err != nil {
 		return PlaceResult{}, noSpace(fmt.Errorf("creating the book's folder: %w", err))
 	}
 	req.RelPath = rel
@@ -273,19 +283,49 @@ func (l *Local) Place(ctx context.Context, req PlaceRequest) (PlaceResult, error
 		if !same {
 			return PlaceResult{}, fmt.Errorf("%w: %s", ErrExists, rel)
 		}
+		placed = true
 		res.AlreadyPresent = true
 		return res, nil
 	}
+	placed = true
 	syncFolder(root, dir)
 	return res, nil
 }
 
-// makeParent creates the library folders that will hold a staged file or project.
-func makeParent(root *os.Root, dir string) error {
+// makeParent creates the library folders that will hold a staged file or
+// project, and returns those it created, outermost first (those made before
+// a failure too). One in the way that isn't a folder is an error, as
+// MkdirAll's.
+func makeParent(root *os.Root, dir string) ([]string, error) {
 	if dir == "" || dir == "." {
-		return nil
+		return nil, nil
 	}
-	return root.MkdirAll(dir, 0o755) //nolint:gosec // G301: the server also reads library folders
+	var made []string
+	cur := ""
+	for _, seg := range strings.Split(dir, "/") {
+		cur = path.Join(cur, seg)
+		err := root.Mkdir(cur, 0o755) //nolint:gosec // G301: the server also reads library folders
+		if err == nil {
+			made = append(made, cur)
+			continue
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return made, err
+		}
+		if st, serr := root.Stat(cur); serr != nil || !st.IsDir() {
+			return made, &fs.PathError{Op: "mkdir", Path: cur, Err: syscall.ENOTDIR}
+		}
+	}
+	return made, nil
+}
+
+// removeEmpty removes the folders a failed Place created (makeParent's),
+// innermost first, each only while it is empty (never recursively: another
+// writer may have put something there meanwhile).
+func removeEmpty(root *os.Root, made []string) {
+	for _, dir := range slices.Backward(made) {
+		_ = root.Remove(dir)
+	}
 }
 
 // syncFolder flushes dir's entries, so the book just installed there outlives

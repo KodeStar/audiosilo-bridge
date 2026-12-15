@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -1659,5 +1660,59 @@ func TestLinkOnlyReachesTheJobsServer(t *testing.T) {
 		if paired.Under(p) {
 			t.Fatalf("an earlier pairing's job is under %+v", p)
 		}
+	}
+}
+
+// flakyConfirm answers a running update with fails[i] for its i-th ask, then
+// as fakeServer does.
+type flakyConfirm struct {
+	*fakeServer
+	mu    sync.Mutex
+	fails []error
+	asks  int
+}
+
+func (f *flakyConfirm) UpdateJob(ctx context.Context, id int64, u link.Update) (*link.Job, error) {
+	f.mu.Lock()
+	f.asks++
+	var err error
+	if len(f.fails) > 0 {
+		err, f.fails = f.fails[0], f.fails[1:]
+	}
+	f.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	return f.fakeServer.UpdateJob(ctx, id, u)
+}
+
+// bridge#157: one transient answer (a 503, a proxy's dropped connection) no
+// longer throws a publication away: ConfirmLease asks again inside the lease,
+// a few times at most (allowed). A refusal is not asked again (denied).
+func TestConfirmLeaseRetriesATransientAnswer(t *testing.T) {
+	unavailable := &link.APIError{Status: http.StatusServiceUnavailable}
+	network := &url.Error{Op: "Patch", URL: "http://server", Err: errors.New("connection reset")}
+	for _, tc := range []struct {
+		name  string
+		fails []error
+		ok    bool
+		asks  int
+	}{
+		{"503 then through", []error{unavailable}, true, 2},
+		{"network then through", []error{network}, true, 2},
+		{"503 every time", []error{unavailable, unavailable, unavailable, unavailable, unavailable}, false, confirmTries},
+		{"refused", []error{&link.APIError{Status: http.StatusForbidden}}, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &flakyConfirm{fakeServer: newFakeServer(), fails: tc.fails}
+			_, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			r := &Runner{server: func() Server { return srv }, onUnauthorized: func(Server) {}, opts: Options{RetryEvery: time.Millisecond}}
+			rep := &Reporter{r: r, srv: srv, job: Job{serverID: testServer, ID: 81, Attempt: 2}, cancel: cancel}
+			err := rep.ConfirmLease(context.Background())
+			if (err == nil) != tc.ok || srv.asks != tc.asks {
+				t.Fatalf("err %v after %d asks; want ok %t after %d", err, srv.asks, tc.ok, tc.asks)
+			}
+		})
 	}
 }

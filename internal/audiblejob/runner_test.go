@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -107,25 +108,28 @@ func TestPodcastPollRunsWhileAudibleEnrichmentWaits(t *testing.T) {
 	}
 }
 
+// A lease the server refuses just before the install publishes nothing; a
+// transient answer (a 429, a 503) is asked again inside the lease and the
+// book placed (bridge#157: one 503 threw the copy away).
 func TestImportLeaseRefusalFailsWithoutPublishing(t *testing.T) {
 	for _, tc := range []struct {
-		name  string
-		err   error
-		retry bool
+		name          string
+		err           error
+		placed, retry bool
 	}{
-		{"rate limited", &link.APIError{Status: http.StatusTooManyRequests, RetryAfter: time.Hour}, true},
-		{"server unavailable", &link.APIError{Status: http.StatusServiceUnavailable}, true},
-		{"network error", errors.New("connection reset"), true},
+		{"rate limited", &link.APIError{Status: http.StatusTooManyRequests, RetryAfter: time.Hour}, true, false},
+		{"server unavailable", &link.APIError{Status: http.StatusServiceUnavailable}, true, false},
+		{"unknown failure", errors.New("connection reset"), false, true},
 		// A proxy's bare 404 while the server restarts reads the same as a
 		// removed job: the decrypt is kept for the next claim either way.
-		{"job not found", &link.APIError{Status: http.StatusNotFound}, true},
-		{"title refused", &link.APIError{Status: http.StatusForbidden, Code: CodeNoRights}, false},
+		{"job not found", &link.APIError{Status: http.StatusNotFound}, false, true},
+		{"title refused", &link.APIError{Status: http.StatusForbidden, Code: CodeNoRights}, false, false},
 	} {
-		t.Run(tc.name, func(t *testing.T) { testImportLeaseRefusal(t, tc.err, tc.retry) })
+		t.Run(tc.name, func(t *testing.T) { testImportLeaseRefusal(t, tc.err, tc.placed, tc.retry) })
 	}
 }
 
-func testImportLeaseRefusal(t *testing.T, refusal error, retry bool) {
+func testImportLeaseRefusal(t *testing.T, refusal error, placed, retry bool) {
 	t.Helper()
 	e := newImportEnv(t)
 	e.srv.id = "srv1"
@@ -166,6 +170,13 @@ func testImportLeaseRefusal(t *testing.T, refusal error, retry bool) {
 	q.next <- &link.Job{ID: 1, Attempts: 1, Kind: ImportKind, Params: e.params(nil)}
 	select {
 	case state := <-terminal:
+		if placed {
+			if state != link.StateDone || !confirmed.Load() || len(e.libraryFiles()) != 1 {
+				t.Fatalf("lease checked=%t, state=%s, library=%v; want placed after asking again", confirmed.Load(), state, e.libraryFiles())
+			}
+			e.tmpEmpty(t)
+			return
+		}
 		if state != link.StateFailed || !confirmed.Load() || len(e.libraryFiles()) != 0 {
 			t.Fatalf("lease checked=%t, state=%s, library=%v", confirmed.Load(), state, e.libraryFiles())
 		}
@@ -190,4 +201,129 @@ func testImportLeaseRefusal(t *testing.T, refusal error, retry bool) {
 		t.Fatalf("retry placed %d bytes, %v", len(got), err)
 	}
 	e.tmpEmpty(t)
+}
+
+// claimCounter answers claims from its queue (a job only of a kind asked
+// for), counting the audible.import jobs it hands out.
+type claimCounter struct {
+	*link.Client
+	mu      sync.Mutex
+	queue   []*link.Job
+	imports int
+}
+
+func (c *claimCounter) add(j *link.Job) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.queue = append(c.queue, j)
+}
+
+func (c *claimCounter) claimed() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.imports
+}
+
+func (c *claimCounter) Claim(ctx context.Context, kinds []string, wait time.Duration) (*link.Job, error) {
+	c.mu.Lock()
+	for i, j := range c.queue {
+		if slices.Contains(kinds, j.Kind) {
+			c.queue = slices.Delete(c.queue, i, i+1)
+			if j.Kind == ImportKind {
+				c.imports++
+			}
+			c.mu.Unlock()
+			return j, nil
+		}
+	}
+	c.mu.Unlock()
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(wait):
+		return nil, nil
+	}
+}
+
+func (c *claimCounter) UpdateJob(_ context.Context, id int64, _ link.Update) (*link.Job, error) {
+	return &link.Job{ID: id, State: link.StateRunning}, nil
+}
+
+// fetchStub stands in for librivox.fetch: another kind of the download lane.
+type fetchStub struct{ ran chan int64 }
+
+func (fetchStub) Kind() string { return "librivox.fetch" }
+func (fetchStub) Lane() string { return jobs.LaneDownload }
+func (f fetchStub) Run(_ context.Context, j jobs.Job, _ *jobs.Reporter) (any, error) {
+	f.ran <- j.ID
+	return nil, nil
+}
+
+// bridge#157: while the account's gate holder is parked (it gave its slot
+// back), one queued import of the account is claimed to wait for the gate,
+// and the rest are not (the claim hold); another kind of the lane still is.
+// Once the holder ends, the waiter goes on and the queue is claimed again.
+func TestParkedHolderClaimsAtMostOneMoreImport(t *testing.T) {
+	e := newImportEnv(t)
+	cl, err := link.New("http://127.0.0.1", "token", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := &claimCounter{Client: cl.WithServerID("srv1")}
+	var r *jobs.Runner
+	e.opts.Wake = func() { r.Wake() }
+	waiting := make(chan struct{})
+	var waitOnce sync.Once
+	e.opts.onProgress = func(p jobs.Progress) {
+		if p.Code == jobs.SayAccountBackupWait {
+			waitOnce.Do(func() { close(waiting) })
+		}
+	}
+	h := NewImport(e.opts)
+	// A holder that parked and gave its lane slot back.
+	holder := jobs.LocalReporter()
+	holder.Yield()
+	release, ok := h.tryGate("acct0001", holder)
+	if !ok {
+		t.Fatal("the gate was taken")
+	}
+	db, err := store.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	fetch := fetchStub{ran: make(chan int64, 1)}
+	r = jobs.New(db, func() jobs.Server { return q }, nil, jobs.Options{Wait: 20 * time.Millisecond,
+		Lanes: map[string]int{jobs.LaneDownload: 1, jobs.LaneLight: 1}}, h, fetch)
+	for i, asin := range []string{"B0FAKE0002", "B0FAKE0003", "B0FAKE0004", "B0FAKE0005"} {
+		q.add(&link.Job{ID: int64(i + 1), Attempts: 1, Kind: ImportKind,
+			Params: e.params(func(p *ImportParams) { p.ASIN = asin; p.DestPath = "Imports/" + asin })})
+	}
+	ctx, stop := context.WithTimeout(context.Background(), 20*time.Second)
+	stopped := make(chan struct{})
+	go func() { defer close(stopped); r.Run(ctx) }()
+	defer func() { stop(); <-stopped }()
+
+	select {
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal("no import waited for the account's gate")
+	}
+	q.add(&link.Job{ID: 10, Attempts: 1, Kind: "librivox.fetch"})
+	select {
+	case <-fetch.ran:
+	case <-ctx.Done():
+		t.Fatal("the lane's other kind wasn't claimed during the hold")
+	}
+	time.Sleep(200 * time.Millisecond) // ten claim waits
+	if n := q.claimed(); n != 1 {
+		t.Fatalf("%d imports claimed behind a parked holder, want 1", n)
+	}
+	release()
+	for q.claimed() < 4 {
+		if ctx.Err() != nil {
+			t.Fatalf("%d imports claimed once the holder ended, want all 4", q.claimed())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

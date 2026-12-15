@@ -24,6 +24,12 @@ func supportsPriority(srv Server) bool {
 	return ok && s.SupportsClaimMinPriority()
 }
 
+// held reports whether h holds its kind's claims now (ClaimHolder).
+func held(h Handler) bool {
+	hold, ok := h.(ClaimHolder)
+	return ok && hold.HoldClaims()
+}
+
 func interactive(h Handler) bool {
 	hook, ok := h.(InteractiveHandler)
 	return ok && hook.Interactive()
@@ -169,6 +175,12 @@ func (r *Runner) requestLanes(reserve, hold bool, own *claimRequest, probe *lane
 				lane = LaneInteractive
 			}
 			if probe != nil && slices.Contains(probe.pending.lanes, lane) {
+				continue
+			}
+			if held(h) {
+				// Its lane may still take the other kinds; asked again at
+				// the Wake that lifts the hold.
+				q.partial = q.partial || q.capacities[lane] > 0
 				continue
 			}
 			if r.waiting[lane] == 0 && r.roomLocked(q.capacities, lane, own) {
