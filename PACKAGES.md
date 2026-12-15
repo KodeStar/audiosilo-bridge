@@ -3509,7 +3509,12 @@ internal/
             RedactAccountIDs (redact.go) as it becomes an error (snippet, a
             license's denial reasons): customer ids (labelled, or A + 10 or more
             capitals with a digit), amzn1.* ids, device serials, emails and tokens
-            go (a serial: labelled, 32+ hex, or 40 letters and digits), the ASIN
+            go (a serial: labelled, 32+ hex, or 40 letters and digits; a token: an
+            Authorization header's credential whatever its shape, an unlabelled
+            Bearer/Basic one only token-shaped (16+ token characters with a digit or
+            symbol, not a file name, never after a "/"), a labelled secret only
+            quoted, with no space after its ":"/"=", or token-shaped; bridge#47:
+            "Basic Economics", "The Password: A Novel" in a path stay), the ASIN
             (B0..., 10 digits) and the reason stay; RedactKnown and
             Credentials.Redact also remove the account's own customer id and serial
             BY VALUE (a license's denial detail; audibleacct's Service wraps every

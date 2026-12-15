@@ -232,3 +232,54 @@ func TestLicenseThrottledRedactsTheAccount(t *testing.T) {
 		t.Fatalf("err = %s", msg)
 	}
 }
+
+// bridge#47: the credential shapes keep a title's or a path's words (allowed)
+// and still remove every credential (denied), each redaction stable when run
+// again.
+func TestRedactCredentialShapes(t *testing.T) {
+	kept := []string{
+		"placing /books/Thomas Sowell/Basic Economics/Basic Economics.m4b: permission denied",
+		"/books/Basic Economics/Chapter01-Introduction_Part.mp3: read-only file system",
+		`installing "Basic Economics/Chapter01-Introduction.mp3": file exists`,
+		"The Password: A Novel",
+		"/books/The Password: A Novel/01.m4b",
+		"Token Black",
+		"/library/Token Black/Token Black.m4b",
+		"Bearer of Bad News",
+		"Basic Instinct: no space left on device",
+		"the Authorization header was missing",
+		"the token expired; sign in again",
+	}
+	for _, s := range kept {
+		if got := RedactAccountIDs(s); got != s {
+			t.Errorf("changed %q to %q", s, got)
+		}
+	}
+	removed := []struct{ in, want string }{
+		{"Authorization: Basic dXNlcjpwYXNz", "Authorization: Basic [redacted]"},
+		{"Authorization: Bearer short", "Authorization: Bearer [redacted]"},
+		{`{"authorization":"Bearer sk-abc"}`, `{"authorization":"Bearer [redacted]"}`},
+		{"header map[Authorization:[Bearer sk-abc] Accept:[*/*]]", "header map[Authorization:[Bearer [redacted]] Accept:[*/*]]"},
+		{"authorization=opaque", "authorization=[redacted]"},
+		{"sent Bearer abcdEFGH1234-ijkl.MNOP5678_qrstUVWX90 and failed", "sent Bearer [redacted] and failed"},
+		{"Basic dXNlcjpwYXNzd29yZDEyMzQ1Njc4 refused", "Basic [redacted] refused"},
+		{"password=x", "password=[redacted]"},
+		{"password:hunter2", "password:[redacted]"},
+		{`"password": "x"`, `"password": "[redacted]"`},
+		{`{"password":"two words"}`, `{"password":"[redacted]"}`},
+		{`password='two words' refused`, `password='[redacted]' refused`},
+		{`"refresh_token": "has a \"quote\" inside"`, `"refresh_token": "[redacted]"`},
+		{"token: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl", "token: [redacted]"},
+		{"session-token=abc; ubid=1", "session-token=[redacted]; ubid=1"},
+		{"cookie=x-main", "cookie=[redacted]"},
+	}
+	for _, tc := range removed {
+		got := RedactAccountIDs(tc.in)
+		if got != tc.want {
+			t.Errorf("RedactAccountIDs(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+		if again := RedactAccountIDs(got); again != got {
+			t.Errorf("redacting %q twice changed it to %q", got, again)
+		}
+	}
+}

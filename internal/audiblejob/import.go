@@ -99,8 +99,8 @@ func (f *Failure) Error() string { return f.Message }
 // fail is a coded failure. An error among args (where Amazon's answer reaches
 // a message: a license's denial, an HTTP error) passes audible.RedactedError;
 // the rest (library paths, book titles, names, counts) are the Bridge's own
-// and stay whole, since the redactor's shapes would cut words out of a title
-// ("Basic Economics" reads as a Basic credential).
+// and stay whole. A non-Failure error is redacted whole (Run), so the shapes
+// keep a title's words ("Basic Economics", "The Password: A Novel"; bridge#47).
 func fail(code, format string, args ...any) *Failure {
 	quoted := make([]any, len(args))
 	for i, a := range args {
