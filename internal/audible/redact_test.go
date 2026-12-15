@@ -249,6 +249,11 @@ func TestRedactCredentialShapes(t *testing.T) {
 		"Basic Instinct: no space left on device",
 		"the Authorization header was missing",
 		"the token expired; sign in again",
+		`installing "Basic Economics/Chapter One.mp3": file exists`,
+		`installing "Basic Economics-Second-Edition": file exists`,
+		"/books/Password:Swordfish/01.m4b",
+		"/books/The Password: Book/01.m4b",
+		`refreshing: Post "https://api.amazon.com/auth/token": dial tcp: i/o timeout`,
 	}
 	for _, s := range kept {
 		if got := RedactAccountIDs(s); got != s {
@@ -272,6 +277,19 @@ func TestRedactCredentialShapes(t *testing.T) {
 		{"token: eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl", "token: [redacted]"},
 		{"session-token=abc; ubid=1", "session-token=[redacted]; ubid=1"},
 		{"cookie=x-main", "cookie=[redacted]"},
+		// Short secrets after a space, an unlabelled short credential, a
+		// quoted value a cut-off body never closed.
+		{"password: hunter2", "password: [redacted]"},
+		{"password: hunter", "password: [redacted]"},
+		{"access_token: abc123", "access_token: [redacted]"},
+		{"Cookie: x-main=abc", "Cookie: [redacted]"},
+		{"sent Bearer abc123 and failed", "sent Bearer [redacted] and failed"},
+		{"Bearer sk-abc", "Bearer [redacted]"},
+		{"Basic dXNlcjpwYXNz", "Basic [redacted]"},
+		{"Authorization header: Bearer abc123", "Authorization header: Bearer [redacted]"},
+		{`{"refresh_token":"abc`, `{"refresh_token":"[redacted]`},
+		{`password: "two words cut`, `password: "[redacted]`},
+		{"https://api.audible.com/x?access_token=abc&y=1", "https://api.audible.com/x?access_token=[redacted]&y=1"},
 	}
 	for _, tc := range removed {
 		got := RedactAccountIDs(tc.in)

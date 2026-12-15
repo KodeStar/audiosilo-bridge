@@ -24,11 +24,14 @@ var (
 	// A labelled customer id, directed id or device serial: the label stays,
 	// its value goes ("Customer id [X]", "customer_id": "X", serial=X).
 	labelledID = regexp.MustCompile(`(?i)\b((?:customer|directed|user|account)[ _-]?id|device[ _-]?serial(?:[ _-]?number)?|serial[ _-]?number)(\s*"?\s*[:=\[]\s*"?\s*)([^\[\]\s",;&}]+)`)
-	// A token or secret after its label: quoted ("key": "value", key='value'),
-	// or right after the separator (key=value, key:value), or a token-shaped
-	// value after a space ("token: eyJ..."). A plain word after ": " is prose
-	// ("The Password: A Novel"), not a value (bridge#47).
-	labelledSecret = regexp.MustCompile(`(?i)\b((?:access|refresh|adp|session|id|auth)?[ _-]?token|password|cookie|private[ _-]?key)("?\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'[^']*'|[^\s"',;&}]+)`)
+	// A token or secret after its label: quoted ("key": "value", key='value',
+	// or a double quote a cut-off body never closed), right after the separator
+	// (key=value, key:value), or after a space unless the value reads as a
+	// title's words ("The Password: A Novel", titleWords; "password: hunter2"
+	// goes). A label right after a path separator is a folder or a URL's path
+	// ("/books/Password:Swordfish", ".../auth/token\": dial tcp"), never a key
+	// (bridge#47).
+	labelledSecret = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_/\\])((?:access|refresh|adp|session|id|auth)?[ _-]?token|password|cookie|private[ _-]?key)("?\s*[:=]\s*)("(?:[^"\\]|\\.)*"?|'[^']*'|[^\s"',;&}]+)`)
 	// An Authorization header's value, whatever its shape: the scheme stays
 	// (Bearer, Basic), the credential goes ("Authorization: Basic dXNlcjpwYXNz",
 	// "authorization":"Bearer x", Go's map[Authorization:[Bearer x]]).
@@ -41,15 +44,20 @@ var (
 	// A device's ADP token, whole: "{enc:...}{key:...}{iv:...}{name:...}{serial:...}"
 	// (labelledSecret's value would stop at its first "}").
 	adpToken = regexp.MustCompile(`\{enc:[^\s"]*`)
-	// A bearer or basic credential with no Authorization label: only a
-	// token-shaped value (tokenShaped), and never after a path separator, so
-	// a title ("/books/Basic Economics/") keeps its words (bridge#47).
+	// A bearer or basic credential with no Authorization label: any value but
+	// a title's or a path's words (readsAsWords: "Bearer of Bad News", "Basic
+	// Economics/Chapter One"), and never after a path separator, so a title
+	// ("/books/Basic Economics/") keeps its words (bridge#47).
 	bearer = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_/\\])(bearer|basic)(\s+)([A-Za-z0-9._~+/=-]+)`)
-	// tokenChars is a run a token is made of; fileName a value ending in a
-	// short extension (a file, "Chapter01.mp3", not a token).
-	tokenChars = regexp.MustCompile(`^[A-Za-z0-9._~+/=-]{16,}$`)
-	fileName   = regexp.MustCompile(`\.[A-Za-z0-9]{1,4}$`)
-	email      = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
+	// titleWord is one word of a title or a folder's name: letters only, an
+	// optional capital then lower case, capitalized words joined by "-"
+	// ("of", "Economics", "Economics-Second-Edition"); a credential's mixed
+	// case, digits and symbols ("dXNlcjpw", "abc123", "sk-abc") never are.
+	// fileTail is a file's name: no dot but its extension's ("Chapter01.mp3";
+	// a JWT's two dots never are).
+	titleWord = regexp.MustCompile(`^[A-Za-z][a-z]*(?:-[A-Z][a-z]*)*$`)
+	fileTail  = regexp.MustCompile(`^[^./]+\.[A-Za-z][A-Za-z0-9]{0,3}$`)
+	email     = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}`)
 	// An unlabelled customer id: A then 10 or more capitals and digits, with a
 	// digit (an all-capitals word like ACCESSDENIED is a reason, not an id).
 	// ASINs start B0 or are 10 digits, so none matches.
@@ -63,11 +71,10 @@ var (
 // RedactAccountIDs removes Amazon account identifiers from s: customer ids
 // (labelled or a bare A... id), amzn1.* directed and account ids, device
 // serials (labelled, 32 or more hex, or 40 letters and digits), email
-// addresses and tokens (an Authorization header's credential, a token-shaped
-// bearer or basic one, Amazon's Atna|/Atzr|, a labelled secret quoted or
-// with no space after its separator). ASINs (B0..., 10 digits), the
-// human-readable reason and the words of a title or path ("Basic Economics",
-// "The Password: A Novel") are kept.
+// addresses and tokens (an Authorization header's credential, a bearer or
+// basic one, Amazon's Atna|/Atzr|, a labelled secret). ASINs (B0..., 10
+// digits), the human-readable reason and the words of a title or path
+// ("Basic Economics", "The Password: A Novel") are kept.
 func RedactAccountIDs(s string) string {
 	if s == "" {
 		return s
@@ -129,11 +136,26 @@ func redactValues(re *regexp.Regexp, s string) string {
 	})
 }
 
-// tokenShaped reports whether v reads as a credential rather than a word: 16
-// or more token characters with a digit or a symbol among them, not a file
-// name ("Economics/Chapter01.mp3" is a path's tail).
-func tokenShaped(v string) bool {
-	return tokenChars.MatchString(v) && strings.ContainsAny(v, "0123456789._~+/=-") && !fileName.MatchString(v)
+// readsAsWords reports whether v reads as the words of a title or a path
+// rather than a credential: each "/"-separated part a titleWord (or empty),
+// the last one a file's name too ("Economics", "Economics/Chapter",
+// "Economics/Chapter01-Introduction.mp3"). A credential long enough to
+// matter has a digit, a symbol or mixed case in some part.
+func readsAsWords(v string) bool {
+	parts := strings.Split(v, "/")
+	for i, p := range parts {
+		if p != "" && !titleWord.MatchString(p) && (i < len(parts)-1 || !fileTail.MatchString(p)) {
+			return false
+		}
+	}
+	return true
+}
+
+// titleWords reports whether a value after a label and a space reads as a
+// title's words ("The Password: A Novel", "Token: Black"): readsAsWords,
+// starting with a capital (a secret in prose, "password: hunter", doesn't).
+func titleWords(v string) bool {
+	return v != "" && v[0] >= 'A' && v[0] <= 'Z' && readsAsWords(v)
 }
 
 // isRedacted reports whether v is a value already redacted.
@@ -159,12 +181,12 @@ func redactAuthorization(s string) string {
 	})
 }
 
-// redactBearer removes an unlabelled bearer or basic credential that is
-// token-shaped (tokenShaped), keeping the word.
+// redactBearer removes an unlabelled bearer or basic credential, keeping the
+// word: any value but a title's or a path's words (readsAsWords).
 func redactBearer(s string) string {
 	return bearer.ReplaceAllStringFunc(s, func(m string) string {
 		g := bearer.FindStringSubmatch(m)
-		if !tokenShaped(g[4]) {
+		if readsAsWords(g[4]) {
 			return m
 		}
 		return g[1] + g[2] + g[3] + Redacted
@@ -172,24 +194,32 @@ func redactBearer(s string) string {
 }
 
 // redactSecrets removes labelledSecret's values: a quoted one (its quotes
-// kept), one right after the separator, or a token-shaped one after a space.
-// A word after ": " stays ("The Password: A Novel", "Token: Black").
+// kept; a double quote a cut-off body never closed takes the rest), one
+// right after the separator, or one after a space unless it reads as a
+// title's words ("The Password: A Novel", "Token: Black": titleWords).
 func redactSecrets(s string) string {
 	return labelledSecret.ReplaceAllStringFunc(s, func(m string) string {
 		g := labelledSecret.FindStringSubmatch(m)
-		label, sep, value := g[1], g[2], g[3]
-		switch {
-		case len(value) >= 2 && (value[0] == '"' || value[0] == '\''):
-			if inner := value[1 : len(value)-1]; inner == "" || isRedacted(inner) {
+		head, sep, value := g[1]+g[2], g[3], g[4]
+		if value[0] == '"' || value[0] == '\'' {
+			q := value[:1]
+			inner := value[1:]
+			closed := strings.HasSuffix(inner, q)
+			if closed {
+				inner = inner[:len(inner)-1]
+			}
+			if inner == "" || isRedacted(inner) {
 				return m
 			}
-			return label + sep + value[:1] + Redacted + value[:1]
-		case isRedacted(value):
-			return m
-		case strings.TrimRight(sep, " \t\r\n") != sep && !tokenShaped(value):
+			if closed {
+				return head + sep + q + Redacted + q
+			}
+			return head + sep + q + Redacted
+		}
+		if isRedacted(value) || (strings.TrimRight(sep, " \t\r\n") != sep && titleWords(value)) {
 			return m
 		}
-		return label + sep + Redacted
+		return head + sep + Redacted
 	})
 }
 
