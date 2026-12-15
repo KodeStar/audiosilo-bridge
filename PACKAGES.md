@@ -3639,7 +3639,9 @@ internal/
             (when it was mapped on this server, or recorded before its server's id
             was known; mapped on another known server, the copy this sign-in PUT on
             the paired one is owed a DELETE, removeUnkept, which waits for a retry's
-            DELETE already on its way: bridge#158), so a failed sign-in leaves no device and the account as it was. A sign-in of an Amazon account already
+            DELETE already on its way: bridge#158; the earlier mapping's PUT again goes under sending too), so a failed sign-in leaves no device and the account as it was.
+            Once the PUT is through, the sign-in is kept even if the page goes away (its
+            store write runs WithoutCancel, as Map's). A sign-in of an Amazon account already
             here (customer_hash + marketplace) replaces it: same id, the old device
             deregistered after (an earlier sign-in that can't be opened is logged:
             its device stays). Finish runs one at a time from the lookup until
@@ -3675,7 +3677,10 @@ internal/
             records it here (remapAudible, in its transaction) after the PUT
             (putMapping, under sending from before the PUT until that write: a
             DELETE already on its way is waited for first, and no heartbeat's
-            goes in between: a retry reads its removal again once marked).
+            goes in between: a retry reads its removal again once marked). A retry
+            whose account is mapped here on the paired server (or either server id
+            is unknown) ends the removal unsent: v0.7.0's mapping never ended one,
+            and its DELETE would take the mapping (bridge#158).
             Library opens the
             sign-in and lists the library through Service (audibleacct.Audible(opts...):
             the audible package; a stub in tests), which answers ErrRefused on a

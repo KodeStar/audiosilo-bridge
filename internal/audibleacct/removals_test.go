@@ -32,6 +32,18 @@ func (e *env) reopen(t *testing.T) {
 // retry is the heartbeat's turn at the pending removals.
 func (e *env) retry() { e.m.RetryRemoval(context.Background(), e.srv) }
 
+// pairElsewhere pairs e with another server since: the accounts signed in so
+// far stay mapped on the first, so a removal owed on this pairing (a failed
+// sign-in again's copy) is one its heartbeat sends.
+func (e *env) pairElsewhere() { e.srv.serverID, e.srv.pairing = "srv-2", "pairing-2" }
+
+// failingSignIn fails every sign-in's store write.
+type failingSignIn struct{ Store }
+
+func (failingSignIn) SignInAudibleAccount(context.Context, store.AudibleAccount, time.Time) error {
+	return errors.New("could not record the sign-in")
+}
+
 // noPendingRemoval fails t when any removal is still owed on e's pairing.
 func (e *env) noPendingRemoval(t *testing.T) {
 	t.Helper()
@@ -452,14 +464,11 @@ func TestRemovalGivenUpAfterMaxAttempts(t *testing.T) {
 func TestFailedSignInAgainOnAnotherServerRemovesItsCopy(t *testing.T) {
 	e := newEnv(t)
 	a := e.signIn(t)
-	// Paired since with another server: the account is mapped on the first.
-	e.srv.serverID, e.srv.pairing = "srv-2", "pairing-2"
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	e.srv.onPut = cancel // the store write after the PUT fails
+	e.pairElsewhere()
+	e.m.o.DB = failingSignIn{e.db}
 	e.srv.delErr = &link.APIError{Status: http.StatusBadGateway}
 	st, _ := e.m.Start("us")
-	if _, err := e.m.Finish(ctx, e.srv, Finish{Login: st.Login,
+	if _, err := e.m.Finish(t.Context(), e.srv, Finish{Login: st.Login,
 		RedirectURL: "https://www.amazon.com/ap/maplanding?openid.oa2.authorization_code=" + stubCode, Mapping: mapping()}); err == nil {
 		t.Fatal("the sign-in was kept")
 	}
@@ -474,7 +483,7 @@ func TestFailedSignInAgainOnAnotherServerRemovesItsCopy(t *testing.T) {
 	}
 
 	// Mapped onto the paired server now: the owed DELETE is over.
-	e.srv.onPut, e.srv.delErr = nil, nil
+	e.m.o.DB, e.srv.delErr = e.db, nil
 	if _, err := e.m.Map(t.Context(), e.srv, a.ID, mapping()); err != nil {
 		t.Fatal(err)
 	}
@@ -500,11 +509,9 @@ func TestFailedSignInAgainKeepsAnAccountOfNoKnownServer(t *testing.T) {
 		t.Fatalf("the account's server = %q, want none known", a.ServerID)
 	}
 	e.srv.noServerID = false
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	e.srv.onPut = cancel // the store write after the PUT fails
+	e.m.o.DB = failingSignIn{e.db}
 	st, _ := e.m.Start("us")
-	if _, err := e.m.Finish(ctx, e.srv, Finish{Login: st.Login,
+	if _, err := e.m.Finish(t.Context(), e.srv, Finish{Login: st.Login,
 		RedirectURL: "https://www.amazon.com/ap/maplanding?openid.oa2.authorization_code=" + stubCode,
 		Mapping:     Mapping{UserID: 4, UserName: "Sam", LibraryID: 2, Policy: "all"}}); err == nil {
 		t.Fatal("the sign-in was kept")
@@ -523,6 +530,7 @@ func TestFailedSignInAgainKeepsAnAccountOfNoKnownServer(t *testing.T) {
 func TestMappingWaitsForADeleteOnItsWay(t *testing.T) {
 	e := newEnv(t)
 	a := e.signIn(t)
+	e.pairElsewhere()
 	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
 		t.Fatal(err)
 	}
@@ -562,6 +570,7 @@ func TestMappingWaitsForADeleteOnItsWay(t *testing.T) {
 func TestRemoveUnkeptWaitsForADeleteOnItsWay(t *testing.T) {
 	e := newEnv(t)
 	a := e.signIn(t)
+	e.pairElsewhere()
 	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
 		t.Fatal(err)
 	}
@@ -599,6 +608,7 @@ func TestRemoveUnkeptWaitsForADeleteOnItsWay(t *testing.T) {
 func TestRemoveWaitsForADeleteOnItsWay(t *testing.T) {
 	e := newEnv(t)
 	a := e.signIn(t)
+	e.pairElsewhere()
 	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
 		t.Fatal(err)
 	}
@@ -613,6 +623,12 @@ func TestRemoveWaitsForADeleteOnItsWay(t *testing.T) {
 	e.srv.mu.Lock()
 	e.srv.onDelete = nil
 	e.srv.mu.Unlock()
+	// The account on the paired server now, so Remove DELETEs it there too
+	// (written directly: a mapping waits for the retry's mark).
+	a.ServerID = e.srv.ServerID()
+	if err := e.db.MapAudibleAccount(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
 	removed := make(chan error, 1)
 	go func() {
 		_, err := e.m.Remove(context.Background(), e.srv, a.ID)
@@ -658,6 +674,7 @@ func (s failingClear) MapAudibleAccount(ctx context.Context, a store.AudibleAcco
 func TestMappingEndsAnOwedRemovalWithItsStoreWrite(t *testing.T) {
 	e := newEnv(t)
 	a := e.signIn(t)
+	e.pairElsewhere()
 	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
 		t.Fatal(err)
 	}
@@ -697,6 +714,7 @@ func (s *mapInRetry) NextAudibleRemoval(ctx context.Context, pairing string, now
 func TestRetryReadsTheRemovalAgainUnderItsMark(t *testing.T) {
 	e := newEnv(t)
 	a := e.signIn(t)
+	e.pairElsewhere()
 	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
 		t.Fatal(err)
 	}
@@ -723,6 +741,7 @@ func TestRetryReadsTheRemovalAgainUnderItsMark(t *testing.T) {
 func TestMappingCancelledAfterItsPutIsKept(t *testing.T) {
 	e := newEnv(t)
 	a := e.signIn(t)
+	e.pairElsewhere()
 	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
 		t.Fatal(err)
 	}
@@ -736,6 +755,65 @@ func TestMappingCancelledAfterItsPutIsKept(t *testing.T) {
 	e.retry()
 	if len(e.srv.deleted) != 0 {
 		t.Fatalf("DELETEs %v after mapping the account here, want none", e.srv.deleted)
+	}
+	e.noPendingRemoval(t)
+}
+
+// bridge#158: v0.7.0's mapping never ended a removal owed, so an upgraded
+// Bridge may owe one for an account now mapped on the paired server. The
+// heartbeat ends it unsent: its DELETE would take the account's mapping.
+func TestRetryEndsALeftoverRemovalOfAnAccountMappedHere(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		noServerID bool // recorded before the server's id was known
+	}{{"mapped here", false}, {"no known server", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			e.srv.noServerID = tc.noServerID
+			a := e.signIn(t)
+			e.srv.noServerID = false
+			if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
+				t.Fatal(err)
+			}
+			e.retry()
+			if len(e.srv.deleted) != 0 {
+				t.Fatalf("DELETEs %v of an account mapped on the paired server, want none", e.srv.deleted)
+			}
+			if _, ok := e.srv.put[a.ID]; !ok {
+				t.Fatal("the account's mapping is gone from the paired server")
+			}
+			e.noPendingRemoval(t)
+		})
+	}
+}
+
+// A sign-in whose page goes away once the server recorded it is still kept:
+// rolled back, its new device would be deregistered and its mapping undone on
+// a server that already holds it.
+func TestSignInCancelledAfterItsPutIsKept(t *testing.T) {
+	e := newEnv(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	e.srv.onPut = cancel
+	st, _ := e.m.Start("us")
+	if _, err := e.m.Finish(ctx, e.srv, Finish{Login: st.Login,
+		RedirectURL: "https://www.amazon.com/ap/maplanding?openid.oa2.authorization_code=" + stubCode,
+		Mapping:     mapping()}); err != nil && !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	e.srv.onPut = nil
+	list, err := e.m.Accounts(t.Context())
+	if err != nil || len(list) != 1 {
+		t.Fatalf("accounts %+v, %v; want the sign-in kept", list, err)
+	}
+	if _, err := e.m.credentials(list[0].ID); err != nil {
+		t.Fatalf("the sign-in isn't in the vault: %v", err)
+	}
+	if len(e.srv.deleted) != 0 || len(e.svc.deregistered) != 0 {
+		t.Fatalf("DELETEs %v, deregistered %v; want no rollback", e.srv.deleted, e.svc.deregistered)
+	}
+	if _, ok := e.srv.put[list[0].ID]; !ok {
+		t.Fatal("the account's mapping is gone from the server")
 	}
 	e.noPendingRemoval(t)
 }

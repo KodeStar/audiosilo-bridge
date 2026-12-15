@@ -600,12 +600,10 @@ func TestSignInAgainThatFailsKeepsTheEarlierSignIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	first, _ := e.m.credentials(a.ID)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	// The page goes away just as the server answers: the store write fails.
-	e.srv.onPut = cancel
+	// The server records the sign-in, then the store write fails.
+	e.m.o.DB = failingSignIn{e.db}
 	st, _ := e.m.Start("us")
-	_, err := e.m.Finish(ctx, e.srv, Finish{Login: st.Login,
+	_, err := e.m.Finish(context.Background(), e.srv, Finish{Login: st.Login,
 		RedirectURL: "https://www.amazon.com/ap/maplanding?openid.oa2.authorization_code=" + stubCode,
 		Mapping:     Mapping{UserID: 4, UserName: "Sam", LibraryID: 2, Policy: "all"}})
 	if err == nil {
@@ -627,7 +625,7 @@ func TestSignInAgainThatFailsKeepsTheEarlierSignIn(t *testing.T) {
 
 	// An earlier sign-in that can't be opened can't be deregistered: the log
 	// says so.
-	e.srv.onPut = nil
+	e.m.o.DB = e.db
 	if err := e.vault.Delete(secrets.AudibleName(a.ID)); err != nil {
 		t.Fatal(err)
 	}

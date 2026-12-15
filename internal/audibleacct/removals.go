@@ -16,7 +16,8 @@ import (
 // (theirs to send, never another server's) and sends one that is due, unless
 // a call of its account is already on its way (a Remove's DELETE, a
 // rollback's, an earlier retry's, or a mapping's PUT: sending), read again
-// once marked, so a mapping that ended it meanwhile goes unharmed. A removed
+// once marked, so a mapping that ended it meanwhile goes unharmed, and ended
+// unsent when the account is mapped here on the paired server. A removed
 // account's id, or a failed sign-in's, is never used again (a sign-in again of
 // the same Amazon account gets a fresh one), so a late DELETE can't reach an
 // account added since, and this never waits for finishMu.
@@ -53,6 +54,25 @@ func (m *Manager) RetryRemoval(ctx context.Context, srv Server) {
 		return
 	}
 	r = again
+	// An account mapped here on the paired server is not removed there: only
+	// a rollback owes a removal of an account still kept, the copy it put on
+	// the paired server while the account is mapped on another one. A
+	// removal owed with the account mapped here is a leftover (v0.7.0's
+	// mapping never ended one: bridge#158) and its DELETE would take the
+	// account's mapping, so it ends unsent. As Remove, an account or link of
+	// no known server id is the paired server's.
+	a, err := m.o.DB.GetAudibleAccount(ctx, r.Account)
+	switch {
+	case err == nil && (a.ServerID == "" || !a.OnOtherServer(srv.ServerID())):
+		m.o.Log.Info("audible: dropped a pending server removal of an account mapped on the paired server", "account", r.Account)
+		m.clearRemoval(ctx, r.Account)
+		return
+	case err != nil && !errors.Is(err, store.ErrNotFound):
+		if ctx.Err() == nil {
+			m.o.Log.Warn("audible: reading a pending removal's account failed", "account", r.Account, "err", err)
+		}
+		return
+	}
 	if pending, err := m.removeOnServer(ctx, srv, r); pending && err != nil && ctx.Err() == nil {
 		m.o.Log.Warn("audible: retrying the pending removal failed", "account", r.Account, "err", err)
 	}

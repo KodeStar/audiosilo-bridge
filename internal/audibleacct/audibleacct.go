@@ -596,12 +596,18 @@ func (m *Manager) Finish(ctx context.Context, srv Server, f Finish) (store.Audib
 			// server's, as Remove takes it: its mapping is put back.
 			m.removeUnkept(bg, srv, acct.ID)
 		default:
+			// Under sending, as every server call of the account.
+			_ = m.awaitSending(bg, acct.ID)
 			if _, perr := srv.PutAudibleAccount(bg, prev.ID, input(prev)); perr != nil {
 				m.o.Log.Warn("audible: recording the account's earlier mapping on the server again failed", "account", acct.ID, "err", perr)
 			}
+			m.setSending(acct.ID, false)
 		}
 	}
 	var storeErr error
+	// Once the PUT is through the sign-in is kept even if the page goes away,
+	// as Map's mapping: a store write cut short would roll back a sign-in the
+	// server already recorded (its device deregistered, its mapping undone).
 	err = m.putMapping(ctx, srv, &acct, func() error {
 		sealed, err := creds.Marshal()
 		if err == nil {
@@ -610,7 +616,7 @@ func (m *Manager) Finish(ctx context.Context, srv Server, f Finish) (store.Audib
 			}
 		}
 		if err == nil {
-			err = m.o.DB.SignInAudibleAccount(ctx, acct, m.o.Now())
+			err = m.o.DB.SignInAudibleAccount(context.WithoutCancel(ctx), acct, m.o.Now())
 		}
 		storeErr = err
 		return err
