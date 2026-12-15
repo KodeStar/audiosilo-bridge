@@ -56,9 +56,11 @@ func (b Backoff) Wait(e *APIError, limited int) (time.Duration, bool) {
 }
 
 // zeroFloor is Do's least wait, inside a lease budget, after a 429 in a row
-// whose Retry-After is an explicit zero: the budget asks without a bound on
-// tries, so a server that keeps answering zero would otherwise be asked with
-// no pause at all until it ends (bridge#156). Outside one, Tries bounds it.
+// whose Retry-After asks for less (an explicit zero, or a date under a second
+// away read on the Bridge's clock for an answer with no Date): the budget asks
+// without a bound on tries, so a server that keeps answering zero would
+// otherwise be asked with no pause at all until it ends (bridge#156). Outside
+// one, Tries bounds it.
 const zeroFloor = time.Second
 
 // Outside a known job lease the default allows three attempts. A handler
@@ -161,7 +163,7 @@ func (b Backoff) Do(ctx context.Context, wait func(context.Context, time.Duratio
 		}
 		if !until.IsZero() && busy.RetryAfterSet {
 			delay = busy.RetryAfter // the lease bounds the wait, even for a Retry-After over Max
-			if delay == 0 && attempt > 1 {
+			if delay < zeroFloor && attempt > 1 {
 				delay = zeroFloor
 			}
 		}

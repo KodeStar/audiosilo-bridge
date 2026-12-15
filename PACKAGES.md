@@ -2316,8 +2316,10 @@ internal/
             first refusal. It honors Retry-After within that budget, including
             waits over a minute, and gives up at once when the next ask would
             fall past it. An explicit zero asks again at once the first time;
-            inside the budget a zero after another 429 in a row waits zeroFloor
-            (1 s), so a server answering zero is never asked in a tight loop
+            inside the budget a wait under a second (a zero, or a date read on
+            the Bridge's clock for an answer with no Date) after another 429 in
+            a row waits zeroFloor (1 s), so a server answering zero is never
+            asked in a tight loop
             (bridge#156; outside it Tries bounds the asks).
             RescanWait is the Audible import's and the LibriVox fetch's wait
             between rescans: attempt x 5 s, or a 5xx's longer Retry-After (a

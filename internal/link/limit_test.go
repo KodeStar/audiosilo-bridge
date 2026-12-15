@@ -90,8 +90,9 @@ func TestJobRetryWithoutHeaderAfterBurst(t *testing.T) {
 }
 
 // An explicit zero Retry-After asks again at once the first time; a server
-// that keeps answering zero inside a lease is asked once a second, not in a
-// tight loop until the budget ends (bridge#156). A wait it names is kept, and
+// that keeps answering zero (or less than a second) inside a lease is asked
+// once a second, not in a tight loop until the budget ends (bridge#156). A
+// longer wait it names is kept, and
 // outside a lease (Tries bounds it) zeros are still asked at once.
 func TestJobRetryRepeatedZeroWaitsASecond(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -101,8 +102,11 @@ func TestJobRetryRepeatedZeroWaitsASecond(t *testing.T) {
 		err := Retry(ctx, func(context.Context) error {
 			asked = append(asked, time.Since(start))
 			switch len(asked) {
-			case 1, 2, 3:
+			case 1, 2:
 				return &APIError{Status: http.StatusTooManyRequests, RetryAfterSet: true}
+			case 3:
+				// A wait under a second (a date read on the Bridge's clock) too.
+				return &APIError{Status: http.StatusTooManyRequests, RetryAfter: 300 * time.Millisecond, RetryAfterSet: true}
 			case 4:
 				return &APIError{Status: http.StatusTooManyRequests, RetryAfter: 3 * time.Second, RetryAfterSet: true}
 			default:
