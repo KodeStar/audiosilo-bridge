@@ -735,8 +735,12 @@ func (m *Manager) Remove(ctx context.Context, srv Server, id string) (warning st
 	default:
 		pairing = srv.PairingID()
 		// Owed and due from the delete transaction on: the DELETE is this
-		// Remove's own until it returns, never a heartbeat retry's too.
-		m.setSending(id, true)
+		// Remove's own until it returns, never a heartbeat retry's too. A
+		// retry already on its way (an earlier pairing's, or a failed
+		// sign-in's) is waited for: marked unchecked, its end would clear
+		// the mark under this DELETE, and its answer clear the removal this
+		// one owes (one attempt, so the wait is short; ctx no longer ends).
+		_ = m.awaitSending(ctx, id)
 		defer m.setSending(id, false)
 	}
 	if err := m.o.DB.DeleteAudibleAccount(ctx, id, pairing); err != nil {

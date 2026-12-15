@@ -591,3 +591,45 @@ func TestRemoveUnkeptWaitsForADeleteOnItsWay(t *testing.T) {
 	}
 	e.noPendingRemoval(t)
 }
+
+// Remove's DELETE waits for a heartbeat's DELETE of the account already on
+// its way (an earlier owed removal's): marked unchecked, that retry's end
+// would clear the mark under Remove's DELETE, and its answer the removal
+// Remove owes.
+func TestRemoveWaitsForADeleteOnItsWay(t *testing.T) {
+	e := newEnv(t)
+	a := e.signIn(t)
+	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
+		t.Fatal(err)
+	}
+	reached, release := make(chan struct{}), make(chan struct{})
+	e.srv.onDelete = func() {
+		close(reached)
+		<-release
+	}
+	retried := make(chan struct{})
+	go func() { defer close(retried); e.retry() }()
+	<-reached
+	e.srv.mu.Lock()
+	e.srv.onDelete = nil
+	e.srv.mu.Unlock()
+	removed := make(chan error, 1)
+	go func() {
+		_, err := e.m.Remove(context.Background(), e.srv, a.ID)
+		removed <- err
+	}()
+	select {
+	case err := <-removed:
+		t.Fatalf("Remove went while a DELETE was on its way: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	<-retried
+	if err := <-removed; err != nil {
+		t.Fatal(err)
+	}
+	if len(e.srv.deleted) != 2 {
+		t.Fatalf("DELETEs %v, want the retry's then Remove's", e.srv.deleted)
+	}
+	e.noPendingRemoval(t)
+}
