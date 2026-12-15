@@ -2513,9 +2513,7 @@ func (p *Reporter) sendLocked() (goOn bool, srv Server, got *link.Job, stop, err
 			p.r.log.Warn("bridge: recording progress failed", "job", p.job.ID, "err", err)
 		}
 	}
-	report := p.report()
-	got, err = srv.UpdateJob(link.SingleAttempt(ctx), p.job.ID, u)
-	if stop = p.answer(got, err, parked, report); stop != nil {
+	if got, stop, err = p.update(link.SingleAttempt(ctx), srv, u, parked); stop != nil {
 		return false, srv, got, stop, err
 	}
 	switch {
@@ -2638,6 +2636,14 @@ func (p *Reporter) reached() {
 func unreachable(err error) bool {
 	var refused *link.APIError
 	return !errors.As(err, &refused) || refused.Transient()
+}
+
+// update sends u as the job's newest report and reads the server's answer
+// (answer, which takes the lease only from the newest report's).
+func (p *Reporter) update(ctx context.Context, srv Server, u link.Update, parked bool) (got *link.Job, stop, err error) {
+	report := p.report()
+	got, err = srv.UpdateJob(ctx, p.job.ID, u)
+	return got, p.answer(got, err, parked, report), err
 }
 
 // report numbers a report about to be sent, for its answer (answer).
@@ -2886,9 +2892,7 @@ func (p *Reporter) refreshOnce(ctx context.Context) error {
 		pr, parked, parkMsg := p.progress, p.parked, p.parkMsg
 		p.mu.Unlock()
 		u, _ := p.updateOf(pr, parked, parkMsg)
-		report := p.report()
-		got, err := srv.UpdateJob(ctx, p.job.ID, u)
-		stop := p.answer(got, err, parked, report)
+		got, stop, err := p.update(ctx, srv, u, parked)
 		// Noted under sendMu, as send does, so an older report's outcome never
 		// lands over a newer one's.
 		switch {
@@ -2916,9 +2920,7 @@ func (p *Reporter) sendNow(ctx context.Context) (got *link.Job, stop, err error)
 	pr, parked, parkMsg := p.progress, p.parked, p.parkMsg
 	p.mu.Unlock()
 	u, _ := p.updateOf(pr, parked, parkMsg)
-	report := p.report()
-	got, err = p.srv.UpdateJob(link.SingleAttempt(ctx), p.job.ID, u)
-	return got, p.answer(got, err, parked, report), err
+	return p.update(link.SingleAttempt(ctx), p.srv, u, parked)
 }
 
 // heldCancelWait bounds heldCancel's ask, so a server that doesn't answer holds

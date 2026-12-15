@@ -83,6 +83,20 @@ func WithRetryDeadline(ctx context.Context, deadline func() time.Time) context.C
 	return context.WithValue(ctx, retryDeadlineKey{}, deadline)
 }
 
+// leaseDeadline is the end of ctx's 429 budget (WithRetryDeadline) while it is
+// still ahead; zero with none, or one already past (a lapsed lease, or the
+// Bridge's clock ahead of the server's), which leaves the ordinary budget.
+func leaseDeadline(ctx context.Context) time.Time {
+	deadline, _ := ctx.Value(retryDeadlineKey{}).(func() time.Time)
+	if deadline == nil {
+		return time.Time{}
+	}
+	if until := deadline(); until.After(time.Now()) {
+		return until
+	}
+	return time.Time{}
+}
+
 // WithLastError keeps the last refusal's original message after retries.
 // Server-queued handlers use it to report their usual failure to the server.
 func WithLastError(ctx context.Context) context.Context {
@@ -133,17 +147,11 @@ func (b Backoff) Do(ctx context.Context, wait func(context.Context, time.Duratio
 			return err
 		}
 		if attempt == 1 && b.useLease {
-			if deadline, _ := ctx.Value(retryDeadlineKey{}).(func() time.Time); deadline != nil {
-				// A deadline already past (a lapsed lease, or the Bridge's clock
-				// ahead of the server's) leaves the ordinary budget.
-				if until = deadline(); until.After(time.Now()) {
-					var cancel context.CancelFunc
-					callCtx, cancel = context.WithDeadline(ctx, until)
-					defer cancel()
-					b.Tries = math.MaxInt
-				} else {
-					until = time.Time{}
-				}
+			if until = leaseDeadline(ctx); !until.IsZero() {
+				var cancel context.CancelFunc
+				callCtx, cancel = context.WithDeadline(ctx, until)
+				defer cancel()
+				b.Tries = math.MaxInt
 			}
 		}
 		delay, retry := b.Wait(busy, attempt)
@@ -152,9 +160,9 @@ func (b Backoff) Do(ctx context.Context, wait func(context.Context, time.Duratio
 		}
 		if !until.IsZero() && busy.RetryAfterSet {
 			delay = busy.RetryAfter // the lease bounds the wait, even for a Retry-After over Max
-		}
-		if !until.IsZero() && busy.RetryAfterSet && delay == 0 && attempt > 1 {
-			delay = zeroFloor
+			if delay == 0 && attempt > 1 {
+				delay = zeroFloor
+			}
 		}
 		if !busy.RetryAfterSet && delay > 0 {
 			delay = delay/2 + rand.N(delay-delay/2) //nolint:gosec // jitter only spreads retries
@@ -199,10 +207,8 @@ func RescanWait(ctx context.Context, err error, attempt int) time.Duration {
 		wait = max(wait, busy.RetryAfter)
 	}
 	wait = min(wait, rescanWaitMax)
-	if deadline, _ := ctx.Value(retryDeadlineKey{}).(func() time.Time); deadline != nil {
-		if left := time.Until(deadline()); left > 0 {
-			wait = min(wait, left)
-		}
+	if until := leaseDeadline(ctx); !until.IsZero() {
+		wait = min(wait, time.Until(until))
 	}
 	return wait
 }
