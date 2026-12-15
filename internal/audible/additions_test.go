@@ -774,3 +774,35 @@ func TestDownloadRecordsItsCompletion(t *testing.T) {
 		t.Fatalf("file = %q", got)
 	}
 }
+
+// A partial started with no length known (a validator alone) records the
+// length its 206 told once it ends whole, so a later 416 with no
+// Content-Range keeps it rather than downloading it again.
+func TestDownloadResumedRecordsItsSize(t *testing.T) {
+	calls := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.Header.Get("Range") == "bytes=4-" {
+			w.Header().Set("Content-Range", "bytes 4-7/8")
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write([]byte("load"))
+			return
+		}
+		w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+	}))
+	defer ts.Close()
+	dest := filepath.Join(t.TempDir(), "book.aaxc")
+	writePartial(t, dest, "down", &partialState{ETag: `"v1"`})
+	cl := testClient(t, ts.URL)
+	for range 2 {
+		if err := cl.Download(context.Background(), ts.URL+"/f", dest, DownloadOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if st, _ := readState(dest); !st.Complete || st.Size != 8 || calls != 2 {
+		t.Fatalf("state %+v after %d requests", st, calls)
+	}
+	if got, _ := os.ReadFile(dest); string(got) != "download" {
+		t.Fatalf("file = %q", got)
+	}
+}

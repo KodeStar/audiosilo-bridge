@@ -277,8 +277,9 @@ func (c *Client) Download(ctx context.Context, downloadURL, dest string, opts Do
 	}
 	if total >= 0 {
 		// Recorded best effort: without it a later 416 with no Content-Range
-		// downloads the file again.
-		st.Complete = true
+		// downloads the file again. The size too: a partial started with no
+		// length known (a validator alone) learned it from the 206.
+		st.Size, st.Complete = total, true
 		_ = writeState(dest, st)
 	}
 	return nil
