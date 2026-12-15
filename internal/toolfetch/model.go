@@ -125,7 +125,7 @@ func downloadModel(ctx context.Context, url, destPath string, minBytes int64, lo
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 30 * time.Minute}
+	client := &http.Client{Timeout: 30 * time.Minute, CheckRedirect: httpsRedirectsOnly}
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

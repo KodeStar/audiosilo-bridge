@@ -408,7 +408,9 @@ func fetchArchive(ctx context.Context, url, kind, wantSHA256, destDir string) er
 
 // httpsRedirectsOnly is the download client's redirect policy: the default cap
 // of 10, and never a hop to anything but https, so a pinned https URL can't be
-// sent to plain http (a BtbN asset carries no checksum).
+// sent to plain http (a BtbN asset carries no checksum; a whisper-cli asset and
+// the checksums.txt that vouches for it would move together). Every download
+// here uses it.
 func httpsRedirectsOnly(req *http.Request, via []*http.Request) error {
 	if err := requireHTTPS(req.URL.Redacted(), "redirect"); err != nil {
 		return err
