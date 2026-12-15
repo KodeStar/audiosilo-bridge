@@ -487,6 +487,8 @@ func TestFailedSignInAgainOnAnotherServerRemovesItsCopy(t *testing.T) {
 	if _, err := e.m.Map(t.Context(), e.srv, a.ID, mapping()); err != nil {
 		t.Fatal(err)
 	}
+	// Ended by the mapping itself, not by the retry's check below.
+	e.noPendingRemoval(t)
 	e.m.o.Now = func() time.Time { return time.Now().AddDate(1, 0, 0) }
 	e.retry()
 	if len(e.srv.deleted) != 1 {
@@ -709,8 +711,9 @@ func (s *mapInRetry) NextAudibleRemoval(ctx context.Context, pairing string, now
 }
 
 // A heartbeat that read an owed removal just before the account was mapped
-// onto the paired server sends no DELETE: it reads the removal again once its
-// mark is on, and the mapping's store write ended it.
+// onto the paired server sends no DELETE: it reads the removal and its account
+// again once its mark is on, and the mapping's store write ended the removal
+// (the account now mapped here would end it unsent too).
 func TestRetryReadsTheRemovalAgainUnderItsMark(t *testing.T) {
 	e := newEnv(t)
 	a := e.signIn(t)
