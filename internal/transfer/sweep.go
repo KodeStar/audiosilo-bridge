@@ -25,7 +25,7 @@ var stagedName = regexp.MustCompile("^" + regexp.QuoteMeta(tempPrefix) + "[0-9a-
 // bounded by mapping.LookTimeout, and one a hung mount holds ends the sweep
 // (every look after it would cost as much).
 func SweepStaged(ctx context.Context, mount string, cutoff time.Time, stillMapped func() bool, folders ...string) error {
-	root, err := fsutil.LookWithin("open staged sweep", mount, mapping.LookTimeout, os.OpenRoot)
+	root, err := openRootWithin(mount, mapping.LookTimeout)
 	if err != nil {
 		return err
 	}
@@ -90,6 +90,36 @@ func SweepStaged(ctx context.Context, mount string, cutoff time.Time, stillMappe
 		return nil
 	})
 	return errors.Join(append(failures, err)...)
+}
+
+// openRootWithin is os.OpenRoot(mount) bounded by d: an open a hung mount
+// holds past d is ErrStatTimeout, and the root it opens late is closed. Each
+// call opens a root of its own (not fsutil.LookWithin, which hands a look
+// still out to a later caller: two sweeps of one mount would share one root,
+// and the first to end would close it under the other).
+func openRootWithin(mount string, d time.Duration) (*os.Root, error) {
+	type opened struct {
+		root *os.Root
+		err  error
+	}
+	done := make(chan opened, 1)
+	go func() {
+		root, err := os.OpenRoot(mount)
+		done <- opened{root, err}
+	}()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case o := <-done:
+		return o.root, o.err
+	case <-t.C:
+		go func() {
+			if o := <-done; o.root != nil {
+				_ = o.root.Close()
+			}
+		}()
+		return nil, &fs.PathError{Op: "open staged sweep", Path: mount, Err: fsutil.ErrStatTimeout}
+	}
 }
 
 // boundedFS is a library's root as WalkDir reads it, each look bounded by

@@ -4380,7 +4380,8 @@ internal/
             recursively (bridge#157). Matches is sameAt for crash recovery. SweepStaged
             runs after a books mount passes a writable check, once per daily round
             (app's audibleSwept, cleared each round, bridge#157), each folder read and
-            stat bounded by mapping.LookTimeout (a hung mount ends the sweep). It visits
+            stat bounded by mapping.LookTimeout (a hung mount ends the sweep; the
+            root's open too, each sweep its own root: openRootWithin). It visits
             folders named by the staged and placement records the temp sweeps found
             (every round's, those since expired included).
             With no recorded folder it walks a library only if an Audible
