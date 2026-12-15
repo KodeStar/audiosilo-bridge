@@ -309,7 +309,11 @@ func makeParent(root *os.Root, dir string) ([]string, error) {
 		if !errors.Is(err, fs.ErrExist) {
 			return made, err
 		}
-		if st, serr := root.Stat(cur); serr != nil || !st.IsDir() {
+		st, serr := root.Stat(cur)
+		if serr != nil {
+			return made, serr // the share's own error (EIO, EACCES), not "not a folder"
+		}
+		if !st.IsDir() {
 			return made, &fs.PathError{Op: "mkdir", Path: cur, Err: syscall.ENOTDIR}
 		}
 	}

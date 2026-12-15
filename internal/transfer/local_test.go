@@ -567,3 +567,26 @@ func TestPlaceFailureRemovesTheFoldersItMade(t *testing.T) {
 		})
 	}
 }
+
+// Two sweeps of one mount each open a root of their own (openRootWithin, not
+// a shared look): the first to end and close its root never closes the
+// other's under its walk.
+func TestSweepRootIsItsOwn(t *testing.T) {
+	mount := t.TempDir()
+	first, err := openRootWithin(mount, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := openRootWithin(mount, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = second.Close() }()
+	if first == second {
+		t.Fatal("two sweeps share one root")
+	}
+	_ = first.Close()
+	if _, err := second.Stat("."); err != nil {
+		t.Fatalf("the second sweep's root after the first closed its own: %v", err)
+	}
+}
