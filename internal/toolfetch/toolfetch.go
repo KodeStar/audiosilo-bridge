@@ -410,8 +410,8 @@ func fetchArchive(ctx context.Context, url, kind, wantSHA256, destDir string) er
 // of 10, and never a hop to anything but https, so a pinned https URL can't be
 // sent to plain http (a BtbN asset carries no checksum).
 func httpsRedirectsOnly(req *http.Request, via []*http.Request) error {
-	if req.URL.Scheme != "https" {
-		return fmt.Errorf("redirect to %s refused: not https", req.URL.Redacted())
+	if err := requireHTTPS(req.URL.Redacted(), "redirect"); err != nil {
+		return err
 	}
 	if len(via) >= 10 {
 		return errors.New("stopped after 10 redirects")

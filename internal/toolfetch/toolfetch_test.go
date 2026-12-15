@@ -612,7 +612,7 @@ func TestFetchArchiveRefusesAnHTTPRedirect(t *testing.T) {
 	}))
 	defer hop.Close()
 	dir := t.TempDir()
-	if err := fetchArchive(t.Context(), hop.URL+"/ffprobe.zip", "zip", "", dir); err == nil || !strings.Contains(err.Error(), "not https") {
+	if err := fetchArchive(t.Context(), hop.URL+"/ffprobe.zip", "zip", "", dir); err == nil || !strings.Contains(err.Error(), "must be https") {
 		t.Fatalf("a redirect to http: %v, want refused", err)
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
