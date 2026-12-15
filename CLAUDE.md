@@ -451,7 +451,8 @@ retried on the heartbeat), `audible.poll`
 (`audiblejob`, light lane: so the heartbeat's features gain `audible`), the link's
 Audible routes, and the optional `audible` setup item. The server's Audible routes
 are not behind the console's module toggle (the podcasts precedent): the page
-signs in either way and says the module must be on for the server to poll. Nothing
+signs in either way and, when the server's capabilities report the module off,
+says it must be on for the server to poll (bridge#158). Nothing
 downloads yet (4b), and places don't sync yet (4c).
 
 **Phase 4b (Audible acquisition):** `audible.import` (`audiblejob/import.go`,
