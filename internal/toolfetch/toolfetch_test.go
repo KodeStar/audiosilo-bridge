@@ -5,6 +5,8 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -152,7 +154,7 @@ func TestExtractZip(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	if err := extractZip(&buf, dir); err != nil {
+	if err := extractZip(&buf, "", dir); err != nil {
 		t.Fatalf("extractZip: %v", err)
 	}
 
@@ -200,7 +202,7 @@ func TestExtractZipSlipNeutralized(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	if err := extractZip(&buf, dir); err != nil {
+	if err := extractZip(&buf, "", dir); err != nil {
 		t.Fatalf("extractZip: %v", err)
 	}
 	// The tool binaries exist only inside destDir; nothing escaped to a parent.
@@ -233,7 +235,7 @@ func TestExtractZipOversizeRejected(t *testing.T) {
 	if err := zw.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := extractZip(&buf, t.TempDir()); err == nil {
+	if err := extractZip(&buf, "", t.TempDir()); err == nil {
 		t.Error("extractZip accepted an archive over the cap")
 	}
 }
@@ -323,7 +325,7 @@ func TestFetchArchiveTarXzOversizeRejected(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if err := fetchArchive(context.Background(), srv.URL, "tar.xz", t.TempDir()); err == nil {
+	if err := fetchArchive(context.Background(), srv.URL, "tar.xz", "", t.TempDir()); err == nil {
 		t.Error("fetchArchive accepted an over-cap tar.xz download")
 	}
 }
@@ -528,5 +530,121 @@ func TestWhisperSelfCheckBusyIsNotAFallback(t *testing.T) {
 	err = whisperSelfCheck(context.Background(), p, discard())
 	if !errors.Is(err, syscall.ETXTBSY) || errors.Is(err, errWhisperSelfCheck) {
 		t.Fatalf("self-check of a busy whisper-cli = %v, want ETXTBSY and not errWhisperSelfCheck", err)
+	}
+}
+
+// macOS fetches a native release build per architecture from Martin Riedl's
+// build server, each tool's zip pinned by its SHA-256 (bridge#187: evermeet.cx's
+// download API answers 410, and its build was x86_64 only).
+func TestSpecForMacPins(t *testing.T) {
+	t.Parallel()
+	for _, arch := range []string{"amd64", "arm64"} {
+		s, ok := specFor("darwin", arch)
+		if !ok || s.combinedURL != "" {
+			t.Fatalf("specFor(darwin/%s) = %+v, %t; want per-tool zips", arch, s, ok)
+		}
+		for _, u := range []struct{ url, tool, sum string }{{s.ffmpegURL, "ffmpeg", s.ffmpegSHA256}, {s.ffprobeURL, "ffprobe", s.ffprobeSHA256}} {
+			if !strings.HasPrefix(u.url, macBuilds+arch+"/") || !strings.Contains(u.url, "_8.1.") || !strings.HasSuffix(u.url, "/"+u.tool+".zip") {
+				t.Errorf("darwin/%s %s URL = %s, want the pinned native 8.1 build", arch, u.tool, u.url)
+			}
+			if b, err := hex.DecodeString(u.sum); err != nil || len(b) != sha256.Size {
+				t.Errorf("darwin/%s %s pin = %q, want a SHA-256", arch, u.tool, u.sum)
+			}
+		}
+	}
+	if !strings.HasPrefix(macBuilds, "https://") {
+		t.Fatalf("macBuilds = %s, want https", macBuilds)
+	}
+}
+
+// zipOf is a zip holding files (name -> body).
+func zipOf(t *testing.T, files map[string]string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for name, body := range files {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+// A pinned zip extracts only when its SHA-256 matches (allowed); one that
+// differs writes nothing (denied).
+func TestExtractZipChecksItsPin(t *testing.T) {
+	t.Parallel()
+	zipped := zipOf(t, map[string]string{binName("ffprobe"): "FFPROBE"})
+	sum := sha256.Sum256(zipped)
+	other := sha256.Sum256([]byte("another build"))
+	refused := t.TempDir()
+	if err := extractZip(bytes.NewReader(zipped), hex.EncodeToString(other[:]), refused); err == nil {
+		t.Fatal("a zip that differs from its pin was extracted")
+	}
+	if entries, _ := os.ReadDir(refused); len(entries) != 0 {
+		t.Fatalf("a refused zip wrote %d files", len(entries))
+	}
+	dir := t.TempDir()
+	if err := extractZip(bytes.NewReader(zipped), hex.EncodeToString(sum[:]), dir); err != nil {
+		t.Fatalf("a zip matching its pin: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, binName("ffprobe"))); err != nil || string(got) != "FFPROBE" {
+		t.Fatalf("extracted ffprobe = %q, %v", got, err)
+	}
+}
+
+// A download follows redirects only to https: a hop to plain http is refused
+// and nothing is extracted (denied), while an https hop is followed (allowed).
+func TestFetchArchiveRefusesAnHTTPRedirect(t *testing.T) {
+	t.Parallel()
+	zipped := zipOf(t, map[string]string{binName("ffprobe"): "FFPROBE"})
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(zipped) }))
+	defer plain.Close()
+	hop := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+"/ffprobe.zip", http.StatusFound)
+	}))
+	defer hop.Close()
+	dir := t.TempDir()
+	if err := fetchArchive(t.Context(), hop.URL+"/ffprobe.zip", "zip", "", dir); err == nil || !strings.Contains(err.Error(), "not https") {
+		t.Fatalf("a redirect to http: %v, want refused", err)
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("a refused redirect wrote %d files", len(entries))
+	}
+	next, err := http.NewRequest(http.MethodGet, "https://example.com/ffprobe.zip", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := httpsRedirectsOnly(next, make([]*http.Request, 9)); err != nil {
+		t.Fatalf("an https redirect: %v", err)
+	}
+	if err := httpsRedirectsOnly(next, make([]*http.Request, 10)); err == nil {
+		t.Fatal("an eleventh redirect was followed")
+	}
+}
+
+// A pinned download that doesn't match its pin installs no tool: ensure's
+// download fails and nothing is cached.
+func TestDownloadRefusesAMismatchedPin(t *testing.T) {
+	t.Parallel()
+	zipped := zipOf(t, map[string]string{binName("ffmpeg"): "FFMPEG"})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(zipped) }))
+	defer srv.Close()
+	other := sha256.Sum256([]byte("another build"))
+	s := spec{ffmpegURL: srv.URL + "/ffmpeg.zip", ffmpegSHA256: hex.EncodeToString(other[:]),
+		ffprobeURL: srv.URL + "/ffprobe.zip", ffprobeSHA256: hex.EncodeToString(other[:])}
+	dir := t.TempDir()
+	if err := download(t.Context(), s, dir); err == nil || !strings.Contains(err.Error(), "pinned") {
+		t.Fatalf("a download that differs from its pin: %v, want refused", err)
+	}
+	if fm, fp := cached(dir); fm != "" || fp != "" {
+		t.Fatalf("cached after a refused pin: %q %q", fm, fp)
 	}
 }

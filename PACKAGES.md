@@ -138,7 +138,11 @@ internal/
             tools.auto_download and confined to <data>/tools: ffmpeg/ffprobe static
             builds (explicit path -> next to the binary -> $PATH -> HTTPS download,
             in-process extraction w/ per-entry name sanitization, -version
-            self-check; ported from audiosilo-server); the whisper-cli release
+            self-check; ported from audiosilo-server; Linux and Windows BtbN's
+            master build, macOS (bridge#187, the server's server#697) Martin Riedl's
+            native 8.1.2 build per arch, each zip SHA-256 pinned (macSpec, the
+            server's pins: move both together), any download's redirect to plain
+            http refused; the images use Debian's apt ffmpeg); the whisper-cli release
             binaries (EnsureWhisperCLI uses the platform and device to select an asset
             from this repository's WhisperCLIReleaseTag, sha256 verified against the release's
             checksums.txt, temp-dir extraction under a hard size budget, --help
