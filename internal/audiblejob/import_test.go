@@ -1329,7 +1329,8 @@ func TestImporterSweepKeepsTheRunningImports(t *testing.T) {
 	write("acct0001-B0FAKE0001.aaxc.part", old)
 	write("acct0001-B0FAKE0001.aaxc.part.state", old)
 	write("acct0001-B0FAKE0001.m4b.decrypting", time.Second)
-	write("acct0001-B0FAKE0002.aaxc.part", old) // abandoned
+	write(".acct0001-B0FAKE0001.placed.json.tmp-123", time.Second) // an atomic write under way
+	write("acct0001-B0FAKE0002.aaxc.part", old)                    // abandoned
 	end := h.begin("acct0001", "B0FAKE0001")
 	if _, err := h.Sweep(now, "srv1"); err != nil {
 		t.Fatal(err)
@@ -1342,7 +1343,7 @@ func TestImporterSweepKeepsTheRunningImports(t *testing.T) {
 		}
 		return strings.Join(names, ",")
 	}
-	if got := left(); got != "acct0001-B0FAKE0001.aaxc.part,acct0001-B0FAKE0001.aaxc.part.state,acct0001-B0FAKE0001.m4b.decrypting" {
+	if got := left(); got != ".acct0001-B0FAKE0001.placed.json.tmp-123,acct0001-B0FAKE0001.aaxc.part,acct0001-B0FAKE0001.aaxc.part.state,acct0001-B0FAKE0001.m4b.decrypting" {
 		t.Fatalf("left %s, want the running import's files only", got)
 	}
 	end()

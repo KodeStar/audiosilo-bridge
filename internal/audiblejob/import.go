@@ -1699,7 +1699,9 @@ func sweepTmp(dir string, now time.Time, server string, active map[string]int) (
 	keep := map[string]bool{}
 	inspect := func(file string, e fs.DirEntry) {
 		name := e.Name()
-		if base, _, _ := strings.Cut(name, "."); active[base] > 0 {
+		// An atomic write's temp is dot-prefixed (".<base>.ready.m4b.json.tmp-N",
+		// fsutil.WriteFileAtomic): its import's too.
+		if base, _, _ := strings.Cut(strings.TrimPrefix(name, "."), "."); active[base] > 0 {
 			keep[name] = true
 		}
 		marker, part, ready := strings.HasSuffix(name, placedSuffix), strings.HasSuffix(name, ".aaxc.part"), strings.HasSuffix(name, readySuffix)

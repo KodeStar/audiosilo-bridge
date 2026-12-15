@@ -3956,8 +3956,8 @@ internal/
             try again. The result removes it. sweepTmp keeps only
             *.aaxc.part younger than 7 days (PartialMaxAge) with their state, and
             markers and *.ready.m4b (with their .json) as young (decision 6), and
-            every file of an import running now (its <account>-<asin> base, Run's
-            begin..end); Importer.Sweep runs it under activeMu, which an import
+            every file of an import running now (its <account>-<asin> base, an
+            atomic write's dot-prefixed temp included, Run's begin..end); Importer.Sweep runs it under activeMu, which an import
             starting meanwhile waits for. The app runs it at start and daily
             (bridge#157: it ran only at start-up). Deps: audibleacct (types), audible,
             fsutil, importjob, jobs, link, mapping, placement, source, store,
