@@ -123,7 +123,7 @@ func (c *Client) once(ctx context.Context, in Request) (*Response, error) {
 		return out, nil
 	}
 	if resp.StatusCode != 200 {
-		return nil, StatusError("feed", resp.StatusCode, retryAfterSeconds(resp.Header.Get("Retry-After"), time.Now()))
+		return nil, StatusError("feed", resp.StatusCode, retryAfterSeconds(resp.Header))
 	}
 	if resp.ContentLength > in.MaxBytes {
 		return nil, &Error{Code: "too_large", Message: "The response exceeds the size limit."}
@@ -244,9 +244,11 @@ func header(s string) string {
 	return s
 }
 
-// retryAfterSeconds is the feed's whole-second delay. Unreadable headers give no wait.
-func retryAfterSeconds(value string, now time.Time) int {
-	wait, _ := timeutil.RetryAfter(value, now, timeutil.Feed)
+// retryAfterSeconds is the whole-second delay an answer's Retry-After asks
+// for (an HTTP date read against the answer's Date). Unreadable headers give
+// no wait.
+func retryAfterSeconds(h http.Header) int {
+	wait, _ := timeutil.RetryAfter(h.Get("Retry-After"), timeutil.AnswerTime(h))
 	return int(wait / time.Second)
 }
 

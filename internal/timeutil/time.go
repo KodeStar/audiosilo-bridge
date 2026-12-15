@@ -26,42 +26,34 @@ func SleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// RetryAfterSource selects the header syntax a client accepts.
-type RetryAfterSource int
-
-const (
-	// Server accepts unsigned decimal digits, including values larger than an int.
-	Server RetryAfterSource = iota
-	// Audible accepts nonnegative values that fit in an int, including a leading +.
-	Audible
-	// Feed accepts seconds like Audible. It reads dates as received, in whole seconds.
-	Feed
-)
-
-// RetryAfter reads delay seconds or an HTTP date, capped at one day.
-// An explicit zero and a past date are both valid requests to retry immediately.
-func RetryAfter(value string, now time.Time, source RetryAfterSource) (time.Duration, bool) {
+// RetryAfter reads a Retry-After value (RFC 9110 section 10.2.3): delay
+// seconds (one or more ASCII digits, nothing else; a number too large for any
+// wait saturates) or an HTTP date, measured from now (AnswerTime: the answer's
+// own Date, so a date is read on the clock that wrote it). Either is capped at
+// one day. An explicit zero and a past date both ask for a retry at once; a
+// sign, a fraction or anything else unreadable is no value (false).
+func RetryAfter(value string, now time.Time) (time.Duration, bool) {
 	const limit = 24 * time.Hour
 	trimmed := strings.TrimSpace(value)
-	if source == Server {
-		if trimmed != "" && strings.Trim(trimmed, "0123456789") == "" {
-			// ParseUint saturates on overflow. Clamp before multiplying.
-			n, _ := strconv.ParseUint(trimmed, 10, 64)
-			return time.Duration(min(n, uint64(limit/time.Second))) * time.Second, true
-		}
-	} else if n, err := strconv.Atoi(trimmed); err == nil && n >= 0 {
-		return time.Duration(min(n, int(limit/time.Second))) * time.Second, true
+	if trimmed != "" && strings.Trim(trimmed, "0123456789") == "" {
+		// ParseUint saturates on overflow. Clamp before multiplying.
+		n, _ := strconv.ParseUint(trimmed, 10, 64)
+		return time.Duration(min(n, uint64(limit/time.Second))) * time.Second, true
 	}
-	if source != Feed {
-		value = trimmed
-	}
-	date, err := http.ParseTime(value)
+	date, err := http.ParseTime(trimmed)
 	if err != nil {
 		return 0, false
 	}
-	delay := min(max(date.Sub(now), 0), limit)
-	if source == Feed {
-		delay = delay.Truncate(time.Second)
+	return min(max(date.Sub(now), 0), limit), true
+}
+
+// AnswerTime is the time an HTTP answer was made by its own clock (its Date
+// header), else time.Now(): the reference an HTTP-date Retry-After in the
+// same answer is measured from, so a clock skew between the two hosts does
+// not stretch or shrink the wait.
+func AnswerTime(h http.Header) time.Time {
+	if date, err := http.ParseTime(h.Get("Date")); err == nil {
+		return date
 	}
-	return delay, true
+	return time.Now()
 }

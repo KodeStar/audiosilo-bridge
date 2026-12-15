@@ -27,6 +27,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/kodestar/audiosilo-bridge/internal/source"
 	"github.com/kodestar/audiosilo-server/pkg/match"
 )
 
@@ -189,7 +190,7 @@ const maxTitleVolume = 100
 // first (an explicit column, always trusted), else a bare trailing number in the
 // title, else a "Book N"-style marker in it.
 func claimedVolume(id BookIdentity) volumeClaim {
-	if v, ok := parseFloatSeq(id.SeriesPos); ok {
+	if v, ok := source.ParsePosition(id.SeriesPos); ok {
 		return volumeClaim{value: v, ok: true}
 	}
 	title := id.title()
@@ -200,7 +201,7 @@ func claimedVolume(id BookIdentity) volumeClaim {
 		if m == nil {
 			continue
 		}
-		v, ok := parseFloatSeq(m[1])
+		v, ok := source.ParsePosition(m[1])
 		if ok && v <= maxTitleVolume {
 			return volumeClaim{value: v, ok: true, inTitle: true}
 		}

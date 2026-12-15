@@ -262,10 +262,15 @@ func TestAudibleWireMirror(t *testing.T) {
 
 // A 429 carries its Retry-After (seconds or an HTTP date) on the APIError, so
 // a caller can distinguish an explicit zero wait from a missing/invalid header.
+// A date is read against the answer's own Date, so a server clock an hour
+// off the Bridge's still asks for the wait it means (bridge#156).
 func TestRateLimitedRetryAfter(t *testing.T) {
 	t.Parallel()
-	var retryAfter string
+	var retryAfter, date string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if date != "" {
+			w.Header().Set("Date", date)
+		}
 		if retryAfter != "" {
 			w.Header().Set("Retry-After", retryAfter)
 		}
@@ -275,24 +280,28 @@ func TestRateLimitedRetryAfter(t *testing.T) {
 	defer server.Close()
 	c := newTestClient(t, server, "tok", "0.9.0")
 	c.wait = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+	skewed := func(d time.Duration) string { return time.Now().Add(d).UTC().Format(http.TimeFormat) }
 	for _, tc := range []struct {
 		header   string
 		min, max time.Duration
 		provided bool
+		date     string
 	}{
-		{"7", 7 * time.Second, 7 * time.Second, true},
-		{"0", 0, 0, true},
-		{"", 0, 0, false},
-		{"soon", 0, 0, false},
-		{"-3", 0, 0, false},
-		{"+3", 0, 0, false},
-		{"987654321012345678901234567890", 24 * time.Hour, 24 * time.Hour, true},
-		{"99999999999999", 24 * time.Hour, 24 * time.Hour, true},
-		{time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat), 80 * time.Second, 90 * time.Second, true},
-		{time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat), 0, 0, true},
-		{time.Now().AddDate(1, 0, 0).UTC().Format(http.TimeFormat), 24 * time.Hour, 24 * time.Hour, true},
+		{"7", 7 * time.Second, 7 * time.Second, true, ""},
+		{"0", 0, 0, true, ""},
+		{"", 0, 0, false, ""},
+		{"soon", 0, 0, false, ""},
+		{"-3", 0, 0, false, ""},
+		{"+3", 0, 0, false, ""},
+		{"987654321012345678901234567890", 24 * time.Hour, 24 * time.Hour, true, ""},
+		{"99999999999999", 24 * time.Hour, 24 * time.Hour, true, ""},
+		{time.Now().Add(90 * time.Second).UTC().Format(http.TimeFormat), 80 * time.Second, 90 * time.Second, true, ""},
+		{time.Now().Add(-time.Hour).UTC().Format(http.TimeFormat), 0, 0, true, ""},
+		{time.Now().AddDate(1, 0, 0).UTC().Format(http.TimeFormat), 24 * time.Hour, 24 * time.Hour, true, ""},
+		{skewed(time.Hour + time.Minute), time.Minute, time.Minute, true, skewed(time.Hour)},
+		{skewed(-time.Hour + time.Minute), time.Minute, time.Minute, true, skewed(-time.Hour)},
 	} {
-		retryAfter = tc.header
+		retryAfter, date = tc.header, tc.date
 		err := c.Enrich(context.Background(), 1, "A/One", "B000000001")
 		var apiErr *APIError
 		if !errors.As(err, &apiErr) || apiErr.Status != http.StatusTooManyRequests {

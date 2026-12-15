@@ -816,7 +816,7 @@ func (c *Client) attempt(ctx context.Context, method string, u *url.URL, payload
 	err = answerError(resp.StatusCode, raw)
 	var ae *APIError
 	if errors.As(err, &ae) {
-		ae.RetryAfter, ae.RetryAfterSet = timeutil.RetryAfter(resp.Header.Get("Retry-After"), time.Now(), timeutil.Server)
+		ae.RetryAfter, ae.RetryAfterSet = timeutil.RetryAfter(resp.Header.Get("Retry-After"), timeutil.AnswerTime(resp.Header))
 	}
 	return resp.StatusCode, err
 }

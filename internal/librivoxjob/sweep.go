@@ -250,7 +250,7 @@ func (h *Handler) sweepStrays(now time.Time, held map[key]bool) {
 		if !ok {
 			continue
 		}
-		for _, s := range transfer.StagedProjects(mount, h.o.strayWalkMax) {
+		for _, s := range stagedProjects(mount, h.o.strayWalkMax) {
 			if !h.sweepStray(mount, ls.LibraryID, s, now, held) {
 				break
 			}
@@ -281,7 +281,7 @@ const strayWorkWait = time.Minute
 // rather than failing as already running after awaitPolls (bridge#71). Only a
 // removal already under way as the wait ended may still land; a fetch never
 // places a book missing a section (sweep looks again).
-func (h *Handler) sweepStray(mount string, lib int64, s transfer.StagedProject, now time.Time, held map[key]bool) (answered bool) {
+func (h *Handler) sweepStray(mount string, lib int64, s stagedProject, now time.Time, held map[key]bool) (answered bool) {
 	if !h.beginProject(s.ID) {
 		return true
 	}

@@ -737,8 +737,8 @@ func (h *Handler) prepare(f *fetch) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	rel, err := transfer.PrepareProjectDir(root, f.staging())
-	if errors.Is(err, transfer.ErrStagingDir) {
+	rel, err := prepareProjectDir(root, f.staging())
+	if errors.Is(err, errStagingDir) {
 		return fail(CodeNotWritable, "The Bridge can't use %s in the library as its staging folder.", rel)
 	}
 	if err != nil {

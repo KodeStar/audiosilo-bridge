@@ -715,7 +715,7 @@ func (c *Client) searchMatch(ctx context.Context, id BookIdentity) (Coverage, bo
 		return c.searchCoverage(ctx, v), true
 	}
 
-	seq, hasSeq := parseFloatSeq(id.SeriesPos)
+	seq, hasSeq := source.ParsePosition(id.SeriesPos)
 	claim := claimedVolume(id)
 	v := searchVal{}
 	for _, step := range searchLadder(id) {
@@ -776,7 +776,7 @@ func contradictsVolume(card WorkSearchResult, claim volumeClaim, numberDropped b
 		return false
 	}
 	if card.Series != nil {
-		if pos, ok := parseFloatSeq(card.Series.Position); ok {
+		if pos, ok := source.ParsePosition(card.Series.Position); ok {
 			return pos-claim.value > 0.001 || claim.value-pos > 0.001
 		}
 	}
@@ -809,7 +809,7 @@ func cardBooks(cards []WorkSearchResult) []match.Book {
 		}
 		if card.Series != nil {
 			b.Series = card.Series.Name
-			idx, _ := parseFloatSeq(card.Series.Position)
+			idx, _ := source.ParsePosition(card.Series.Position)
 			b.SeriesIndex = idx
 		}
 		books[i] = b
@@ -889,14 +889,4 @@ func firstNonEmpty(ss []string) string {
 		}
 	}
 	return ""
-}
-
-// parseFloatSeq parses a series position to (value, ok). An omnibus range or a
-// non-numeric position yields ok=false so a fuzzy match never asserts a false
-// sequence.
-func parseFloatSeq(s string) (float64, bool) {
-	if strings.Contains(s, "-") {
-		return 0, false
-	}
-	return source.ParsePosition(s)
 }

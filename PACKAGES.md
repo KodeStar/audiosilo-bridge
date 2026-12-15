@@ -168,11 +168,15 @@ internal/
             link.Wait is it. It checks cancellation first, even for a zero or
             negative delay, so an ended context never loses a race to an
             expired timer.
-            RetryAfter reads seconds or an HTTP date and caps either at 24 h.
-            The server link accepts digits only and caps oversized digit strings.
-            Audible and feed requests also accept a leading plus and require
-            seconds to fit an int. Feed dates are read as received in whole
-            seconds. Each client sets its own limit on how long to wait.
+            RetryAfter is the one Retry-After parser (RFC 9110, bridge#161):
+            delay seconds as 1*DIGIT (an oversized number saturates; no sign,
+            fraction or other spelling) or an HTTP date, either capped at 24 h.
+            AnswerTime is the reference a date is read against: the answer's
+            own Date header, else the Bridge's now, so a clock skew between
+            the hosts doesn't change the wait. The server link, the Audible
+            client and the feed fetches all use both; the feed rounds the wait
+            down to whole seconds. Each client sets its own limit on how long
+            to wait.
   fsutil/   small filesystem helpers shared by the engine and the writers
             (WriteFileAtomic, ...). Phase 4b: install*.go (moved from podcast)
             InstallNoReplace(root, temp, name, link): an exclusive hard link (it
@@ -2292,7 +2296,8 @@ internal/
             cancel was asked), ErrNoHeartbeat,
             ErrNoBook, ErrNotIndexable (a rescan's 404 not_indexable), else *APIError. HTML proxy pages never become error messages.
             RetryAfter carries a 429's
-            Retry-After as read by timeutil.RetryAfter, capped at a day; RetryAfterSet
+            Retry-After as read by timeutil.RetryAfter (a date against the
+            answer's Date, timeutil.AnswerTime), capped at a day; RetryAfterSet
             distinguishes a valid zero wait from a missing or invalid header;
             Transient is the status rule a retry goes by: a 5xx, a 408 or a 429
             may be answered differently if asked again, any other status not
@@ -4319,7 +4324,7 @@ internal/
             isn't; the time is forgotten once a
             check finds the library mapped again, writable or not, the state
             keeping its age); once a
-            day (strayWalkEvery) sweepStrays calls transfer.StagedProjects in each checked writable
+            day (strayWalkEvery) sweepStrays calls stagedProjects (project_dirs.go) in each checked writable
             books library's root and author folders (each folder read bounded,
             fsutil.ReadDirWithin, the author folders' reads together by
             strayWalkTime, 2 min, in a random order each walk) for folders named exactly
@@ -4370,7 +4375,10 @@ internal/
             the Source/Acquirer interfaces and the manager's Key went in Phase 4b;
             the manager's folder walk, probe and OpenAudible reader were not
             imported). ParsePosition reads a single number for Audible listings,
-            importjob matching and metaops' series positions. importjob.rangeStart reads ranges.
+            importjob matching and metaops' series positions: a plain decimal
+            only (digits, at most one fraction, spaces around it ignored), never
+            ParseFloat's sign, exponent, hex, underscores, NaN or Inf (bridge#161).
+            importjob.rangeStart reads ranges.
   transfer/ Local only (SFTP and Index were not kept): CleanRel (mapping.SafeJoin's
             rules, no empty path, no hidden (dot) segment anywhere: the server
             never indexes one), OnDisk(fsys, rel) over a LibraryFS
@@ -4394,7 +4402,7 @@ internal/
             default ACL, or the link fails (EXDEV, no links, EPERM, EACCES): a copy
             then, its free space checked. BeforeInstall runs between the staging
             and the install. A failed or cancelled Place removes the folders it
-            created (makeParent's list) that are still empty, innermost first, never
+            created (MakeParent's list) that are still empty, innermost first, never
             recursively (bridge#157). Matches is sameAt for crash recovery. SweepStaged
             runs after a books mount passes a writable check, once per daily round
             (app's audibleSwept, cleared each round, bridge#157), each folder read and
@@ -4413,9 +4421,9 @@ internal/
             recheck after reclaiming it (mapping.WritableAt's rule).
             PrivateDir names their files, creates the private directory and
             runs each job's sweep policy. Both use the seven-day StagingMaxAge.
-            PrepareProjectDir and Local.Place create library parents through
-            the open root. StagedProjects finds LibriVox project directories
-            for the fetch handler's ownership checks before removal.
+            MakeParent creates library parents through the open root, for
+            Local.Place and librivoxjob's staging folder (its project_dirs.go,
+            moved there from here, bridge#161: LibriVox-only).
             Deps: fsutil, jobs, link, mapping, progress.
   progress/ throttled byte-progress Reader (1 MiB) for the download; the
             transfer copies in EmitEvery steps for the same cadence.
