@@ -940,6 +940,7 @@ func (h *Importer) finish(ctx context.Context, rep *jobs.Reporter, srv ImportSer
 
 	h.recordBook(library, bookPath)
 	enrich, joined := in.joins[bookPath]
+	verdictUnknown := false
 	switch {
 	case !joined:
 		// A rescan joins a disc at its parent only beside another disc (one
@@ -962,7 +963,7 @@ func (h *Importer) finish(ctx context.Context, rep *jobs.Reporter, srv ImportSer
 		case err != nil:
 			h.o.Log.Warn("audible: reading the title's verdict before enriching a joined book failed: the book is placed without its ASIN",
 				"account", account, "asin", asin, "library", libraryID, "path", bookPath, "err", err)
-			enrich = false
+			enrich, verdictUnknown = false, true
 		default:
 			enrich = !rejected[asin]
 		}
@@ -973,7 +974,7 @@ func (h *Importer) finish(ctx context.Context, rep *jobs.Reporter, srv ImportSer
 		if enriched, err = h.enrichPlaced(ctx, rep, srv, account, libraryID, bookPath, asin); err != nil {
 			return nil, err
 		}
-	} else {
+	} else if !verdictUnknown { // that one is logged above
 		h.o.Log.Info("audible: the imported file joined a book that isn't the title: its ASIN isn't added",
 			"account", account, "asin", asin, "library", libraryID, "path", bookPath)
 	}
