@@ -225,13 +225,21 @@ func (b *Bridge) Audible(ctx context.Context) api.AudibleAccounts {
 		return out
 	}
 	// The Accounts tab's GET answers inside the page's write timeout (it takes
-	// no slowAnswer): a long 429 is said, not waited out.
-	if info, err := cl.Prompt().ServerInfo(ctx); err == nil {
-		out.AudibleModule = info.Capabilities.Audible
-	} else {
-		b.log.Debug("audible: reading the server's module flag failed", "err", err)
-	}
+	// no slowAnswer): a long 429 is said, not waited out. The module flag is
+	// read beside the people, so a server that doesn't answer costs one
+	// request's timeout, not two in a row.
+	module := make(chan *bool, 1)
+	go func() {
+		info, err := cl.Prompt().ServerInfo(ctx)
+		if err != nil {
+			b.log.Debug("audible: reading the server's module flag failed", "err", err)
+			module <- nil
+			return
+		}
+		module <- info.Capabilities.Audible
+	}()
 	users, err := cl.Prompt().Users(ctx)
+	out.AudibleModule = <-module
 	if err != nil {
 		out.UsersError = "the server's people couldn't be read: " + err.Error()
 		return out
