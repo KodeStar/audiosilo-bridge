@@ -276,6 +276,18 @@ func (b *Bridge) FinishAudibleSignIn(ctx context.Context, f api.AudibleFinish) e
 		return err
 	}
 	_, err = b.audible.Finish(ctx, b.audibleServer(), audibleacct.Finish{Login: f.Login, RedirectURL: f.RedirectURL, Mapping: mp})
+	return finishError(err)
+}
+
+// finishError is audibleError for a sign-in's finish. A finish spends its
+// sign-in whatever it answers (audibleacct.Finish undoes one the server
+// refused), so the server's 429 says to open the Amazon sign-in again once
+// its wait is over, not to finish this one again (bridge#156).
+func finishError(err error) error {
+	if limited, ok := link.RateLimited(err); ok {
+		return api.Errorf(api.ErrRefused, "The server is limiting the Bridge's requests, so the sign-in didn't finish. "+
+			"Open the Amazon sign-in again %s.", retryWhen(limited))
+	}
 	return audibleError(err)
 }
 

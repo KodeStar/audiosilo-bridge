@@ -319,6 +319,26 @@ func TestAudibleUsersError(t *testing.T) {
 	}
 }
 
+// A sign-in's finish the server limited is spent, so its line says to open
+// the Amazon sign-in again after the wait, not to finish it again; any other
+// failure reads as an account's (audibleError).
+func TestAudibleFinishError(t *testing.T) {
+	t.Parallel()
+	limited := fmt.Errorf("the server is still rate limiting the Bridge (attempt 3): %w",
+		&link.APIError{Status: http.StatusTooManyRequests, RetryAfter: 30 * time.Second, RetryAfterSet: true})
+	got := finishError(limited)
+	if want := "The server is limiting the Bridge's requests, so the sign-in didn't finish. Open the Amazon sign-in again in 30 seconds."; !errors.Is(got, api.ErrRefused) || got.Error() != want {
+		t.Errorf("finishError(429) = %v, want %q", got, want)
+	}
+	refused := &link.APIError{Status: http.StatusNotFound, Code: "unknown_user", Message: "no such user"}
+	if got := finishError(refused); !errors.Is(got, api.ErrRefused) || !strings.Contains(got.Error(), "the server refused the account: no such user") {
+		t.Errorf("finishError(404) = %v", got)
+	}
+	if finishError(nil) != nil {
+		t.Error("nil is an error")
+	}
+}
+
 // A heartbeat the server answered sends a pending Audible removal, only on
 // the pairing that recorded it (an unpair and a pairing again with the same
 // server drop it); one the server failed sends nothing and keeps it.

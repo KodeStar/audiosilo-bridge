@@ -2345,7 +2345,9 @@ internal/
             Retry-After (a pairing lockout's) at once, inside the page's 60 s
             write timeout. The pairing page shows when to try again (a minute
             with no valid Retry-After), and so does the Accounts tab for a 429
-            on its people read or an account's map (app.retryWhen, bridge#156).
+            on its people read or an account's map (app.retryWhen, bridge#156);
+            a sign-in's finish says to open the Amazon sign-in again after the
+            wait (app.finishError: a finish spends its sign-in).
             Backoff.Wait also supplies the mapping check's hold duration.
             A 2xx it can't use (not the JSON expected, a pairing with no token)
             is ErrUnusableAnswer (bridge#28), worded as its cause, which the
