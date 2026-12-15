@@ -1167,7 +1167,7 @@ func TestImportStopKeepsThePartial(t *testing.T) {
 		t.Fatal("a stopped import succeeded")
 	}
 	part := filepath.Join(e.tmp, "acct0001-B0FAKE0002.aaxc.part")
-	if _, err := SweepTmp(e.tmp, time.Now(), "srv1", nil); err != nil {
+	if _, err := sweepTmp(e.tmp, time.Now(), "srv1", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range []string{part, audible.StatePath(part)} {
@@ -1210,7 +1210,7 @@ func TestImportStopDuringPlaceResumesReadyBook(t *testing.T) {
 				e.tmpEmpty(t)
 				return
 			}
-			if _, err := SweepTmp(e.tmp, time.Now(), "srv1", nil); err != nil {
+			if _, err := sweepTmp(e.tmp, time.Now(), "srv1", nil); err != nil {
 				t.Fatal(err)
 			}
 			e.opts.onProgress = progress
@@ -1289,7 +1289,7 @@ func TestSweepTmp(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	folders, err := SweepTmp(dir, now, "srv1", nil)
+	folders, err := sweepTmp(dir, now, "srv1", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1304,7 +1304,7 @@ func TestSweepTmp(t *testing.T) {
 	if strings.Join(left, ",") != "a-B0FAKE0001.aaxc.part,a-B0FAKE0001.aaxc.part.state,a-B0FAKE0004.placed.json,young.ready.m4b,young.ready.m4b.json" {
 		t.Fatalf("left %v", left)
 	}
-	if _, err := SweepTmp(filepath.Join(dir, "missing"), now, "srv1", nil); err != nil {
+	if _, err := sweepTmp(filepath.Join(dir, "missing"), now, "srv1", nil); err != nil {
 		t.Fatalf("a missing folder: %v", err)
 	}
 }
@@ -1482,7 +1482,7 @@ func TestImportRetryAfterTheInstallFinishes(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.tmp, "acct0001-B0FAKE0002"+placedSuffix)); err != nil {
 		t.Fatalf("no placement marker: %v", err)
 	}
-	if _, err := SweepTmp(e.tmp, time.Now(), "srv1", nil); err != nil {
+	if _, err := sweepTmp(e.tmp, time.Now(), "srv1", nil); err != nil {
 		t.Fatal(err)
 	}
 	e.steps = nil
@@ -2187,7 +2187,7 @@ func TestImportGateYieldsOnlyForAHolderThatYielded(t *testing.T) {
 }
 
 // The imports waiting for an account's gate take it in the order they came
-// (bridge#157: they raced each look before).
+// (bridge#157).
 func TestImportGateIsFirstComeFirstServed(t *testing.T) {
 	h := NewImport(ImportOptions{TmpDir: t.TempDir()})
 	release, ok := h.tryGate("acct0001", jobs.LocalReporter())

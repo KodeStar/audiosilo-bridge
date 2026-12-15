@@ -289,8 +289,7 @@ type accountGate struct {
 func (g *accountGate) take() (chan struct{}, bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.taken && len(g.queue) == 0 {
-		g.taken = true
+	if g.takeLocked() {
 		return nil, true
 	}
 	t := make(chan struct{})
@@ -302,6 +301,12 @@ func (g *accountGate) take() (chan struct{}, bool) {
 func (g *accountGate) tryTake() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	return g.takeLocked()
+}
+
+// takeLocked takes the gate when it is free and no import waits for it; g.mu
+// is held.
+func (g *accountGate) takeLocked() bool {
 	if g.taken || len(g.queue) > 0 {
 		return false
 	}
@@ -313,6 +318,11 @@ func (g *accountGate) tryTake() bool {
 func (g *accountGate) release() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.releaseLocked()
+}
+
+// releaseLocked is release with g.mu held.
+func (g *accountGate) releaseLocked() {
 	if len(g.queue) > 0 {
 		close(g.queue[0])
 		g.queue = g.queue[1:]
@@ -325,13 +335,12 @@ func (g *accountGate) release() {
 // it meanwhile, on to the next.
 func (g *accountGate) leave(t chan struct{}) {
 	g.mu.Lock()
+	defer g.mu.Unlock()
 	if i := slices.Index(g.queue, t); i >= 0 {
 		g.queue = slices.Delete(g.queue, i, i+1)
-		g.mu.Unlock()
 		return
 	}
-	g.mu.Unlock()
-	g.release()
+	g.releaseLocked()
 }
 
 // held records rep as the gate's holder, the gate just taken, and returns
@@ -385,11 +394,11 @@ func (h *Importer) HoldClaims() bool { return h.held.Load() > 0 }
 // when it was the last.
 func (h *Importer) hold() (unhold func()) {
 	h.held.Add(1)
-	return sync.OnceFunc(func() {
+	return func() {
 		if h.held.Add(-1) == 0 {
 			h.o.Wake()
 		}
-	})
+	}
 }
 
 // begin records an import of account's asin as running (Sweep keeps its temp
@@ -408,14 +417,14 @@ func (h *Importer) begin(account, asin string) (end func()) {
 	}
 }
 
-// Sweep is SweepTmp over the import's temp folder while the Bridge runs (the
+// Sweep is sweepTmp over the import's temp folder while the Bridge runs (the
 // start-up's and the periodic one): the temp files of the imports running
 // now stay whatever their age or suffix, and an import starting meanwhile
 // waits for the sweep before it touches a file.
 func (h *Importer) Sweep(now time.Time, server string) ([]PlacementFolder, error) {
 	h.activeMu.Lock()
 	defer h.activeMu.Unlock()
-	return SweepTmp(h.o.TmpDir, now, server, h.active)
+	return sweepTmp(h.o.TmpDir, now, server, h.active)
 }
 
 // Kind is audible.import.
@@ -1050,7 +1059,7 @@ func (h *Importer) markerPath(account, asin string) string {
 	return h.tmpBase(account, asin) + placedSuffix
 }
 
-// placedSuffix names the placement markers (SweepTmp keeps the young ones).
+// placedSuffix names the placement markers (sweepTmp keeps the young ones).
 const placedSuffix = ".placed.json"
 
 // writePlaced records the file an install placed at rel for req.
@@ -1129,7 +1138,7 @@ const gatePoll = 2 * time.Second
 
 // gate waits until no other import of the account runs: one download per
 // account (Audible's limits are per account). The waiters take it in the
-// order they came (bridge#157: they raced each look before).
+// order they came (bridge#157).
 func (h *Importer) gate(ctx context.Context, account string, rep *jobs.Reporter) (func(), error) {
 	g := h.gateOf(account)
 	ticket, ok := g.take()
@@ -1139,11 +1148,14 @@ func (h *Importer) gate(ctx context.Context, account string, rep *jobs.Reporter)
 	h.report(rep, jobs.Progress{Step: StepLicense, Code: jobs.SayAccountBackupWait})
 	tick := time.NewTicker(gatePoll)
 	defer tick.Stop()
-	unhold := func() {}
 	// Lifted once this import holds a slot again (or gave up): Reclaim
 	// queues it first in line for the lane, which no claim then asks for.
-	defer func() { unhold() }()
-	yielded := false
+	var unhold func()
+	defer func() {
+		if unhold != nil {
+			unhold()
+		}
+	}()
 	for {
 		// A holder without its lane slot (parked, or still reclaiming one)
 		// needs one again to go on, so this import waits without one then,
@@ -1151,9 +1163,10 @@ func (h *Importer) gate(ctx context.Context, account string, rep *jobs.Reporter)
 		// free slot would have the lane claim the account's whole queue to
 		// wait here. While the holder keeps its own, this one keeps its slot
 		// too. The hold starts before the Yield wakes the dispatchers.
-		if holder := g.holder.Load(); !yielded && holder != nil && !holder.HoldsSlot() {
-			unhold, yielded = h.hold(), true
+		if holder := g.holder.Load(); unhold == nil && holder != nil && !holder.HoldsSlot() {
+			unhold = h.hold()
 			rep.Yield()
+			tick.Stop() // the ticket alone ends the wait now
 		}
 		select {
 		case <-ticket:
@@ -1672,7 +1685,7 @@ func recordedFolder(file, server string) (PlacementFolder, bool) {
 	return PlacementFolder{Server: m.Server, LibraryID: m.LibraryID, Dir: path.Dir(rel)}, true
 }
 
-// SweepTmp is the sweep of the import's temp folder (decision 6; at start-up,
+// sweepTmp is the sweep of the import's temp folder (decision 6; at start-up,
 // then daily: Importer.Sweep): a
 // partial download (*.aaxc.part and its .state) younger than PartialMaxAge
 // stays for its job to resume. A complete decrypt or placement marker as young
@@ -1681,7 +1694,7 @@ func recordedFolder(file, server string) (PlacementFolder, bool) {
 // Placement markers carry only a library ID, scoped here to the paired server.
 // The files of an import running now (active, by <account>-<asin> base: the
 // Importer's, under its lock; nil at none) stay whatever their age or suffix.
-func SweepTmp(dir string, now time.Time, server string, active map[string]int) ([]PlacementFolder, error) {
+func sweepTmp(dir string, now time.Time, server string, active map[string]int) ([]PlacementFolder, error) {
 	var folders []PlacementFolder
 	keep := map[string]bool{}
 	inspect := func(file string, e fs.DirEntry) {

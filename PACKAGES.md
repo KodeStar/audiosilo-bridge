@@ -3949,7 +3949,7 @@ internal/
             file finishes it too; a request for another destination places anew
             there (the earlier copy stays); a changed or replaced file drops the
             marker (exists), and one that can't be read now keeps it, failing to
-            try again. The result removes it. SweepTmp keeps only
+            try again. The result removes it. sweepTmp keeps only
             *.aaxc.part younger than 7 days (PartialMaxAge) with their state, and
             markers and *.ready.m4b (with their .json) as young (decision 6), and
             every file of an import running now (its <account>-<asin> base, Run's
