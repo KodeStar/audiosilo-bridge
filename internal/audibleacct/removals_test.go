@@ -674,3 +674,45 @@ func TestMappingEndsAnOwedRemovalWithItsStoreWrite(t *testing.T) {
 	}
 	e.noPendingRemoval(t)
 }
+
+// mapInRetry runs inNext (a mapping landing between a heartbeat's read of the
+// removal due and its mark) after the first NextAudibleRemoval.
+type mapInRetry struct {
+	Store
+	inNext func()
+}
+
+func (s *mapInRetry) NextAudibleRemoval(ctx context.Context, pairing string, now time.Time) (store.AudibleRemoval, error) {
+	r, err := s.Store.NextAudibleRemoval(ctx, pairing, now)
+	if f := s.inNext; f != nil {
+		s.inNext = nil
+		f()
+	}
+	return r, err
+}
+
+// A heartbeat that read an owed removal just before the account was mapped
+// onto the paired server sends no DELETE: it reads the removal again once its
+// mark is on, and the mapping's store write ended it.
+func TestRetryReadsTheRemovalAgainUnderItsMark(t *testing.T) {
+	e := newEnv(t)
+	a := e.signIn(t)
+	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
+		t.Fatal(err)
+	}
+	s := &mapInRetry{Store: e.db}
+	s.inNext = func() {
+		if _, err := e.m.Map(t.Context(), e.srv, a.ID, mapping()); err != nil {
+			t.Error(err)
+		}
+	}
+	e.m.o.DB = s
+	e.retry()
+	if len(e.srv.deleted) != 0 {
+		t.Fatalf("DELETEs %v after mapping the account here, want none", e.srv.deleted)
+	}
+	if _, ok := e.srv.put[a.ID]; !ok {
+		t.Fatal("the account's mapping is gone from the paired server")
+	}
+	e.noPendingRemoval(t)
+}

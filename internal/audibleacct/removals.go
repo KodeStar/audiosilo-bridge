@@ -14,11 +14,12 @@ import (
 // failed sign-in's rollback, still owes (bridge#40), on srv, the link a
 // heartbeat just went through on. It drops the removals of an ended pairing
 // (theirs to send, never another server's) and sends one that is due, unless
-// its DELETE is already on its way (a Remove's own, a rollback's, or an
-// earlier retry's: sending). A removed account's id, or a failed sign-in's, is
-// never used again (a sign-in again of the same Amazon account gets a fresh
-// one), so a late DELETE can't reach an account added since, and this never
-// waits for finishMu.
+// a call of its account is already on its way (a Remove's DELETE, a
+// rollback's, an earlier retry's, or a mapping's PUT: sending), read again
+// once marked, so a mapping that ended it meanwhile goes unharmed. A removed
+// account's id, or a failed sign-in's, is never used again (a sign-in again of
+// the same Amazon account gets a fresh one), so a late DELETE can't reach an
+// account added since, and this never waits for finishMu.
 func (m *Manager) RetryRemoval(ctx context.Context, srv Server) {
 	pairing := srv.PairingID()
 	if pairing == "" {
@@ -43,6 +44,15 @@ func (m *Manager) RetryRemoval(ctx context.Context, srv Server) {
 		return
 	}
 	defer m.setSending(r.Account, false)
+	// Read again under the mark: a mapping's PUT and store write (putMapping)
+	// may have ended the removal between the read above and the mark, and its
+	// DELETE would then take the account just mapped. Another removal now due
+	// first waits for the next heartbeat.
+	again, err := m.o.DB.NextAudibleRemoval(ctx, pairing, m.o.Now())
+	if err != nil || again.Account != r.Account {
+		return
+	}
+	r = again
 	if pending, err := m.removeOnServer(ctx, srv, r); pending && err != nil && ctx.Err() == nil {
 		m.o.Log.Warn("audible: retrying the pending removal failed", "account", r.Account, "err", err)
 	}
@@ -73,8 +83,9 @@ func (m *Manager) removeUnkept(ctx context.Context, srv Server, id string) {
 }
 
 // awaitSending marks account's server call as on its way (setSending), once
-// no DELETE of it is (one is a single attempt, so the wait is short); ctx's
-// error when it ends first.
+// no other is (a DELETE is a single attempt, so the wait is short; a mapping's
+// PUT runs under finishMu, as do Remove and a rollback's removal, so none of
+// them waits for one); ctx's error when it ends first.
 func (m *Manager) awaitSending(ctx context.Context, account string) error {
 	for !m.setSending(account, true) {
 		if err := link.Wait(ctx, sendingPoll); err != nil {
@@ -87,8 +98,9 @@ func (m *Manager) awaitSending(ctx context.Context, account string) error {
 // sendingPoll is how often awaitSending looks again.
 const sendingPoll = 20 * time.Millisecond
 
-// setSending marks account's server DELETE as on its way (on) or no longer;
-// false when on finds one already on its way.
+// setSending marks account's server call (a DELETE, or a mapping's PUT and
+// store write) as on its way (on) or no longer; false when on finds one
+// already on its way.
 func (m *Manager) setSending(account string, on bool) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()

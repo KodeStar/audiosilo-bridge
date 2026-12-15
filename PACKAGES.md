@@ -3675,7 +3675,7 @@ internal/
             records it here (remapAudible, in its transaction) after the PUT
             (putMapping, under sending from before the PUT until that write: a
             DELETE already on its way is waited for first, and no heartbeat's
-            goes in between).
+            goes in between: a retry reads its removal again once marked).
             Library opens the
             sign-in and lists the library through Service (audibleacct.Audible(opts...):
             the audible package; a stub in tests), which answers ErrRefused on a
