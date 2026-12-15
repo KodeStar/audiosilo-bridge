@@ -142,7 +142,7 @@ internal/
             master build, macOS (bridge#187, the server's server#697) Martin Riedl's
             native 8.1.2 build per arch, each zip SHA-256 pinned (macSpec, the
             server's pins: move both together), any download's redirect to plain
-            http refused; the images use Debian's apt ffmpeg); the whisper-cli release
+            http refused; the images use their distro's ffmpeg: Debian's, Ubuntu's in `cuda`, none in `agent`); the whisper-cli release
             binaries (EnsureWhisperCLI uses the platform and device to select an asset
             from this repository's WhisperCLIReleaseTag, sha256 verified against the release's
             checksums.txt, temp-dir extraction under a hard size budget, --help
