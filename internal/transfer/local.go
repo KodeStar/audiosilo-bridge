@@ -301,6 +301,14 @@ func makeParent(root *os.Root, dir string) ([]string, error) {
 	cur := ""
 	for _, seg := range strings.Split(dir, "/") {
 		cur = path.Join(cur, seg)
+		// A folder that is there is looked at, not made again, as MkdirAll
+		// does: a share may answer a mkdir of one with its own error (EACCES,
+		// EROFS) rather than EEXIST.
+		if err := isFolder(root, cur); err == nil {
+			continue
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return made, err
+		}
 		err := root.Mkdir(cur, 0o755) //nolint:gosec // G301: the server also reads library folders
 		if err == nil {
 			made = append(made, cur)
@@ -309,15 +317,25 @@ func makeParent(root *os.Root, dir string) ([]string, error) {
 		if !errors.Is(err, fs.ErrExist) {
 			return made, err
 		}
-		st, serr := root.Stat(cur)
-		if serr != nil {
-			return made, serr // the share's own error (EIO, EACCES), not "not a folder"
-		}
-		if !st.IsDir() {
-			return made, &fs.PathError{Op: "mkdir", Path: cur, Err: syscall.ENOTDIR}
+		if err := isFolder(root, cur); err != nil { // made meanwhile by another writer
+			return made, err
 		}
 	}
 	return made, nil
+}
+
+// isFolder is nil when rel under root is a folder: fs.ErrNotExist when
+// nothing is there, ENOTDIR when something else is, else the share's own
+// error (EIO, EACCES).
+func isFolder(root *os.Root, rel string) error {
+	st, err := root.Stat(rel)
+	switch {
+	case err != nil:
+		return err
+	case !st.IsDir():
+		return &fs.PathError{Op: "mkdir", Path: rel, Err: syscall.ENOTDIR}
+	}
+	return nil
 }
 
 // removeEmpty removes the folders a failed Place created (makeParent's),
