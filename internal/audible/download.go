@@ -246,9 +246,8 @@ func (c *Client) Download(ctx context.Context, downloadURL, dest string, opts Do
 	if held > 0 {
 		flags = os.O_WRONLY | os.O_APPEND
 	} else {
-		fresh := partialState{Size: max(total, 0), ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified")}
-		b, _ := json.Marshal(fresh)
-		if err := os.WriteFile(StatePath(dest), b, 0o600); err != nil {
+		st = partialState{Size: max(total, 0), ETag: resp.Header.Get("ETag"), LastModified: resp.Header.Get("Last-Modified")}
+		if err := writeState(dest, st); err != nil {
 			return err
 		}
 	}
@@ -277,22 +276,21 @@ func (c *Client) Download(ctx context.Context, downloadURL, dest string, opts Do
 		return fmt.Errorf("download ended at %d of %d bytes: %w", held+n, total, io.ErrUnexpectedEOF)
 	}
 	if total >= 0 {
-		markComplete(dest)
+		// Recorded best effort: without it a later 416 with no Content-Range
+		// downloads the file again.
+		st.Complete = true
+		_ = writeState(dest, st)
 	}
 	return nil
 }
 
-// markComplete records in dest's state that the file ended whole (best
-// effort: without it a later 416 with no Content-Range downloads it again).
-func markComplete(dest string) {
-	st, known := readState(dest)
-	if !known {
-		return
+// writeState records st as dest's state (StatePath).
+func writeState(dest string, st partialState) error {
+	b, err := json.Marshal(st)
+	if err != nil {
+		return err
 	}
-	st.Complete = true
-	if b, err := json.Marshal(st); err == nil {
-		_ = os.WriteFile(StatePath(dest), b, 0o600)
-	}
+	return os.WriteFile(StatePath(dest), b, 0o600)
 }
 
 // stalled is err, or ErrStalled when the stall watchdog ended the attempt (and

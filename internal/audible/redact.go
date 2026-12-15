@@ -119,7 +119,7 @@ func (c Credentials) Redact(err error) error {
 func redactValues(re *regexp.Regexp, s string) string {
 	return re.ReplaceAllStringFunc(s, func(m string) string {
 		g := re.FindStringSubmatch(m)
-		if g[3] == Redacted || g[3] == redactedBare {
+		if isRedacted(g[3]) {
 			return m
 		}
 		if strings.HasSuffix(strings.TrimSpace(g[2]), "[") {
