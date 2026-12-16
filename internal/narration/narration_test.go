@@ -278,3 +278,27 @@ func TestJoinTokens(t *testing.T) {
 		t.Fatalf("Audible. spans %v..%v", got[0].Start, got[0].End)
 	}
 }
+
+// A word is never joined across a passage: a piece inside one is left out before
+// the pieces are joined, so the word before it keeps only its own pieces and the
+// one after it starts afresh (bridge#191).
+func TestJoinAroundPassage(t *testing.T) {
+	ws := []Word{
+		{W: " Hello", Start: 0, End: 0.5}, {W: " wor", Start: 9.6, End: 9.9}, {W: "ld", Start: 10, End: 10.2},
+		{W: " inside", Start: 12, End: 12.5}, {W: " ab", Start: 19.7, End: 19.9}, {W: "out", Start: 20, End: 20.3},
+		{W: " after", Start: 20.4, End: 20.8},
+	}
+	_, ss, err := Build(Book{Title: "T", Chapters: []Chapter{{Title: "A", Start: 0}, {Title: "B", Start: 10}, {Title: "C", Start: 20}},
+		Words: ws, Passages: []Passage{{Start: 10, End: 20, Text: "world inside ab"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range ss {
+		got = append(got, fmt.Sprintf("%d %d %s", s.Section, s.Kind, s.Text))
+	}
+	want := []string{"0 2 A", "0 0 Hello", "0 0 wor", "1 2 B", "1 1 world inside ab", "2 2 C", "2 0 out after"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("sentences %q\nwant      %q", got, want)
+	}
+}

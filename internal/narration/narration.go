@@ -169,8 +169,8 @@ func language(tag string) string {
 }
 
 // sections places the words and passages in the chapters: each by its start (one
-// before the first chapter's start in the first), a word inside a passage left
-// out; a chapter with nothing in it is left out.
+// before the first chapter's start in the first), a piece of a word inside a
+// passage left out; a chapter with nothing in it is left out.
 func sections(b Book) []section {
 	chapters := slices.Clone(b.Chapters)
 	slices.SortStableFunc(chapters, func(x, y Chapter) int { return cmp.Compare(x.Start, y.Start) })
@@ -195,9 +195,6 @@ func sections(b Book) []section {
 	}
 	passages := slices.Clone(b.Passages)
 	slices.SortStableFunc(passages, func(x, y Passage) int { return cmp.Compare(x.Start, y.Start) })
-	words := slices.Clone(b.Words)
-	slices.SortStableFunc(words, func(x, y Word) int { return cmp.Compare(x.Start, y.Start) })
-	words = joinTokens(words)
 	inPassage := func(t float64) bool {
 		for _, p := range passages {
 			if p.Start <= t && t < p.End {
@@ -206,10 +203,21 @@ func sections(b Book) []section {
 		}
 		return false
 	}
-	for _, w := range words {
-		if inPassage(w.Start) {
+	pieces := slices.Clone(b.Words)
+	slices.SortStableFunc(pieces, func(x, y Word) int { return cmp.Compare(x.Start, y.Start) })
+	// A passage's pieces are left out before the rest are joined, and the pieces
+	// either side of one are joined apart: a word never takes text from a passage
+	// (said twice) nor loses its own to one.
+	var words []Word
+	from := 0
+	for k := 0; k <= len(pieces); k++ {
+		if k < len(pieces) && !inPassage(pieces[k].Start) {
 			continue
 		}
+		words = append(words, joinTokens(pieces[from:k])...)
+		from = k + 1
+	}
+	for _, w := range words {
 		s := &secs[at(w.Start)]
 		if n := len(s.items); n > 0 && s.items[n-1].passage == "" {
 			s.items[n-1].words = append(s.items[n-1].words, w)

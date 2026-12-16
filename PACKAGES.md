@@ -414,7 +414,8 @@ internal/
             leading space starts a word, one without continues it (whisper.cpp's
             sub-word tokens, "A"+"udible", "didn"+"'t"; mlx-whisper's "-seven",
             ".org"), closing punctuation alone continues it however spaced, a 2 s
-            pause starts one anyway; the stored transcripts keep that leading space,
+            pause starts one anyway, and a Passage's pieces are left out first (no
+            word is joined across one); the stored transcripts keep that leading space,
             so held ones join too, and the map is made from the same words (JoinedText
             joins words the same way for an unhealed chapter's Passage). A
             sentence ends at end punctuation or a 2 s pause (at most 60 words), a
