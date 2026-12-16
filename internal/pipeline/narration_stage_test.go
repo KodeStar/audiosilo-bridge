@@ -159,16 +159,17 @@ func TestReadalongFromNarrationUnhealedLoop(t *testing.T) {
 	}
 }
 
-// An unhealed chapter with no text file is its words as the transcript has them:
-// whisper.cpp's pieces of a word come back together (bridge#191).
+// An unhealed chapter with no text file is its words joined as the narration's text
+// joins them: whisper.cpp's pieces of a word come back together, a spaced full stop
+// sits on its word (bridge#191).
 func TestUnhealedPassageFromWords(t *testing.T) {
 	tl, err := readalong.Compose(readalong.StyleMarkers, []readalong.ManifestChapter{{Chapter: 1}}, []readalong.AudioFile{{Path: "a.mp3", Duration: 60}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	words := map[int][]readalong.Word{1: {{W: " This", Start: 1}, {W: " is", Start: 1.2}, {W: " A", Start: 1.4}, {W: "udible", Start: 1.5}, {W: ".", Start: 1.6}}}
+	words := map[int][]readalong.Word{1: {{W: " This", Start: 1}, {W: " is", Start: 1.2}, {W: " A", Start: 1.4}, {W: "udible", Start: 1.5}, {W: " .", Start: 1.6}}}
 	got := unhealedPassages(t.TempDir(), tl, []readalong.Window{{File: 0, Start: 0, End: 10}}, []bool{false}, words)
-	if len(got) != 1 || strings.TrimSpace(got[0].Text) != "This is Audible." {
+	if len(got) != 1 || got[0].Text != "This is Audible." {
 		t.Fatalf("passages %+v", got)
 	}
 }

@@ -318,6 +318,17 @@ func startsWithSpace(s string) bool {
 	return unicode.IsSpace(r)
 }
 
+// JoinedText is the words, in order, as running text: joined into words as the
+// narration's own text is (joinTokens), one space between them.
+func JoinedText(words []Word) string {
+	joined := joinTokens(words)
+	ws := make([]string, len(joined))
+	for k, w := range joined {
+		ws[k] = w.W
+	}
+	return strings.Join(ws, " ")
+}
+
 // gluesLeft are the characters that, alone, belong to the word before them: the
 // punctuation that follows a word and the closing quotes and brackets (a straight
 // quote may open as well as close, so it isn't one).
