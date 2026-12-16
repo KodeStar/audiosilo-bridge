@@ -167,7 +167,8 @@ func TestUnhealedPassageFromWords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	words := map[int][]readalong.Word{1: {{W: " This", Start: 1}, {W: " is", Start: 1.2}, {W: " A", Start: 1.4}, {W: "udible", Start: 1.5}, {W: " .", Start: 1.6}}}
+	words := map[int][]readalong.Word{1: {{W: " This", Start: 3, End: 3.2}, {W: " is", Start: 3.2, End: 3.4},
+		{W: " A", Start: 3.4, End: 3.5}, {W: "udible", Start: 3.5, End: 3.6}, {W: " .", Start: 3.6, End: 3.65}}}
 	got := unhealedPassages(t.TempDir(), tl, []readalong.Window{{File: 0, Start: 0, End: 10}}, []bool{false}, words)
 	if len(got) != 1 || got[0].Text != "This is Audible." {
 		t.Fatalf("passages %+v", got)
