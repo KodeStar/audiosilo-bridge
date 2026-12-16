@@ -142,11 +142,13 @@ func unhealedPassages(workDir string, tl readalong.Timeline, wins []readalong.Wi
 			}
 		}
 		if strings.TrimSpace(text) == "" {
-			var ws []string
+			// The words as the transcript has them, each with its own leading
+			// space: whisper.cpp's pieces of a word come back together.
+			var ws strings.Builder
 			for _, w := range words[c.Chapter] {
-				ws = append(ws, w.W)
+				ws.WriteString(w.W)
 			}
-			text = strings.Join(ws, " ")
+			text = ws.String()
 		}
 		out = append(out, narration.Passage{Start: c.Offset, End: c.Offset + (c.End - c.Start), Text: text})
 	}

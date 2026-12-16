@@ -169,7 +169,7 @@ func TestLongRuns(t *testing.T) {
 		if k == 179 {
 			gap = 0.9 // the longest pause, under ParagraphPause: only the 250-word cut breaks here
 		}
-		ws = append(ws, Word{W: "word", Start: at, End: at + 0.2})
+		ws = append(ws, Word{W: " word", Start: at, End: at + 0.2})
 		at += 0.2 + gap
 	}
 	_, ss, err := Build(Book{Title: "Long", Words: ws})
@@ -249,5 +249,32 @@ func TestClean(t *testing.T) {
 	}
 	if language("en-GB") != "en-GB" || language("") != "und" || language(`en"x`) != "und" {
 		t.Fatal("language")
+	}
+}
+
+// Pieces become words (bridge#191): a leading space starts a word, none continues
+// the one before; closing punctuation alone continues it however it is spaced; a
+// pause of SentencePause, or a piece of whitespace alone, starts a word anyway; a
+// combining mark joins its letter (NFC); a word ends where its last piece does.
+func TestJoinTokens(t *testing.T) {
+	piece := func(w string, start float64) Word { return Word{W: w, Start: start, End: start + 0.1} }
+	got := joinTokens([]Word{
+		piece(" A", 0), piece("udible", 0.1), piece(" .", 0.2), // "Audible."
+		piece(" didn", 1), piece("'t", 1.1), // "didn't"
+		piece(" cafe", 2), piece("́", 2.1), piece(" ”", 2.2), // "café”"
+		piece(" stick", 3), piece(" ", 3.1), piece("out", 3.2), // whitespace alone: two words
+		piece(" late", 4), piece("comer", 6.2), // after a 2 s pause: two words
+		piece("", 6.3), piece(" (", 6.4), piece("aside", 6.5), // an empty piece changes nothing; "(" opens
+	})
+	want := []string{"Audible.", "didn't", "café”", "stick", "out", "late", "comer", "(aside"}
+	var ws []string
+	for _, w := range got {
+		ws = append(ws, w.W)
+	}
+	if strings.Join(ws, "|") != strings.Join(want, "|") {
+		t.Fatalf("words %q, want %q", ws, want)
+	}
+	if last := piece(" .", 0.2); got[0].Start != 0 || got[0].End != last.End {
+		t.Fatalf("Audible. spans %v..%v", got[0].Start, got[0].End)
 	}
 }

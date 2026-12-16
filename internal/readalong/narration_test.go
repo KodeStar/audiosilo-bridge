@@ -1,12 +1,17 @@
 package readalong
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/kodestar/audiosilo-bridge/internal/narration"
+	"github.com/kodestar/audiosilo-bridge/internal/transcript"
 )
 
 // narrated builds a narration EPUB and reads it back as the job does.
@@ -31,7 +36,7 @@ func narrationBook() narration.Book {
 	var ws []narration.Word
 	add := func(t float64, text string) {
 		for _, w := range strings.Fields(text) {
-			ws = append(ws, narration.Word{W: w, Start: t, End: t + 0.25})
+			ws = append(ws, narration.Word{W: " " + w, Start: t, End: t + 0.25})
 			t += 0.3
 		}
 	}
@@ -118,6 +123,81 @@ func TestFromNarrationMissingSentence(t *testing.T) {
 	}
 	if _, err := FromNarration(text, []narration.Sentence{{Section: 5, Text: "x"}}); err == nil {
 		t.Fatal("a section out of range was taken")
+	}
+}
+
+// heldWords are a raw transcript's words as the narration job reads them: normalized,
+// written to transcripts-json/ and read back (a held transcript, made again).
+func heldWords(t *testing.T, rawFile string) []narration.Word {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", rawFile)) //nolint:gosec // test fixture
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr, err := transcript.Normalize(raw, transcript.Meta{Chapter: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), transcript.JSONDir)
+	if err := transcript.WriteNormalized(dir, tr); err != nil {
+		t.Fatal(err)
+	}
+	if tr, err = transcript.ReadNormalized(dir, 1); err != nil {
+		t.Fatal(err)
+	}
+	var ws []narration.Word
+	for _, s := range tr.Segments {
+		for _, w := range s.Words {
+			ws = append(ws, narration.Word{W: w.W, Start: w.Start, End: w.End})
+		}
+	}
+	return ws
+}
+
+// The narration EPUB reads as prose whatever the ASR (bridge#191): whisper.cpp's
+// sub-word tokens are words again ("A"+"udible", "didn"+"'t", "Re"+"acher"), its
+// punctuation tokens sit on the word before them, mlx-whisper's "-seven" and
+// ".org" join theirs; the map's spans are that same text, and a held transcript
+// (stored, read back) makes the same bytes.
+func TestFromNarrationJoinsTokens(t *testing.T) {
+	for _, tc := range []struct {
+		raw  string
+		want []string
+	}{
+		{"whispercpp-tokens.raw.json", []string{"This is Audible.", "His coat had real thread whiskers, and he didn't know.",
+			`Jack Reacher said, "Hello."`, "A stick-out handle."}},
+		{"mlx-joins.raw.json", []string{"The price was eighty-seven cents.", "Read it at LibriVox.org.", "She stood at the pier-glass."}},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			b := narration.Book{Title: "Book", Language: "en", Words: heldWords(t, tc.raw)}
+			text, ss := narrated(t, b)
+			res, err := FromNarration(text, ss)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := text.Sections()[0].Text
+			var got []string
+			for _, sp := range res.Sections[0].Spans {
+				s := string(body[sp.Start:sp.End])
+				got = append(got, s)
+				if n := len(strings.Fields(s)); sp.Tokens != n || sp.Matched != n {
+					t.Errorf("span %q counts %d/%d words, want %d", s, sp.Matched, sp.Tokens, n)
+				}
+			}
+			if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+				t.Fatalf("spans %q\nwant  %q", got, tc.want)
+			}
+			if w := strings.Join(tc.want, " "); !strings.Contains(string(body), w) {
+				t.Fatalf("the section's text %q lacks %q", string(body), w)
+			}
+			again, _, err := narration.Build(narration.Book{Title: "Book", Language: "en", Words: heldWords(t, tc.raw)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sum := sha256.Sum256(again); hex.EncodeToString(sum[:]) != text.EPUB.SHA256 {
+				t.Fatal("the same transcript made different bytes")
+			}
+		})
 	}
 }
 

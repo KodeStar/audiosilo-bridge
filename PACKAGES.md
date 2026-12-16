@@ -409,7 +409,13 @@ internal/
             server's chapters, Passages of repaired text standing in for a chapter an
             unhealed loop crossed) into a plain EPUB3 and its sentences. One section
             per chapter by start (one titled for the book when there is at most one
-            chapter; an untitled one is "Part N"; an empty one is left out), a
+            chapter; an untitled one is "Part N"; an empty one is left out). The
+            pieces are made words first (joinTokens, bridge#191): a piece with a
+            leading space starts a word, one without continues it (whisper.cpp's
+            sub-word tokens, "A"+"udible", "didn"+"'t"; mlx-whisper's "-seven",
+            ".org"), closing punctuation alone continues it however spaced, a 2 s
+            pause starts one anyway; the stored transcripts keep that leading space,
+            so held ones join too, and the map is made from the same words. A
             sentence ends at end punctuation or a 2 s pause (at most 60 words), a
             paragraph at a 1 s pause once it holds 2 sentences or 30 words (at most 250).
             BYTE-DETERMINISTIC: stored zip entries written raw with their CRCs, a 1980

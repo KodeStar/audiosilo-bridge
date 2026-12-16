@@ -17,13 +17,16 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
 
-// Word is one recognised word on the whole-book timeline, in seconds (the shape
-// of readalong.Word, copied so this package stays a leaf).
+// Word is one recognised word, or a piece of one, on the whole-book timeline, in
+// seconds (the shape of readalong.Word, copied so this package stays a leaf). W is
+// as the transcript has it, its leading whitespace kept: that is what says where a
+// word starts (whisper.cpp hears pieces of words; see joinTokens).
 type Word struct {
 	W          string
 	Start, End float64
@@ -194,6 +197,7 @@ func sections(b Book) []section {
 	slices.SortStableFunc(passages, func(x, y Passage) int { return cmp.Compare(x.Start, y.Start) })
 	words := slices.Clone(b.Words)
 	slices.SortStableFunc(words, func(x, y Word) int { return cmp.Compare(x.Start, y.Start) })
+	words = joinTokens(words)
 	inPassage := func(t float64) bool {
 		for _, p := range passages {
 			if p.Start <= t && t < p.End {
@@ -203,7 +207,7 @@ func sections(b Book) []section {
 		return false
 	}
 	for _, w := range words {
-		if clean(w.W) == "" || inPassage(w.Start) {
+		if inPassage(w.Start) {
 			continue
 		}
 		s := &secs[at(w.Start)]
@@ -276,6 +280,54 @@ func layout(items []item) []paragraph {
 	return out
 }
 
+// joinTokens makes the recognised pieces into words, in order: a piece starting
+// with whitespace starts a word, one without it continues the word before it
+// (whisper.cpp's sub-word tokens, " A"+"udible", "didn"+"'t", "." after a word;
+// mlx-whisper's "-seven" after " eighty", ".org" after " LibriVox", ",000" after a
+// number), and a piece of closing punctuation alone continues it whatever its
+// spacing. A pause of SentencePause or more, or a piece of whitespace alone, starts
+// a word all the same. Each word is clean: the text and the map are made from these
+// same words, so the map's spans are the text as written.
+func joinTokens(words []Word) []Word {
+	var out []Word
+	glue := false // the piece before had text, with no break since
+	for _, w := range words {
+		text := clean(w.W)
+		spaced := startsWithSpace(w.W)
+		if text == "" {
+			if spaced {
+				glue = false
+			}
+			continue
+		}
+		if n := len(out); n > 0 && glue && (!spaced || closingPunct(text)) && w.Start-out[n-1].End < SentencePause {
+			last := &out[n-1]
+			last.W = norm.NFC.String(last.W + text)
+			last.End = max(last.End, w.End)
+			continue
+		}
+		out = append(out, Word{W: text, Start: w.Start, End: w.End})
+		glue = true
+	}
+	return out
+}
+
+// startsWithSpace reports a piece that starts with whitespace.
+func startsWithSpace(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return unicode.IsSpace(r)
+}
+
+// gluesLeft are the characters that, alone, belong to the word before them: the
+// punctuation that follows a word and the closing quotes and brackets (a straight
+// quote may open as well as close, so it isn't one).
+const gluesLeft = ",.?!;:…%”’»)]}"
+
+// closingPunct reports a piece made only of gluesLeft characters.
+func closingPunct(s string) bool {
+	return strings.Trim(s, gluesLeft) == ""
+}
+
 // spoken is a sentence being made from words.
 type spoken struct {
 	words []string
@@ -289,7 +341,7 @@ func spokenSentences(words []Word) []spoken {
 	var out []spoken
 	var cur spoken
 	for i, w := range words {
-		text := clean(w.W)
+		text := w.W // joinTokens cleaned it
 		if len(cur.words) == 0 {
 			cur.t0 = w.Start
 		}
