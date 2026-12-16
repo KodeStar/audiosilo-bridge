@@ -169,7 +169,7 @@ func TestLongRuns(t *testing.T) {
 		if k == 179 {
 			gap = 0.9 // the longest pause, under ParagraphPause: only the 250-word cut breaks here
 		}
-		ws = append(ws, Word{W: "word", Start: at, End: at + 0.2})
+		ws = append(ws, Word{W: " word", Start: at, End: at + 0.2})
 		at += 0.2 + gap
 	}
 	_, ss, err := Build(Book{Title: "Long", Words: ws})
@@ -249,5 +249,59 @@ func TestClean(t *testing.T) {
 	}
 	if language("en-GB") != "en-GB" || language("") != "und" || language(`en"x`) != "und" {
 		t.Fatal("language")
+	}
+}
+
+// Pieces become words (bridge#191): a leading space starts a word, none continues
+// the one before; closing punctuation alone (a straight quote after it too)
+// continues it however it is spaced; a pause of SentencePause, or a piece of
+// whitespace alone before one, starts a word anyway; a combining mark joins its
+// letter (NFC); a word ends where its last piece does.
+func TestJoinTokens(t *testing.T) {
+	piece := func(w string, start float64) Word { return Word{W: w, Start: start, End: start + 0.1} }
+	got := joinTokens([]Word{
+		piece(" A", 0), piece("udible", 0.1), piece(" .", 0.2), // "Audible."
+		piece(" didn", 1), piece("'t", 1.1), // "didn't"
+		piece(" cafe", 2), piece("́", 2.1), piece(" ”", 2.2), // "café”"
+		piece(" stick", 3), piece(" ", 3.1), piece("out", 3.2), // whitespace alone: two words
+		piece(" late", 4), piece("comer", 6.2), // after a 2 s pause: two words
+		piece("", 6.3), piece(" (", 6.4), piece("aside", 6.5), // an empty piece changes nothing; "(" opens
+		piece(" end", 7), piece(" ", 7.1), piece(",", 7.2), // whitespace alone before punctuation: one word
+		piece(" said", 8), piece(` ."`, 8.1), piece(` "`, 8.2), piece("Hi", 8.3), // `."` closes, `"` opens
+	})
+	want := []string{"Audible.", "didn't", "café”", "stick", "out", "late", "comer", "(aside", "end,", `said."`, `"Hi`}
+	var ws []string
+	for _, w := range got {
+		ws = append(ws, w.W)
+	}
+	if strings.Join(ws, "|") != strings.Join(want, "|") {
+		t.Fatalf("words %q, want %q", ws, want)
+	}
+	if got[0].Start != 0 || got[0].End != piece(" .", 0.2).End {
+		t.Fatalf("Audible. spans %v..%v", got[0].Start, got[0].End)
+	}
+}
+
+// A word is never joined across a passage: a piece inside one is left out before
+// the pieces are joined, so the word before it keeps only its own pieces and the
+// one after it starts afresh (bridge#191).
+func TestJoinAroundPassage(t *testing.T) {
+	ws := []Word{
+		{W: " Hello", Start: 0, End: 0.5}, {W: " wor", Start: 9.6, End: 9.9}, {W: "ld", Start: 10, End: 10.2},
+		{W: " inside", Start: 12, End: 12.5}, {W: " ab", Start: 19.7, End: 19.9}, {W: "out", Start: 20, End: 20.3},
+		{W: " after", Start: 20.4, End: 20.8},
+	}
+	_, ss, err := Build(Book{Title: "T", Chapters: []Chapter{{Title: "A", Start: 0}, {Title: "B", Start: 10}, {Title: "C", Start: 20}},
+		Words: ws, Passages: []Passage{{Start: 10, End: 20, Text: "world inside ab"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range ss {
+		got = append(got, fmt.Sprintf("%d %d %s", s.Section, s.Kind, s.Text))
+	}
+	want := []string{"0 2 A", "0 0 Hello", "0 0 wor", "1 2 B", "1 1 world inside ab", "2 2 C", "2 0 out after"}
+	if strings.Join(got, "|") != strings.Join(want, "|") {
+		t.Fatalf("sentences %q\nwant      %q", got, want)
 	}
 }

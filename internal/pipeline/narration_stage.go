@@ -142,11 +142,13 @@ func unhealedPassages(workDir string, tl readalong.Timeline, wins []readalong.Wi
 			}
 		}
 		if strings.TrimSpace(text) == "" {
-			var ws []string
-			for _, w := range words[c.Chapter] {
-				ws = append(ws, w.W)
+			// The words joined as the narration's text joins them: whisper.cpp's
+			// pieces of a word come back together.
+			ws := make([]narration.Word, len(words[c.Chapter]))
+			for k, w := range words[c.Chapter] {
+				ws[k] = narration.Word{W: w.W, Start: w.Start, End: w.End}
 			}
-			text = strings.Join(ws, " ")
+			text = narration.JoinedText(ws)
 		}
 		out = append(out, narration.Passage{Start: c.Offset, End: c.Offset + (c.End - c.Start), Text: text})
 	}

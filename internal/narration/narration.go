@@ -17,13 +17,16 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
 
-// Word is one recognised word on the whole-book timeline, in seconds (the shape
-// of readalong.Word, copied so this package stays a leaf).
+// Word is one recognised word, or a piece of one, on the whole-book timeline, in
+// seconds (the shape of readalong.Word, copied so this package stays a leaf). W is
+// as the transcript has it, its leading whitespace kept: that is what says where a
+// word starts (whisper.cpp hears pieces of words; see joinTokens).
 type Word struct {
 	W          string
 	Start, End float64
@@ -166,8 +169,8 @@ func language(tag string) string {
 }
 
 // sections places the words and passages in the chapters: each by its start (one
-// before the first chapter's start in the first), a word inside a passage left
-// out; a chapter with nothing in it is left out.
+// before the first chapter's start in the first), a piece of a word inside a
+// passage left out; a chapter with nothing in it is left out.
 func sections(b Book) []section {
 	chapters := slices.Clone(b.Chapters)
 	slices.SortStableFunc(chapters, func(x, y Chapter) int { return cmp.Compare(x.Start, y.Start) })
@@ -192,8 +195,6 @@ func sections(b Book) []section {
 	}
 	passages := slices.Clone(b.Passages)
 	slices.SortStableFunc(passages, func(x, y Passage) int { return cmp.Compare(x.Start, y.Start) })
-	words := slices.Clone(b.Words)
-	slices.SortStableFunc(words, func(x, y Word) int { return cmp.Compare(x.Start, y.Start) })
 	inPassage := func(t float64) bool {
 		for _, p := range passages {
 			if p.Start <= t && t < p.End {
@@ -202,10 +203,21 @@ func sections(b Book) []section {
 		}
 		return false
 	}
-	for _, w := range words {
-		if clean(w.W) == "" || inPassage(w.Start) {
+	pieces := slices.Clone(b.Words)
+	slices.SortStableFunc(pieces, func(x, y Word) int { return cmp.Compare(x.Start, y.Start) })
+	// A passage's pieces are left out before the rest are joined, and the pieces
+	// either side of one are joined apart: a word never takes text from a passage
+	// (said twice) nor loses its own to one.
+	var words []Word
+	from := 0
+	for k := 0; k <= len(pieces); k++ {
+		if k < len(pieces) && !inPassage(pieces[k].Start) {
 			continue
 		}
+		words = append(words, joinTokens(pieces[from:k])...)
+		from = k + 1
+	}
+	for _, w := range words {
 		s := &secs[at(w.Start)]
 		if n := len(s.items); n > 0 && s.items[n-1].passage == "" {
 			s.items[n-1].words = append(s.items[n-1].words, w)
@@ -276,6 +288,72 @@ func layout(items []item) []paragraph {
 	return out
 }
 
+// joinTokens makes the recognised pieces into words, in order: a piece starting
+// with whitespace starts a word, one without it continues the word before it
+// (whisper.cpp's sub-word tokens, " A"+"udible", "didn"+"'t", "." after a word;
+// mlx-whisper's "-seven" after " eighty", ".org" after " LibriVox", ",000" after a
+// number), and a piece of closing punctuation alone continues it whatever its
+// spacing. A pause of SentencePause or more starts a word all the same, and a piece
+// of whitespace alone is a space before the next piece. Each word is clean: the
+// text and the map are made from these same words, so the map's spans are the text
+// as written.
+func joinTokens(words []Word) []Word {
+	var out []Word
+	glue := false  // out has a word the next piece may continue
+	space := false // a piece of whitespace alone came before this one
+	for _, w := range words {
+		text := clean(w.W)
+		if text == "" {
+			space = space || startsWithSpace(w.W)
+			continue
+		}
+		spaced := space || startsWithSpace(w.W)
+		space = false
+		if glue && (!spaced || closingPunct(text)) && w.Start-out[len(out)-1].End < SentencePause {
+			last := &out[len(out)-1]
+			last.W = norm.NFC.String(last.W + text)
+			last.End = max(last.End, w.End)
+			continue
+		}
+		out = append(out, Word{W: text, Start: w.Start, End: w.End})
+		glue = true
+	}
+	return out
+}
+
+// startsWithSpace reports a piece that starts with whitespace.
+func startsWithSpace(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return unicode.IsSpace(r)
+}
+
+// JoinedText is the words, in order, as running text: joined into words as the
+// narration's own text is (joinTokens), one space between them.
+func JoinedText(words []Word) string {
+	joined := joinTokens(words)
+	ws := make([]string, len(joined))
+	for k, w := range joined {
+		ws[k] = w.W
+	}
+	return strings.Join(ws, " ")
+}
+
+// closingMarks are the closing quotes and brackets: they follow a word, and may
+// follow a sentence's punctuation.
+const closingMarks = "”’»)]}"
+
+// gluesLeft are the characters that, alone, belong to the word before them: the
+// punctuation that follows a word and the closing marks (a straight quote may open
+// as well as close, so it isn't one).
+const gluesLeft = ",.?!;:…%" + closingMarks
+
+// closingPunct reports a piece made only of gluesLeft characters, a straight quote
+// allowed after them (`."` closes a quotation; a quote alone may open one).
+func closingPunct(s string) bool {
+	s = strings.TrimRight(s, `"'`)
+	return s != "" && strings.Trim(s, gluesLeft) == ""
+}
+
 // spoken is a sentence being made from words.
 type spoken struct {
 	words []string
@@ -289,14 +367,13 @@ func spokenSentences(words []Word) []spoken {
 	var out []spoken
 	var cur spoken
 	for i, w := range words {
-		text := clean(w.W)
 		if len(cur.words) == 0 {
 			cur.t0 = w.Start
 		}
-		cur.words = append(cur.words, text)
+		cur.words = append(cur.words, w.W) // joinTokens cleaned it
 		cur.t1 = max(cur.t1, w.End, w.Start)
 		last := i == len(words)-1
-		if last || endsSentence(text) || len(cur.words) >= MaxSentenceWords || words[i+1].Start-w.End >= SentencePause {
+		if last || endsSentence(w.W) || len(cur.words) >= MaxSentenceWords || words[i+1].Start-w.End >= SentencePause {
 			out = append(out, cur)
 			cur = spoken{}
 		}
@@ -394,7 +471,7 @@ func passageParagraphs(text string) []paragraph {
 }
 
 // closers may follow a sentence's punctuation.
-const closers = "\"'”’»)]}"
+const closers = "\"'" + closingMarks
 
 // endsSentence reports a word that ends a sentence: its last character before any
 // closing quotes or brackets is . ! ? or ….
