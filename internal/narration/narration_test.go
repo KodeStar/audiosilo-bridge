@@ -253,9 +253,10 @@ func TestClean(t *testing.T) {
 }
 
 // Pieces become words (bridge#191): a leading space starts a word, none continues
-// the one before; closing punctuation alone continues it however it is spaced; a
-// pause of SentencePause, or a piece of whitespace alone, starts a word anyway; a
-// combining mark joins its letter (NFC); a word ends where its last piece does.
+// the one before; closing punctuation alone (a straight quote after it too)
+// continues it however it is spaced; a pause of SentencePause, or a piece of
+// whitespace alone before one, starts a word anyway; a combining mark joins its
+// letter (NFC); a word ends where its last piece does.
 func TestJoinTokens(t *testing.T) {
 	piece := func(w string, start float64) Word { return Word{W: w, Start: start, End: start + 0.1} }
 	got := joinTokens([]Word{
@@ -265,8 +266,10 @@ func TestJoinTokens(t *testing.T) {
 		piece(" stick", 3), piece(" ", 3.1), piece("out", 3.2), // whitespace alone: two words
 		piece(" late", 4), piece("comer", 6.2), // after a 2 s pause: two words
 		piece("", 6.3), piece(" (", 6.4), piece("aside", 6.5), // an empty piece changes nothing; "(" opens
+		piece(" end", 7), piece(" ", 7.1), piece(",", 7.2), // whitespace alone before punctuation: one word
+		piece(" said", 8), piece(` ."`, 8.1), piece(` "`, 8.2), piece("Hi", 8.3), // `."` closes, `"` opens
 	})
-	want := []string{"Audible.", "didn't", "café”", "stick", "out", "late", "comer", "(aside"}
+	want := []string{"Audible.", "didn't", "café”", "stick", "out", "late", "comer", "(aside", "end,", `said."`, `"Hi`}
 	var ws []string
 	for _, w := range got {
 		ws = append(ws, w.W)

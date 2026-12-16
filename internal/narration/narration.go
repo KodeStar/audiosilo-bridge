@@ -293,21 +293,22 @@ func layout(items []item) []paragraph {
 // (whisper.cpp's sub-word tokens, " A"+"udible", "didn"+"'t", "." after a word;
 // mlx-whisper's "-seven" after " eighty", ".org" after " LibriVox", ",000" after a
 // number), and a piece of closing punctuation alone continues it whatever its
-// spacing. A pause of SentencePause or more, or a piece of whitespace alone, starts
-// a word all the same. Each word is clean: the text and the map are made from these
-// same words, so the map's spans are the text as written.
+// spacing. A pause of SentencePause or more starts a word all the same, and a piece
+// of whitespace alone is a space before the next piece. Each word is clean: the
+// text and the map are made from these same words, so the map's spans are the text
+// as written.
 func joinTokens(words []Word) []Word {
 	var out []Word
-	glue := false // out has a word the next piece may continue
+	glue := false  // out has a word the next piece may continue
+	space := false // a piece of whitespace alone came before this one
 	for _, w := range words {
 		text := clean(w.W)
-		spaced := startsWithSpace(w.W)
 		if text == "" {
-			if spaced {
-				glue = false
-			}
+			space = space || startsWithSpace(w.W)
 			continue
 		}
+		spaced := space || startsWithSpace(w.W)
+		space = false
 		if glue && (!spaced || closingPunct(text)) && w.Start-out[len(out)-1].End < SentencePause {
 			last := &out[len(out)-1]
 			last.W = norm.NFC.String(last.W + text)
@@ -346,9 +347,11 @@ const closingMarks = "”’»)]}"
 // as well as close, so it isn't one).
 const gluesLeft = ",.?!;:…%" + closingMarks
 
-// closingPunct reports a piece made only of gluesLeft characters.
+// closingPunct reports a piece made only of gluesLeft characters, a straight quote
+// allowed after them (`."` closes a quotation; a quote alone may open one).
 func closingPunct(s string) bool {
-	return strings.Trim(s, gluesLeft) == ""
+	s = strings.TrimRight(s, `"'`)
+	return s != "" && strings.Trim(s, gluesLeft) == ""
 }
 
 // spoken is a sentence being made from words.
