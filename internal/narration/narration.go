@@ -290,7 +290,7 @@ func layout(items []item) []paragraph {
 // same words, so the map's spans are the text as written.
 func joinTokens(words []Word) []Word {
 	var out []Word
-	glue := false // the piece before had text, with no break since
+	glue := false // out has a word the next piece may continue
 	for _, w := range words {
 		text := clean(w.W)
 		spaced := startsWithSpace(w.W)
@@ -300,8 +300,8 @@ func joinTokens(words []Word) []Word {
 			}
 			continue
 		}
-		if n := len(out); n > 0 && glue && (!spaced || closingPunct(text)) && w.Start-out[n-1].End < SentencePause {
-			last := &out[n-1]
+		if glue && (!spaced || closingPunct(text)) && w.Start-out[len(out)-1].End < SentencePause {
+			last := &out[len(out)-1]
 			last.W = norm.NFC.String(last.W + text)
 			last.End = max(last.End, w.End)
 			continue
@@ -329,10 +329,14 @@ func JoinedText(words []Word) string {
 	return strings.Join(ws, " ")
 }
 
+// closingMarks are the closing quotes and brackets: they follow a word, and may
+// follow a sentence's punctuation.
+const closingMarks = "”’»)]}"
+
 // gluesLeft are the characters that, alone, belong to the word before them: the
-// punctuation that follows a word and the closing quotes and brackets (a straight
-// quote may open as well as close, so it isn't one).
-const gluesLeft = ",.?!;:…%”’»)]}"
+// punctuation that follows a word and the closing marks (a straight quote may open
+// as well as close, so it isn't one).
+const gluesLeft = ",.?!;:…%" + closingMarks
 
 // closingPunct reports a piece made only of gluesLeft characters.
 func closingPunct(s string) bool {
@@ -352,14 +356,13 @@ func spokenSentences(words []Word) []spoken {
 	var out []spoken
 	var cur spoken
 	for i, w := range words {
-		text := w.W // joinTokens cleaned it
 		if len(cur.words) == 0 {
 			cur.t0 = w.Start
 		}
-		cur.words = append(cur.words, text)
+		cur.words = append(cur.words, w.W) // joinTokens cleaned it
 		cur.t1 = max(cur.t1, w.End, w.Start)
 		last := i == len(words)-1
-		if last || endsSentence(text) || len(cur.words) >= MaxSentenceWords || words[i+1].Start-w.End >= SentencePause {
+		if last || endsSentence(w.W) || len(cur.words) >= MaxSentenceWords || words[i+1].Start-w.End >= SentencePause {
 			out = append(out, cur)
 			cur = spoken{}
 		}
@@ -457,7 +460,7 @@ func passageParagraphs(text string) []paragraph {
 }
 
 // closers may follow a sentence's punctuation.
-const closers = "\"'”’»)]}"
+const closers = "\"'" + closingMarks
 
 // endsSentence reports a word that ends a sentence: its last character before any
 // closing quotes or brackets is . ! ? or ….

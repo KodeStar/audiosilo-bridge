@@ -274,7 +274,7 @@ func TestJoinTokens(t *testing.T) {
 	if strings.Join(ws, "|") != strings.Join(want, "|") {
 		t.Fatalf("words %q, want %q", ws, want)
 	}
-	if last := piece(" .", 0.2); got[0].Start != 0 || got[0].End != last.End {
+	if got[0].Start != 0 || got[0].End != piece(" .", 0.2).End {
 		t.Fatalf("Audible. spans %v..%v", got[0].Start, got[0].End)
 	}
 }

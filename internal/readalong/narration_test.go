@@ -126,9 +126,10 @@ func TestFromNarrationMissingSentence(t *testing.T) {
 	}
 }
 
-// heldWords are a raw transcript's words as the narration job reads them: normalized,
-// written to transcripts-json/ and read back (a held transcript, made again).
-func heldWords(t *testing.T, rawFile string) []narration.Word {
+// transcriptWords are a raw transcript's words as the narration job reads them:
+// normalized and, when held, written to transcripts-json/ and read back (a held
+// transcript, made again).
+func transcriptWords(t *testing.T, rawFile string, held bool) []narration.Word {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", rawFile)) //nolint:gosec // test fixture
 	if err != nil {
@@ -138,12 +139,14 @@ func heldWords(t *testing.T, rawFile string) []narration.Word {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir := filepath.Join(t.TempDir(), transcript.JSONDir)
-	if err := transcript.WriteNormalized(dir, tr); err != nil {
-		t.Fatal(err)
-	}
-	if tr, err = transcript.ReadNormalized(dir, 1); err != nil {
-		t.Fatal(err)
+	if held {
+		dir := filepath.Join(t.TempDir(), transcript.JSONDir)
+		if err := transcript.WriteNormalized(dir, tr); err != nil {
+			t.Fatal(err)
+		}
+		if tr, err = transcript.ReadNormalized(dir, 1); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var ws []narration.Word
 	for _, s := range tr.Segments {
@@ -158,7 +161,7 @@ func heldWords(t *testing.T, rawFile string) []narration.Word {
 // sub-word tokens are words again ("A"+"udible", "didn"+"'t", "Re"+"acher"), its
 // punctuation tokens sit on the word before them, mlx-whisper's "-seven" and
 // ".org" join theirs; the map's spans are that same text, and a held transcript
-// (stored, read back) makes the same bytes.
+// (stored, read back) makes the same bytes as the fresh one.
 func TestFromNarrationJoinsTokens(t *testing.T) {
 	for _, tc := range []struct {
 		raw  string
@@ -169,7 +172,7 @@ func TestFromNarrationJoinsTokens(t *testing.T) {
 		{"mlx-joins.raw.json", []string{"The price was eighty-seven cents.", "Read it at LibriVox.org.", "She stood at the pier-glass."}},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
-			b := narration.Book{Title: "Book", Language: "en", Words: heldWords(t, tc.raw)}
+			b := narration.Book{Title: "Book", Language: "en", Words: transcriptWords(t, tc.raw, true)}
 			text, ss := narrated(t, b)
 			res, err := FromNarration(text, ss)
 			if err != nil {
@@ -190,12 +193,12 @@ func TestFromNarrationJoinsTokens(t *testing.T) {
 			if w := strings.Join(tc.want, " "); !strings.Contains(string(body), w) {
 				t.Fatalf("the section's text %q lacks %q", string(body), w)
 			}
-			again, _, err := narration.Build(narration.Book{Title: "Book", Language: "en", Words: heldWords(t, tc.raw)})
+			fresh, _, err := narration.Build(narration.Book{Title: "Book", Language: "en", Words: transcriptWords(t, tc.raw, false)})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if sum := sha256.Sum256(again); hex.EncodeToString(sum[:]) != text.EPUB.SHA256 {
-				t.Fatal("the same transcript made different bytes")
+			if sum := sha256.Sum256(fresh); hex.EncodeToString(sum[:]) != text.EPUB.SHA256 {
+				t.Fatal("the held transcript made different bytes from the fresh one")
 			}
 		})
 	}
