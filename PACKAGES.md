@@ -3724,9 +3724,12 @@ internal/
             id) ends the removal unsent: none should be owed (the mapping's
             store write ends it), and a leftover's DELETE would take the mapping (bridge#158).
             One on a link that doesn't know its server's id yet (a retry started before
-            learnServerID kept it) of an account of a known server stays owed, unsent,
-            for the next heartbeat's link (bridge#192): only Remove, whose account is
-            already forgotten here, takes a link of no id as the paired server's.
+            learnServerID kept it, or one whose ask failed) of an account of a known
+            server stays owed, unsent, for a heartbeat's link that knows the id (each
+            beat asks until one does; only a link that knew it owes such a removal, and
+            the pairing keeps it): bridge#192. Remove, whose account is already
+            forgotten here, and a failed sign-in's rollback still take a link of no id
+            as the paired server's.
             Library opens the
             sign-in and lists the library through Service (audibleacct.Audible(opts...):
             the audible package; a stub in tests), which answers ErrRefused on a

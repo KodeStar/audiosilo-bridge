@@ -16,8 +16,10 @@ import (
 // (theirs to send, never another server's) and sends one that is due, unless
 // a call of its account is already on its way (a Remove's DELETE, a
 // rollback's, an earlier retry's, or a mapping's PUT: sending), read again
-// once marked, so a mapping that ended it meanwhile goes unharmed, and ended
-// unsent when the account is mapped here on the paired server. A removed
+// once marked, so a mapping that ended it meanwhile goes unharmed, ended
+// unsent when the account is mapped here on the paired server, and left owed,
+// unsent, when srv doesn't know its server's id but the account's server is
+// known (bridge#192). A removed
 // account's id, or a failed sign-in's, is never used again (a sign-in again of
 // the same Amazon account gets a fresh one), so a late DELETE can't reach an
 // account added since, and this never waits for finishMu.
@@ -65,9 +67,12 @@ func (m *Manager) RetryRemoval(ctx context.Context, srv Server) {
 	switch {
 	case err == nil && a.ServerID != "" && srv.ServerID() == "":
 		// A link that doesn't know its server's id yet (a retry started
-		// before learnServerID kept it) can't tell whether the account is
-		// mapped here, so the removal stays owed, unsent, for the next
-		// heartbeat's link, which knows the id (bridge#192).
+		// before learnServerID kept it, or one whose ask failed) can't tell
+		// whether the account is mapped here, so the removal stays owed,
+		// unsent, for a heartbeat's link that knows the id (each beat asks
+		// until one does; bridge#192). Only a link that knew the id owes such
+		// a removal (a rollback's removeUnkept), and a pairing keeps its
+		// server's id once known, so it isn't held for good.
 		return
 	case err == nil && (a.ServerID == "" || a.ServerID == srv.ServerID()):
 		m.o.Log.Info("audible: dropped a pending server removal of an account mapped on the paired server", "account", r.Account)
