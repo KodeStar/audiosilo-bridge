@@ -860,6 +860,32 @@ func TestRetryOnALinkOfNoIDKeepsARemovalOwedOnAKnownServer(t *testing.T) {
 	e.noPendingRemoval(t)
 }
 
+// bridge#158 and #192 together: a leftover removal of an account mapped on the
+// paired server, read on a link that doesn't know the server's id yet, is
+// neither sent nor ended there; the next retry, on the link that knows the id,
+// ends it unsent.
+func TestRetryOnALinkOfNoIDLeavesALeftoverOfAnAccountMappedHere(t *testing.T) {
+	e := newEnv(t)
+	a := e.signIn(t)
+	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.noServerID = true
+	e.retry()
+	if r, err := e.db.NextAudibleRemoval(t.Context(), e.srv.PairingID(), time.Now()); err != nil || r.Account != a.ID || r.Attempts != 0 || len(e.srv.deleted) != 0 {
+		t.Fatalf("owed removal = %+v, %v; DELETEs %v, want it owed and unsent", r, err, e.srv.deleted)
+	}
+	e.srv.noServerID = false
+	e.retry()
+	if len(e.srv.deleted) != 0 {
+		t.Fatalf("DELETEs %v of an account mapped on the paired server, want none", e.srv.deleted)
+	}
+	if _, ok := e.srv.put[a.ID]; !ok {
+		t.Fatal("the account's mapping is gone from the paired server")
+	}
+	e.noPendingRemoval(t)
+}
+
 // A removed account's DELETE owed on the paired server goes on a link that
 // doesn't know the server's id yet: nothing is kept here to tell apart.
 func TestRetryOnALinkOfNoIDSendsARemovedAccountsDelete(t *testing.T) {
