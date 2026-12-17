@@ -60,10 +60,19 @@ func (m *Manager) RetryRemoval(ctx context.Context, srv Server) {
 	// owed with the account mapped here (a mapping's or a sign-in's store
 	// write ends it), but one left there whatever the cause would take the
 	// account's mapping with its DELETE (bridge#158), so it ends unsent. As
-	// Remove, an account or link of no known server id is the paired
-	// server's.
+	// Remove, an account of no known server id is the paired server's.
 	a, err := m.o.DB.GetAudibleAccount(ctx, r.Account)
 	switch {
+	case err == nil && a.ServerID != "" && srv.ServerID() == "":
+		// A link that doesn't know its server's id yet (a retry started
+		// before learnServerID kept it) can't tell whether the account is
+		// mapped here: a kept account's removal is owed only once the paired
+		// server's id is known (a failed sign-in again of an account mapped
+		// on another server), so it stays owed, unsent, for the next
+		// heartbeat's link, which knows the id (bridge#192). Unlike Remove's
+		// DELETE, which goes with the account already forgotten here, ending
+		// it would lose a DELETE still owed.
+		return
 	case err == nil && (a.ServerID == "" || !a.OnOtherServer(srv.ServerID())):
 		m.o.Log.Info("audible: dropped a pending server removal of an account mapped on the paired server", "account", r.Account)
 		m.clearRemoval(ctx, r.Account)
