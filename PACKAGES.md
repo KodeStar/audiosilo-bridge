@@ -3720,9 +3720,16 @@ internal/
             (putMapping, under sending from before the PUT until that write: a
             DELETE already on its way is waited for first, and no heartbeat's
             goes in between: a retry reads its removal again once marked). A retry
-            whose account is mapped here on the paired server (or either server id
-            is unknown) ends the removal unsent: none should be owed (the mapping's
+            whose account is mapped here on the paired server (or has no known server
+            id) ends the removal unsent: none should be owed (the mapping's
             store write ends it), and a leftover's DELETE would take the mapping (bridge#158).
+            One on a link that doesn't know its server's id yet (a retry started before
+            learnServerID kept it, or one whose ask failed) of an account of a known
+            server stays owed, unsent, for a heartbeat's link that knows the id (each
+            beat asks until one does; only a link that knew it owes such a removal, and
+            the pairing keeps it): bridge#192. Remove, whose account is already
+            forgotten here, and a failed sign-in's rollback still take a link of no id
+            as the paired server's.
             Library opens the
             sign-in and lists the library through Service (audibleacct.Audible(opts...):
             the audible package; a stub in tests), which answers ErrRefused on a

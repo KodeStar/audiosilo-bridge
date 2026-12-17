@@ -788,17 +788,19 @@ func TestMappingCancelledAfterItsPutIsKept(t *testing.T) {
 
 // bridge#158: a removal left owed for an account mapped on the paired server
 // (none should be: the mapping's store write ends it) ends unsent on the
-// heartbeat: its DELETE would take the account's mapping.
+// heartbeat: its DELETE would take the account's mapping. One of no known
+// server is the paired server's on a link of no known id too.
 func TestRetryEndsALeftoverRemovalOfAnAccountMappedHere(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		noServerID bool // recorded before the server's id was known
-	}{{"mapped here", false}, {"no known server", true}} {
+		retryNoID  bool // retried on a link that doesn't know it yet either
+	}{{"mapped here", false, false}, {"no known server", true, false}, {"no known server, link of no id", true, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newEnv(t)
 			e.srv.noServerID = tc.noServerID
 			a := e.signIn(t)
-			e.srv.noServerID = false
+			e.srv.noServerID = tc.retryNoID
 			if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
 				t.Fatal(err)
 			}
@@ -812,6 +814,97 @@ func TestRetryEndsALeftoverRemovalOfAnAccountMappedHere(t *testing.T) {
 			e.noPendingRemoval(t)
 		})
 	}
+}
+
+// bridge#192: a heartbeat's retry on a link that doesn't know its server's id
+// yet (started before learnServerID kept it) can't tell whether an account
+// mapped on a known server is the paired one's. A failed sign-in again's
+// removal of the copy on the paired server, due again after a 502, stays
+// owed rather than ending as an account mapped here, and the next retry, on
+// the link that knows the id, sends it.
+func TestRetryOnALinkOfNoIDKeepsARemovalOwedOnAKnownServer(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	now := time.Now()
+	e.m.o.Now = func() time.Time { return now }
+	a := e.signIn(t)
+	e.pairElsewhere()
+	e.m.o.DB = failingSignIn{e.db}
+	e.srv.delErr = &link.APIError{Status: http.StatusBadGateway}
+	if _, err := e.trySignIn(); err == nil {
+		t.Fatal("the sign-in was kept")
+	}
+	e.m.o.DB, e.srv.delErr = e.db, nil
+	owed := func(want int) {
+		t.Helper()
+		r, err := e.db.NextAudibleRemoval(ctx, e.srv.PairingID(), now.AddDate(1, 0, 0))
+		if err != nil || r.Account != a.ID || r.Attempts != 1 || len(e.srv.deleted) != want {
+			t.Fatalf("owed removal = %+v, %v; DELETEs %v, want %d", r, err, e.srv.deleted, want)
+		}
+	}
+	owed(1)
+
+	now = now.Add(time.Minute) // the backoff's end: due again
+	e.srv.noServerID = true
+	e.retry()
+	owed(1)
+
+	e.srv.noServerID = false
+	e.retry()
+	if got := e.srv.deleted; len(got) != 2 || got[1] != a.ID {
+		t.Fatalf("DELETEs %v, want the copy of %s removed", got, a.ID)
+	}
+	if kept, err := e.m.Account(ctx, a.ID); err != nil || kept.ServerID != "srv-1" {
+		t.Fatalf("the account = %+v, %v; want it still the first server's", kept, err)
+	}
+	e.noPendingRemoval(t)
+}
+
+// bridge#158 and #192 together: a leftover removal of an account mapped on the
+// paired server, read on a link that doesn't know the server's id yet, is
+// neither sent nor ended there; the next retry, on the link that knows the id,
+// ends it unsent.
+func TestRetryOnALinkOfNoIDLeavesALeftoverOfAnAccountMappedHere(t *testing.T) {
+	e := newEnv(t)
+	a := e.signIn(t)
+	if err := e.db.OweAudibleRemoval(t.Context(), a.ID, e.srv.PairingID()); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.noServerID = true
+	e.retry()
+	if r, err := e.db.NextAudibleRemoval(t.Context(), e.srv.PairingID(), time.Now()); err != nil || r.Account != a.ID || r.Attempts != 0 || len(e.srv.deleted) != 0 {
+		t.Fatalf("owed removal = %+v, %v; DELETEs %v, want it owed and unsent", r, err, e.srv.deleted)
+	}
+	e.srv.noServerID = false
+	e.retry()
+	if len(e.srv.deleted) != 0 {
+		t.Fatalf("DELETEs %v of an account mapped on the paired server, want none", e.srv.deleted)
+	}
+	if _, ok := e.srv.put[a.ID]; !ok {
+		t.Fatal("the account's mapping is gone from the paired server")
+	}
+	e.noPendingRemoval(t)
+}
+
+// A removed account's DELETE owed on the paired server goes on a link that
+// doesn't know the server's id yet: nothing is kept here to tell apart.
+func TestRetryOnALinkOfNoIDSendsARemovedAccountsDelete(t *testing.T) {
+	e := newEnv(t)
+	ctx := t.Context()
+	now := time.Now()
+	e.m.o.Now = func() time.Time { return now }
+	a := e.signIn(t)
+	e.srv.delErr = &link.APIError{Status: http.StatusBadGateway}
+	if _, err := e.m.Remove(ctx, e.srv, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.srv.delErr, e.srv.noServerID = nil, true
+	now = now.Add(time.Minute)
+	e.retry()
+	if got := e.srv.deleted; len(got) != 2 || got[1] != a.ID {
+		t.Fatalf("DELETEs %v, want two of %s", got, a.ID)
+	}
+	e.noPendingRemoval(t)
 }
 
 // A sign-in whose page goes away once the server recorded it is still kept:
