@@ -831,15 +831,13 @@ func TestRetryOnALinkOfNoIDKeepsARemovalOwedOnAKnownServer(t *testing.T) {
 	e.pairElsewhere()
 	e.m.o.DB = failingSignIn{e.db}
 	e.srv.delErr = &link.APIError{Status: http.StatusBadGateway}
-	st, _ := e.m.Start("us")
-	if _, err := e.m.Finish(ctx, e.srv, Finish{Login: st.Login,
-		RedirectURL: "https://www.amazon.com/ap/maplanding?openid.oa2.authorization_code=" + stubCode, Mapping: mapping()}); err == nil {
+	if _, err := e.trySignIn(); err == nil {
 		t.Fatal("the sign-in was kept")
 	}
 	e.m.o.DB, e.srv.delErr = e.db, nil
 	owed := func(want int) {
 		t.Helper()
-		r, err := e.db.NextAudibleRemoval(ctx, "pairing-2", now.AddDate(1, 0, 0))
+		r, err := e.db.NextAudibleRemoval(ctx, e.srv.PairingID(), now.AddDate(1, 0, 0))
 		if err != nil || r.Account != a.ID || r.Attempts != 1 || len(e.srv.deleted) != want {
 			t.Fatalf("owed removal = %+v, %v; DELETEs %v, want %d", r, err, e.srv.deleted, want)
 		}
