@@ -384,7 +384,9 @@ func rangeStart(pos string) (float64, bool) {
 // (bestPackTitle); only a positionless one may claim a listed range. A range
 // that found no pack falls back to the single volumes (at volume 1 through
 // firstRangeFallback). A single volume never claims a listed range, and takes
-// a pack labeled only by its title or folder only when that scores higher.
+// a pack labeled only by its title or folder only when that scores higher. A
+// pack named with no pack word that would claim a single volume
+// (packOnOpener) tries the packs by name instead.
 func (m *BookMatcher) best(q match.Query, position string) (int, float64, bool) {
 	if q.ASIN != "" {
 		for i := range m.cands {
@@ -427,8 +429,10 @@ func (m *BookMatcher) best(q match.Query, position string) (int, float64, bool) 
 	if ok && !isRange && m.packOnOpener(i, cmp.Or(q.Title, q.TitleShort), q.Series) {
 		// A pack named with no pack word never claims the book its title
 		// only adds count words to, nor the series-named opening volume, as
-		// one named with a pack word never does.
-		return -1, 0, false
+		// one named with a pack word never does. It is a pack all the same,
+		// so it tries the packs by name: one the library holds as a pack is
+		// that pack, never a title to back up again.
+		return m.bestPackTitle(q, span, allowRanges)
 	}
 	return i, score, ok
 }

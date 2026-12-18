@@ -298,6 +298,19 @@ func TestCountTitleNeverClaimsTheOpener(t *testing.T) {
 	if got, ok := MatchInBooks([]link.LibraryBook{opener("Expanse"), pack}, rec); !ok || got.Path != pack.Path {
 		t.Errorf("the pack's own folder: matched %q (%v)", got.Path, ok)
 	}
+	// Kept off the opener, it is still a pack: the library's pack folder,
+	// listed as a range or labeled, is that pack (its display match), never
+	// a title to back up again.
+	for _, held := range []link.LibraryBook{
+		{Path: "Corey/Expanse/EX01-03 - The Expanse Books One to Three", Title: "The Expanse: Books One to Three",
+			Authors: []string{"J. Corey"}, Series: series("Expanse", "1-3")},
+		{Path: "Corey/Expanse/The Expanse Box Set", Title: "The Expanse Box Set", Authors: []string{"J. Corey"}, Series: series("Expanse", "")},
+	} {
+		rec := audibleRec("", "The Expanse: Books One to Three", "J. Corey", "The Expanse Novels", "")
+		if got, ok := MatchInBooks([]link.LibraryBook{opener("Expanse"), held}, rec); !ok || got.Path != held.Path {
+			t.Errorf("a held pack %q: matched %q (%v)", held.Path, got.Path, ok)
+		}
+	}
 }
 
 // countTitle reads a series' name and count or box words as a pack's title,

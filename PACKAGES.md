@@ -4154,8 +4154,9 @@ internal/
             ("Books One to Three", "3-Book Bundle", "Saga": countTitle; never
             "Book 1" or a store's " Series"; Stories, Novels or Novellas only
             beside a number, "Exhalation: Stories" being one book), claims no
-            such book unless the book's title is that form too (packOnOpener).
-            An exact ASIN still
+            such book unless the book's title is that form too (packOnOpener)
+            and tries the packs by name instead (bestPackTitle: a pack the
+            library holds is never backed up again). An exact ASIN still
             wins), MatchScored (the match's
             score, match.ScoreASIN for an ASIN), KeepBest
             (of the claims on one path the single best score keeps it; a tie keeps
