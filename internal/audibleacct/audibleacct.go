@@ -807,8 +807,8 @@ func (m *Manager) Account(ctx context.Context, id string) (store.AudibleAccount,
 // sign-in here, so a job claimed in between still reads the old refusal and
 // would answer it for a sign-in it never used: a sync's answer marks the
 // account refused on the server again, an import fails. A job reads the
-// account with this before it says it is refused: it then runs with the new
-// sign-in (sealed by then too). Only a refused account waits, for the change
+// account with this (the sync through AccountWhen) before it says it is
+// refused: it then runs with the new sign-in (sealed by then too). Only a refused account waits, for the change
 // in flight (any account's: finishMu is the Manager's, so a failed sign-in's
 // rollback, Amazon's deregistration past its page's cancel, can hold it a
 // while). The wait follows ctx: a job cancelled meanwhile gives up with

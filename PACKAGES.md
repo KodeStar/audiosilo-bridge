@@ -4043,11 +4043,12 @@ internal/
             Result.SkippedPreorder, its waiting place forgotten) and the push's due skips it until then: the server lists
             a preorder fuzzy-matched to another edition, and Audible denies its content reference.
             audible.sync (light; params
-            link.AudibleSyncParams, strict): the account read with audibleacct SettledAccount; a
+            link.AudibleSyncParams, strict): the account read with audibleacct.AccountWhen (ready:
+            mapped here and not refused, so one wait past a change in flight at most); a
             device refusal fails audible_refused (the server stops
             queueing until a sign-in again maps the account), a sign-in refusal audible_sign_in (the
             server keeps queueing: the next poll Audible answers ends it), another server's or none
-            unknown_account (read again first with AwaitedAccount, as the poll's); lists the titles (store.ListAudibleSync) first, then while sync_retry_at
+            unknown_account (after that one read, as the poll's); lists the titles (store.ListAudibleSync) first, then while sync_retry_at
             is ahead ends "waiting" without calling Audible; reads the push's rows, then lastpositions
             (in batches of 25 ASINs, split on 400/414, in a new random order each sync; a 429/503 waits Audible's Retry-After from when
             it came back, at least 2 min; a read Audible stops partway still syncs the places it gave,
