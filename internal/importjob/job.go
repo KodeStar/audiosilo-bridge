@@ -491,12 +491,13 @@ func TitleAgrees(rec source.Record, b link.LibraryBook) bool {
 			runs = append(runs, titleWords(clean))
 		}
 	}
+	names := [][]string{wordsOf(strings.ToLower(b.Title)), wordsOf(strings.ToLower(path.Base(b.Path)))}
 	for _, run := range runs {
 		if len(run) == 0 {
 			continue
 		}
-		for _, name := range []string{b.Title, path.Base(b.Path)} {
-			if runsOn(wordsOf(strings.ToLower(name)), run) {
+		for _, words := range names {
+			if runsOn(words, run) {
 				return true
 			}
 		}
@@ -546,21 +547,20 @@ func (m *BookMatcher) OwnVolume(rec source.Record, b link.LibraryBook, score flo
 		}
 		want = 1
 	}
-	series := seriesWords(rec.Series)
-	authors := rec.Authors
-	if len(authors) == 0 {
-		authors = []string{rec.Author}
+	by := foldedNames(recordAuthors(rec))
+	if len(by) == 0 {
+		return link.LibraryBook{}, false
 	}
-	by := foldedNames(authors)
+	series := seriesWords(rec.Series)
 	for _, c := range m.books {
-		if c.Path == b.Path || !slices.ContainsFunc(foldedNames(c.Authors), func(a string) bool { return slices.Contains(by, a) }) {
-			continue
-		}
 		at := slices.ContainsFunc(c.Series, func(s link.SeriesRef) bool {
 			n, ok := source.ParsePosition(s.Position)
 			return ok && n == want && seriesKin(series, seriesWords(s.Name))
 		})
-		if at && !OtherVolume(rec, c) && (TitleAgrees(rec, c) || (bareSeriesTitle(title, rec.Series) && seriesNamedBook(c, rec.Series))) {
+		if !at || c.Path == b.Path || !slices.ContainsFunc(foldedNames(c.Authors), func(a string) bool { return slices.Contains(by, a) }) {
+			continue
+		}
+		if !OtherVolume(rec, c) && (TitleAgrees(rec, c) || (bareSeriesTitle(title, rec.Series) && seriesNamedBook(c, rec.Series))) {
 			return c, true
 		}
 	}
@@ -774,11 +774,15 @@ func WorkKey(rec source.Record) string {
 	if pos == "" && bareSeriesTitle(rec.Title, rec.Series) {
 		return ""
 	}
-	authors := rec.Authors
-	if len(authors) == 0 && rec.Author != "" {
-		authors = []string{rec.Author}
+	return title + "\x00" + strings.Join(foldedNames(recordAuthors(rec)), "\x00") + "\x00" + pos
+}
+
+// recordAuthors are rec's authors, its one Author when it lists none.
+func recordAuthors(rec source.Record) []string {
+	if len(rec.Authors) == 0 {
+		return []string{rec.Author}
 	}
-	return title + "\x00" + strings.Join(foldedNames(authors), "\x00") + "\x00" + pos
+	return rec.Authors
 }
 
 // bareSeriesTitle reports whether title is series' bare name: alike folded,

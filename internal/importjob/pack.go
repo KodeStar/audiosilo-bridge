@@ -79,12 +79,11 @@ func marksPack(label string, b link.LibraryBook) bool {
 	return seriesPack(withoutSeries(label, b.Series))
 }
 
-// oneNumber reports whether s places its book at one number ("2", "0.5"),
-// not a range.
+// oneNumber reports whether s places its book at one number ("2", "0.5"; a
+// range is no ParsePosition).
 func oneNumber(s link.SeriesRef) bool {
 	_, ok := source.ParsePosition(s.Position)
-	_, ranged := readRange(rangePosition, s.Position)
-	return ok && !ranged
+	return ok
 }
 
 // withoutSeries is label in lower case with each series name it holds cut
@@ -270,8 +269,7 @@ func (m *BookMatcher) bestPackTitle(q match.Query, span volumeRange, allowRanges
 	return best, high, true
 }
 
-// seriesNamed reports whether candidate i's book is a series-named opening
-// volume: its title is series' name or the name of a series it is in.
+// seriesNamed is seriesNamedBook for candidate i's book.
 func (m *BookMatcher) seriesNamed(i int, series string) bool {
 	return seriesNamedBook(m.books[m.owner[i]], series)
 }

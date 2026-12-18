@@ -268,12 +268,12 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		if b, score, ok := pollMatch(matcher, rec, rejected[rec.ASIN]); ok && matchable(b.Path) {
 			// Matched to another volume, a title may find the library's own
 			// one there (importjob.OwnVolume): shown on it, given no ASIN.
-			if own, found := matcher.OwnVolume(rec, b, score); found && matchable(own.Path) {
-				b, c = own, importjob.NewClaim(rec, own, score)
-				c.Moved = true
-			} else {
-				c = importjob.NewClaim(rec, b, score)
+			own, moved := matcher.OwnVolume(rec, b, score)
+			if moved = moved && matchable(own.Path); moved {
+				b = own
 			}
+			c = importjob.NewClaim(rec, b, score)
+			c.Moved = moved
 			matchedBook[b.Path] = b
 		} else if ok && fs.ValidPath(b.Path) {
 			// A title matched to a book whose path the server won't take

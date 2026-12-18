@@ -863,14 +863,16 @@ func TestSeriesPackOnAVolume(t *testing.T) {
 		return link.LibraryBook{Path: "GS/Magic Steampunk Pirate Booty/Book " + pos, Title: title, Authors: []string{"Grady Sparks"},
 			Series: series("Magic Steampunk Pirate Booty", pos)}
 	}
+	msp1, msp2 := msp("1", "Magic Steampunk Pirate Booty: Magic Steampunk Pirate Booty: The Complete Series, Book 1"),
+		msp("2", "Magic Steampunk Pirate Booty 2: Magic Steampunk Pirate Booty: The Complete Series")
 	otherlife := link.LibraryBook{Path: "WA/Selfless Hero Trilogy/Otherlife Awakenings", Title: "Otherlife Awakenings: The Selfless Hero Trilogy",
 		Authors: []string{"William D. Arand"}, Series: series("Selfless Hero Trilogy", "")}
 	for _, tc := range []struct {
 		b    link.LibraryBook
 		pack bool
 	}{
-		{msp("1", "Magic Steampunk Pirate Booty: Magic Steampunk Pirate Booty: The Complete Series, Book 1"), false},
-		{msp("2", "Magic Steampunk Pirate Booty 2: Magic Steampunk Pirate Booty: The Complete Series"), false},
+		{msp1, false},
+		{msp2, false},
 		{otherlife, false},
 		{link.LibraryBook{Path: "AK/Savage Ascension/The Complete Series", Title: "Savage Ascension: The Complete Series", Series: series("Savage Ascension", "")}, true},
 		{link.LibraryBook{Path: "BM/Mars Trilogy/Mars Nation - The Complete Trilogy", Title: "Mars Nation: The Complete Trilogy", Series: series("Mars Trilogy", "")}, true},
@@ -883,22 +885,18 @@ func TestSeriesPackOnAVolume(t *testing.T) {
 			t.Errorf("%q at %v: pack %v, want %v", tc.b.Title, tc.b.Series, got, tc.pack)
 		}
 	}
-	books := []link.LibraryBook{
-		msp("1", "Magic Steampunk Pirate Booty: Magic Steampunk Pirate Booty: The Complete Series, Book 1"),
-		msp("2", "Magic Steampunk Pirate Booty 2: Magic Steampunk Pirate Booty: The Complete Series"),
-		otherlife,
-	}
+	books := []link.LibraryBook{msp1, msp2, otherlife}
 	for _, tc := range []struct {
 		rec  source.Record
 		want string
 	}{
-		{audibleRec("B0MSPB0001", "Magic Steampunk Pirate Booty", "Grady Sparks", "Magic Steampunk Pirate Booty", "1"), books[0].Path},
-		{audibleRec("B0MSPB0002", "Magic Steampunk Pirate Booty 2", "Grady Sparks", "Magic Steampunk Pirate Booty", "2"), books[1].Path},
+		{audibleRec("B0MSPB0001", "Magic Steampunk Pirate Booty", "Grady Sparks", "Magic Steampunk Pirate Booty", "1"), msp1.Path},
+		{audibleRec("B0MSPB0002", "Magic Steampunk Pirate Booty 2", "Grady Sparks", "Magic Steampunk Pirate Booty", "2"), msp2.Path},
 		{audibleRec("B0OTHERL01", "Otherlife Awakenings", "William D. Arand", "", ""), otherlife.Path},
 	} {
 		got, ok := MatchInBooks(books, tc.rec)
-		if !ok || got.Path != tc.want || SpanMismatch(tc.rec, got) || OtherVolume(tc.rec, got) {
-			t.Errorf("%q: matched %q (%v), span mismatch %v, want %q with its ASIN", tc.rec.Title, got.Path, ok, ok && SpanMismatch(tc.rec, got), tc.want)
+		if span := SpanMismatch(tc.rec, got); !ok || got.Path != tc.want || span || OtherVolume(tc.rec, got) {
+			t.Errorf("%q: matched %q (%v), span mismatch %v, want %q with its ASIN", tc.rec.Title, got.Path, ok, span, tc.want)
 		}
 	}
 }
