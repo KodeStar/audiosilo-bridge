@@ -4157,7 +4157,8 @@ internal/
             a trilogy word beside one volume's number ("Shadow and Bone (The
             Grisha Trilogy, Book 1)", a folder "Grisha Trilogy 1 - ...":
             oneVolume, that volume's series, on either side); a library book
-            the listing numbers as one volume, or whose label holds those words
+            the listing numbers as one volume whose label holds that number
+            too (a box set filed at 1 with no 1 in its label stays a pack), or whose label holds those words
             only in a series it is in ("Otherlife Awakenings: The Selfless Hero
             Trilogy"), is no pack by them (marksPack: the series' name), nor is a
             store's title so numbered or so named when it is matched

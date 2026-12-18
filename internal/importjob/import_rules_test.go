@@ -884,6 +884,7 @@ func TestSeriesPackOnAVolume(t *testing.T) {
 		{otherlife, false},
 		{link.LibraryBook{Path: "AK/Savage Ascension/The Complete Series", Title: "Savage Ascension: The Complete Series", Series: series("Savage Ascension", "")}, true},
 		{link.LibraryBook{Path: "BM/Mars Trilogy/Mars Nation - The Complete Trilogy", Title: "Mars Nation: The Complete Trilogy", Series: series("Mars Trilogy", "")}, true},
+		{link.LibraryBook{Path: "BM/Mars Nation/Box", Title: "Mars Nation: The Complete Trilogy", Series: series("Mars Nation", "1")}, true},
 		{link.LibraryBook{Path: "E/The Ember Trilogy", Title: "The Ember Trilogy", Series: series("The Ember Trilogy", "")}, true},
 		{link.LibraryBook{Path: "E/Ember Trilogy", Title: "The Ember Trilogy", Series: series("Ember Trilogy", "")}, true},
 		{link.LibraryBook{Path: "AS/Life Lines/Book 1", Title: "Book 1 - The Complete Series 1-5", Series: series("Life Lines", "1")}, true},
@@ -892,6 +893,14 @@ func TestSeriesPackOnAVolume(t *testing.T) {
 		if got := bookPackTitle(tc.b) != ""; got != tc.pack {
 			t.Errorf("%q at %v: pack %v, want %v", tc.b.Title, tc.b.Series, got, tc.pack)
 		}
+	}
+	// A box set filed at one number its title does not hold stays a pack: a
+	// volume's title does not take it.
+	box := link.LibraryBook{Path: "BM/Mars Nation/Box", Title: "Mars Nation: The Complete Trilogy", Authors: []string{"Brandon Q. Morris"},
+		Series: series("Mars Nation", "1")}
+	vol1 := audibleRec("B0MARSNAT1", "Mars Nation 1", "Brandon Q. Morris", "Mars Nation", "1")
+	if got, ok := MatchInBooks([]link.LibraryBook{box}, vol1); ok && !SpanMismatch(vol1, got) {
+		t.Errorf("Mars Nation 1 matched the box set %q with its ASIN", got.Path)
 	}
 	books := []link.LibraryBook{msp1, msp2, otherlife}
 	for _, tc := range []struct {

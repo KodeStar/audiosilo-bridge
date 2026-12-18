@@ -64,16 +64,18 @@ func bookPackTitle(b link.LibraryBook) string {
 
 // marksPack reports whether label, b's title or folder name, marks b as a
 // pack (packTitle). A series pack's words mark no book the listing numbers as
-// one volume ("Magic Steampunk Pirate Booty 2: Magic Steampunk Pirate Booty:
-// The Complete Series" at 2), nor one whose label holds them only in the name
-// of a series it is in ("Otherlife Awakenings: The Selfless Hero Trilogy" in
-// "Selfless Hero Trilogy"): there they name the series the book is a volume
-// of, not a box set.
+// one volume that the label numbers so too ("Magic Steampunk Pirate Booty 2:
+// Magic Steampunk Pirate Booty: The Complete Series" at 2), nor one whose
+// label holds them only in the name of a series it is in ("Otherlife
+// Awakenings: The Selfless Hero Trilogy" in "Selfless Hero Trilogy"): there
+// they name the series the book is a volume of, not a box set. A box set
+// filed at one number its label does not hold ("Mars Nation: The Complete
+// Trilogy" at 1) stays a pack.
 func marksPack(label string, b link.LibraryBook) bool {
 	if namedPack(label) {
 		return true
 	}
-	if !seriesPack(label) || slices.ContainsFunc(b.Series, oneNumber) {
+	if !seriesPack(label) || slices.ContainsFunc(b.Series, func(s link.SeriesRef) bool { return numbers(label, s) }) {
 		return false
 	}
 	return seriesPack(withoutSeries(label, b.Series))
@@ -91,11 +93,14 @@ func recordPack(title, series, position string) bool {
 	return marksPack(title, link.LibraryBook{Series: []link.SeriesRef{{Name: series, Position: position}}})
 }
 
-// oneNumber reports whether s places its book at one number ("2", "0.5"; a
-// range is no ParsePosition).
-func oneNumber(s link.SeriesRef) bool {
-	_, ok := source.ParsePosition(s.Position)
-	return ok
+// numbers reports whether s places its book at one number (a range is no
+// ParsePosition) that label holds as a word of its own ("2" or "002" at 2).
+func numbers(label string, s link.SeriesRef) bool {
+	n, ok := source.ParsePosition(s.Position)
+	return ok && slices.ContainsFunc(wordsOf(label), func(w string) bool {
+		v, ok := source.ParsePosition(w)
+		return ok && v == n
+	})
 }
 
 // withoutSeries is label in lower case with each series name it holds cut
