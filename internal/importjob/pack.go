@@ -21,13 +21,21 @@ var publisherPack = regexp.MustCompile(`(?i)\bpublisher['’]s pack\b`)
 var completePack = regexp.MustCompile(`(?i)\b(?:the )?complete (?:series|collection)\b`)
 var trilogyPack = regexp.MustCompile(`(?i)\b(?:duology|trilogy)\b`)
 
+// oneVolume names one volume of a series: "Book 1", "Book One", "Vol. 2",
+// "Part 3", "#1", or a number right after the duology or trilogy word
+// ("Grisha Trilogy 1"). Beside a trilogy word it is that volume's title
+// ("Shadow and Bone (The Grisha Trilogy, Book 1)", "Book One in the Lord of
+// the Rings Trilogy"), not the pack's.
+var oneVolume = regexp.MustCompile(`(?i)\b(?:book|volume|vol\.?|part)\s*#?\s*(?:\d+|one|two|three|first|second|third)\b|#\s*\d|\b(?:duology|trilogy)\s*[,:(]?\s*\d`)
+
 // packTitle reports whether title names a pack: a pack word, a range of
 // volumes, a publisher's pack, a complete series or a duology or trilogy
-// (bridge#162). A bare "Collection" is a pack word too (packWord), so
+// (bridge#162), unless the trilogy word only names one volume's series
+// (oneVolume). A bare "Collection" is a pack word too (packWord), so
 // "Four: A Divergent Collection" is read as one.
 func packTitle(title string) bool {
 	return packWord.MatchString(title) || titleRange.MatchString(title) || publisherPack.MatchString(title) ||
-		completePack.MatchString(title) || trilogyPack.MatchString(title)
+		completePack.MatchString(title) || (trilogyPack.MatchString(title) && !oneVolume.MatchString(title))
 }
 
 // bookPackTitle is the label that marks b as a pack, its title or else its

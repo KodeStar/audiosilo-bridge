@@ -4145,7 +4145,10 @@ internal/
             found no pack falls back for display to the best single that is not
             the series-named opener (firstRangeFallback). A pack title is a pack
             word (Collection included), a range, a publisher's pack, a complete
-            series or collection, or a duology or trilogy (bridge#162); a pack
+            series or collection, or a duology or trilogy (bridge#162), but not
+            a trilogy word beside one volume's number ("Shadow and Bone (The
+            Grisha Trilogy, Book 1)", a folder "Grisha Trilogy 1 - ...":
+            oneVolume, that volume's series, on either side); a pack
             named with none of them, its title only the book's own title or (on
             a series-named opener) a series' name and count or box words
             ("Books One to Three", "3-Book Bundle", "Saga": countTitle; never

@@ -324,3 +324,46 @@ func TestCountTitle(t *testing.T) {
 		}
 	}
 }
+
+// A duology or trilogy word beside one volume's number names that volume's
+// series, not a pack: on either side ("Shadow and Bone (The Grisha Trilogy,
+// Book 1)", a folder "Grisha Trilogy 1 - Shadow and Bone", the store's
+// "Shadow and Bone: The Grisha Trilogy, Book 1"), the volume keeps its match
+// and its ASIN; the trilogy itself is still a pack.
+func TestTrilogyVolumeIsNoPack(t *testing.T) {
+	for _, tc := range []struct {
+		title string
+		want  bool
+	}{
+		{"The Grisha Trilogy", true},
+		{"The Grisha Trilogy: Shadow and Bone, Siege and Storm, Ruin and Rising", true},
+		{"The Grisha Trilogy (Books 1-3)", true},
+		{"Six of Crows Duology", true},
+		{"Shadow and Bone (The Grisha Trilogy, Book 1)", false},
+		{"Shadow and Bone: The Grisha Trilogy, Book One", false},
+		{"The Fellowship of the Ring: Book One in the Lord of the Rings Trilogy", false},
+		{"Grisha Trilogy 1 - Shadow and Bone", false},
+		{"Shadow and Bone (Grisha Trilogy #1)", false},
+	} {
+		if got := packTitle(tc.title); got != tc.want {
+			t.Errorf("packTitle(%q) = %v, want %v", tc.title, got, tc.want)
+		}
+	}
+	au := []string{"Leigh Bardugo"}
+	for _, b := range []link.LibraryBook{
+		{Path: "Bardugo/Grisha/GT01 - Shadow and Bone", Title: "Shadow and Bone (The Grisha Trilogy, Book 1)", Authors: au, Series: series("The Grisha Trilogy", "1")},
+		{Path: "Bardugo/Grisha Trilogy 1 - Shadow and Bone", Title: "Shadow and Bone", Authors: au, Series: series("The Grisha Trilogy", "1")},
+	} {
+		for _, tc := range []struct{ title, series string }{
+			{"Shadow and Bone", "The Grisha Trilogy"},
+			{"Shadow and Bone", "Shadow and Bone"}, // the series-named opener
+			{"Shadow and Bone: The Grisha Trilogy, Book 1", "The Grisha Trilogy"},
+		} {
+			rec := audibleRec("B0GRISHA01", tc.title, "Leigh Bardugo", tc.series, "1")
+			got, ok := MatchInBooks([]link.LibraryBook{b}, rec)
+			if !ok || got.Path != b.Path || SpanMismatch(rec, got) {
+				t.Errorf("%q in %q on %q: matched %q (%v)", tc.title, tc.series, b.Path, got.Path, ok)
+			}
+		}
+	}
+}
