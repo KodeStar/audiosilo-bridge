@@ -491,10 +491,10 @@ func PositionAgrees(rec source.Record, b link.LibraryBook) (agrees, disagrees bo
 }
 
 // OtherVolume reports whether rec names another volume of its series than
-// the one b holds, so b takes no ASIN from it (the poll's enrichment and
-// joinedBooks) and the poll reports rec unmatched (NewClaim's Other). Their series numbers disagree (PositionAgrees), unless both
-// titles name the same book ("New Spring" at 0 on Audible and 0.5 in the
-// library). Or b's title is rec's series name and a number ("Iron Vale 3")
+// the one b holds, so b takes no ASIN from it (joinedBooks) and a poll's
+// claim on b is Other (NewClaim): rec is reported unmatched. Their series
+// numbers disagree (PositionAgrees), unless both titles name the same book
+// ("New Spring" at 0 on Audible and 0.5 in the library). Or b's title is rec's series name and a number ("Iron Vale 3")
 // that is not rec's: its position, else 1 for a title that is the series name.
 // The matcher's bare-title rule matches the opener's title to a numbered
 // sequel's folder, and PositionAgrees says nothing when rec has no position or
@@ -595,13 +595,18 @@ func repeatsCode(s, code string) bool {
 // word ("Emperor's Edge" is two words).
 var apostrophes = strings.NewReplacer("'", "", "\u2019", "")
 
+// wordsOf is s's words: runs of letters and digits, an apostrophe joining one.
+func wordsOf(s string) []string {
+	return strings.FieldsFunc(apostrophes.Replace(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+}
+
 // initialsOf reports whether code's letters are, case aside, the initials of
 // series' words, all or some of them in order (the server's rule: "DH" for
 // "Dragon Heart", "LT" for "L-T").
 func initialsOf(code, series string) bool {
-	words := strings.FieldsFunc(apostrophes.Replace(series), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
+	words := wordsOf(series)
 	want := []rune(strings.ToLower(code))
 	i := 0
 	for _, w := range words {

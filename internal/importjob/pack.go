@@ -6,7 +6,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/kodestar/audiosilo-bridge/internal/link"
 	"github.com/kodestar/audiosilo-bridge/internal/source"
@@ -74,8 +73,13 @@ func boundsDisagree(title string, spans []volumeRange) bool {
 
 // bookRanges is the distinct ranges b's series positions list.
 func bookRanges(b link.LibraryBook) []volumeRange {
+	return rangesOf(b.Series)
+}
+
+// rangesOf is the distinct ranges refs' positions list.
+func rangesOf(refs []link.SeriesRef) []volumeRange {
 	var spans []volumeRange
-	for _, s := range b.Series {
+	for _, s := range refs {
 		if span, ok := readRange(rangePosition, s.Position); ok && !slices.Contains(spans, span) {
 			spans = append(spans, span)
 		}
@@ -88,21 +92,16 @@ func bookRanges(b link.LibraryBook) []volumeRange {
 // franchise's range says nothing about a volume of another series.
 func rangesIn(b link.LibraryBook, series string) []volumeRange {
 	target := match.NormalizeSeries(series)
-	var spans []volumeRange
-	named := false
+	var in []link.SeriesRef
 	for _, s := range b.Series {
-		if target == "" || match.NormalizeSeries(s.Name) != target {
-			continue
-		}
-		named = true
-		if span, ok := readRange(rangePosition, s.Position); ok && !slices.Contains(spans, span) {
-			spans = append(spans, span)
+		if target != "" && match.NormalizeSeries(s.Name) == target {
+			in = append(in, s)
 		}
 	}
-	if !named {
+	if len(in) == 0 {
 		return bookRanges(b)
 	}
-	return spans
+	return rangesOf(in)
 }
 
 // statedRanges is the distinct bounds a pack labeled by its title or folder
@@ -269,6 +268,8 @@ func (m *BookMatcher) packOnOpener(i int, title, series string) bool {
 var (
 	countNouns = []string{"books", "bundle", "duology", "novellas", "novels", "saga", "set", "sets", "stories", "trilogy", "volumes"}
 	countWords = []string{"a", "all", "and", "book", "complete", "entire", "first", "full", "of", "series", "the", "through", "thru", "to", "whole"}
+	// countNumbers are the numbers one to ten in words.
+	countNumbers = []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}
 )
 
 // countTitle reports whether title is one of names (a series' name, its
@@ -306,15 +307,13 @@ func isCount(w string) bool {
 	if strings.Trim(w, "0123456789") == "" {
 		return true
 	}
-	return slices.Contains([]string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}, w)
+	return slices.Contains(countNumbers, w)
 }
 
 // titleWords are s's words in lower case (letters and digits; an apostrophe
 // joins a word), a leading "the" dropped.
 func titleWords(s string) []string {
-	words := strings.FieldsFunc(strings.ToLower(apostrophes.Replace(s)), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
+	words := wordsOf(strings.ToLower(s))
 	if len(words) > 0 && words[0] == "the" {
 		words = words[1:]
 	}
