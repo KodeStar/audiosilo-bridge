@@ -4211,7 +4211,10 @@ internal/
             COM0-9, LPT0-9, CONIN$, CONOUT$, alone or before an extension, any
             case) gets an
             underscore after its stem; a standalone title Sanitize leaves empty
-            ("???") is named by its ASIN (named); Suggest drops the book's own
+            ("???") is named by its ASIN (named), and so is a series book's
+            with no letter or digit (bridge#111: its series alone would name
+            every such edition alike; a title that is its number keeps the
+            series name and the number); Suggest drops the book's own
             leading position from its titles as SuggestWith does (bridge#47).
             LibriVox L6 exports Sanitize (librivoxjob names its section files
             with it; an Audible backup's file name, audible's safeFileName, is

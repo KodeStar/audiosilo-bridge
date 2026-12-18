@@ -177,21 +177,30 @@ func buildLeaf(prefix string, width int, in Input) string {
 	return Sanitize(prefix + num + " - " + in.Title)
 }
 
-// named is in with a title that Sanitize leaves empty ("???") replaced by the
-// ASIN, so a standalone isn't placed in an empty folder (the author's, as a
-// loose file); a series book is named by its series already (bareTitle). Without
-// an ASIN the title stays as it is (bridge#80).
+// named is in with a title that can't name its folder replaced by the ASIN:
+// a standalone's that Sanitize leaves empty ("???"), so it isn't placed in an
+// empty folder (the author's, as a loose file, bridge#80), and a series
+// book's with no letter or digit left, which would be named from its series
+// alone ("NR03 - Night Road"), every such edition alike (bridge#111). A series
+// book whose title is its number ("13") is named by its series and that
+// number (bareTitle). Without an ASIN the title stays as it is.
 func named(in Input) Input {
-	if in.ASIN == "" || in.SeriesName != "" {
+	if in.ASIN == "" {
 		return in
 	}
-	if Sanitize(in.Title) == "" {
+	if (in.SeriesName == "" && Sanitize(in.Title) == "") || (in.SeriesName != "" && nameless(in.Title)) {
 		in.Title = in.ASIN
 	}
 	if Sanitize(in.TitleShort) == "" {
 		in.TitleShort = in.Title
 	}
 	return in
+}
+
+// nameless reports whether a title has no letter or digit once sanitized:
+// nothing of its own to tell a book by.
+func nameless(t string) bool {
+	return !strings.ContainsFunc(Sanitize(t), func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
 // bareTitle reports whether a cleaned title has nothing of its own to name a folder
