@@ -126,8 +126,9 @@ const (
 // File are "" when State is PlanError. SeriesElsewhere names the series
 // folders that hold the title's series under another author folder the plan
 // did not join (library-relative, sorted, at most 5; omitted when none,
-// bridge#67): the console warns and offers them as the destination. Additive:
-// a server that predates it ignores it.
+// bridge#67): the console warns and offers them as the destination. A server
+// that predates it refuses a titles call carrying it (400, strict decoding),
+// so audiblejob sends such a call again without it.
 type AudiblePlan struct {
 	LibraryID       int64    `json:"library_id"`
 	Path            string   `json:"path"`

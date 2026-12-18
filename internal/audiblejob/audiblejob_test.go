@@ -1,10 +1,12 @@
 package audiblejob
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -78,6 +80,10 @@ type fakeServer struct {
 	enriched map[string]string // path -> asin
 	asinSet  map[string]bool   // paths answering 409 asin_set
 	titleErr int
+	// old is a server that predates series_elsewhere: it refuses a titles
+	// call carrying the field (400), counted in refused.
+	old      bool
+	refused  int
 	rejected string // the ASIN this account marked "Not this book"
 	// limit answers the n-th enrichment call (from 1) 429 with that
 	// Retry-After ("-" for none) when it returns ok.
@@ -139,7 +145,14 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"error":"no such Audible account","code":"unknown_account"}`))
 			return
 		}
-		dec := json.NewDecoder(r.Body)
+		raw, _ := io.ReadAll(r.Body)
+		if f.old && bytes.Contains(raw, []byte(`"series_elsewhere"`)) {
+			f.refused++
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"error":"invalid JSON body"}`))
+			return
+		}
+		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields() // as the server decodes it
 		var body link.AudibleTitles
 		if err := dec.Decode(&body); err != nil {

@@ -2460,8 +2460,9 @@ internal/
             nil list sent as []; 404 unknown_account -> ErrUnknownAccount; each
             AudibleTitle also carries contested_path (omitempty) and planned
             (AudiblePlan {library_id, path, file, kind, siblings, state, conflict,
-            template, series_elsewhere (omitempty, bridge#67: additive, old
-            servers ignore it)}, null when matched; the Plan*/Conflict*
+            template, series_elsewhere (omitempty, bridge#67: an old server
+            refuses a call carrying it, 400, and audiblejob sends that call
+            again without it, the poll's later calls too)}, null when matched; the Plan*/Conflict*
             constants), 4b owner fixes, unreleased on both sides so no capability gate),
             LibraryBooks (limit <= MaxLibraryBooks 500; a refused after -> ErrBadCursor, as the
             feed's since, bridge#50) and Enrich (PUT
@@ -3852,7 +3853,9 @@ internal/
             and file ""), template (as the params gave it), series_elsewhere
             (importjob's PlannedItem.SeriesElsewhere, omitted when none: the
             series folders holding the series under an author folder the plan
-            did not join, sent in every state, error included)}; joins = siblings, or
+            did not join, sent in every state, error included; a server that
+            refuses it, 400, gets the call again without it and the rest of the
+            poll's calls without it)}; joins = siblings, or
             the path's top folder is a listed book's or (mapped) a folder at the
             mount. Disk checks (spelled, vacant) run only when Options.Libraries
             reports the library mapped (writable or not) at Options.Mount's path,
