@@ -83,7 +83,10 @@ func marksPack(label string, b link.LibraryBook) bool {
 // title and the book it names read alike: a series pack's words in a title
 // the store numbers as one volume, or only in its own series' name
 // ("Otherlife Awakenings: The Selfless Hero Trilogy"), name no box set there
-// either, and the title matches that book as a volume.
+// either, and the title matches that book as a volume. SpanMismatch asks
+// with no position, so a series pack's words in a title the store numbers as
+// one volume still keep its ASIN off a single volume: a box set Audible
+// numbers as one is shown there, never written.
 func recordPack(title, series, position string) bool {
 	return marksPack(title, link.LibraryBook{Series: []link.SeriesRef{{Name: series, Position: position}}})
 }

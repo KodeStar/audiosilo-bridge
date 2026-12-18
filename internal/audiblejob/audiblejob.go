@@ -304,6 +304,22 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 			claims[i] = importjob.Claim{}
 		}
 	}
+	// A match moved to its own volume (Claim.Moved) gives way to a title that
+	// claimed that book itself: that one is the book's, so the moved title is
+	// another volume after all (a bare series title Audible lists for a later
+	// volume, bridge#43), reported unmatched as before the move and backed up,
+	// rather than contesting the book or keeping its title's ASIN off it.
+	direct := map[string]bool{}
+	for _, c := range claims {
+		if c.Path != "" && !c.Moved {
+			direct[c.Path] = true
+		}
+	}
+	for i, c := range claims {
+		if c.Moved && direct[c.Path] {
+			claims[i] = importjob.Claim{}
+		}
+	}
 	// A book several titles claimed keeps the best one only (the one whose
 	// series number is the book's, else the best score of those not another
 	// volume; a tie between two works, none): the others are reported

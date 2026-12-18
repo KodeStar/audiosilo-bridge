@@ -464,6 +464,45 @@ func TestPollNumberingDiffers(t *testing.T) {
 	}
 }
 
+// TestPollMovedGivesWay: a bare series title Audible lists with no number
+// (bridge#43) matched to a sequel moves to the opener only while no title
+// claims the opener itself; when the opener's own title does, the bare one is
+// another volume, reported unmatched with no reason (backed up), and the
+// opener's title keeps its ASIN.
+func TestPollMovedGivesWay(t *testing.T) {
+	t.Parallel()
+	const (
+		mt1 = "Cornman/Mage Tank/Book 1"
+		mt3 = "Cornman/Mage Tank/Book 3"
+	)
+	fs := &fakeServer{pageSize: 500, books: []link.LibraryBook{
+		{Path: mt3, Title: "Mage Tank 03", Authors: []string{"Cornman"}, Series: []link.SeriesRef{{Name: "Mage Tank", Position: "3"}}},
+		{Path: mt1, Title: "Mage Tank", Authors: []string{"Cornman"}, Series: []link.SeriesRef{{Name: "Mage Tank", Position: "1"}}},
+	}}
+	accts := &stubAccounts{acct: account(), recs: []source.Record{
+		{ASIN: "B0MAGETNK1", Title: "Mage Tank", Author: "Cornman", Series: "Mage Tank", SeriesPosition: "1", Sequence: 1, HasSequence: true},
+		{ASIN: "B0MAGETNK2", Title: "Mage Tank", Author: "Cornman", Series: "Mage Tank"},
+	}}
+	h := setup(t, fs, accts)
+	res, err := run(t, h, "acct0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]link.AudibleTitle{}
+	for _, tt := range fs.calls[0].Titles {
+		by[tt.ASIN] = tt
+	}
+	if got := by["B0MAGETNK1"]; got.Match == nil || got.Match.Path != mt1 {
+		t.Errorf("opener = %+v, want matched to %q", got, mt1)
+	}
+	if got := by["B0MAGETNK2"]; got.Match != nil || got.Reason != "" {
+		t.Errorf("bare title = %+v, want unmatched with no reason", got)
+	}
+	if want := map[string]string{mt1: "B0MAGETNK1"}; fmt.Sprint(fs.enrichedNow()) != fmt.Sprint(want) || res.Contested != 0 {
+		t.Fatalf("result %+v, enriched %v, want %v", res, fs.enrichedNow(), want)
+	}
+}
+
 // TestPollPackOnVolumeNotEnriched: a pack whose title fell back to the folder
 // at its first volume's position matches it, but that folder may hold one
 // volume, so the pack's ASIN never goes onto it; a pack on its own range

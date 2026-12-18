@@ -879,7 +879,7 @@ func twinKey(b link.LibraryBook) string {
 func SpanMismatch(rec source.Record, b link.LibraryBook) bool {
 	recSpan, ranged := readRange(rangePosition, rec.SeriesPosition)
 	title := cmp.Or(rec.Title, rec.TitleShort)
-	pack := recordPack(title, rec.Series, rec.SeriesPosition)
+	pack := recordPack(title, rec.Series, "") // its number aside: a box set Audible numbers as one keeps its ASIN off a volume
 	if spans := rangesIn(b, rec.Series); len(spans) > 0 {
 		if ranged {
 			return rec.HasSequence || !slices.Contains(spans, recSpan)

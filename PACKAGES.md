@@ -3821,7 +3821,8 @@ internal/
             title is not the book's (TitleAgrees), Other when OtherVolume refuses
             a match no ASIN made to a book whose title is not the title's; a match
             to another volume first moves to the library's own volume when it
-            holds one (BookMatcher.OwnVolume, Claim.Moved): a tie keeps none unless
+            holds one (BookMatcher.OwnVolume, Claim.Moved), and gives way to a
+            title that claims that book itself (then unmatched, backed up): a tie keeps none unless
             it is one work owned twice, which all keep: dropping it would download
             it again; a preorder gives way before that to a library title that
             claims its book: another edition), the others go out unmatched, with Reason
@@ -4159,8 +4160,10 @@ internal/
             the listing numbers as one volume, or whose label holds those words
             only in a series it is in ("Otherlife Awakenings: The Selfless Hero
             Trilogy"), is no pack by them (marksPack: the series' name), nor is a
-            store's title so numbered or so named (recordPack, the same rule on
-            the title side, in MatchScored and SpanMismatch); a pack
+            store's title so numbered or so named when it is matched
+            (recordPack, the same rule on the title side, in MatchScored;
+            SpanMismatch asks it with no position, so a numbered title's
+            series pack words still keep its ASIN off a single volume); a pack
             named with none of them, its title only the book's own title or (on
             a series-named opener) a series' name and count or box words
             ("Books One to Three", "3-Book Bundle", "Saga": countTitle; never
