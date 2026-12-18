@@ -2460,8 +2460,9 @@ internal/
             nil list sent as []; 404 unknown_account -> ErrUnknownAccount; each
             AudibleTitle also carries contested_path (omitempty) and planned
             (AudiblePlan {library_id, path, file, kind, siblings, state, conflict,
-            template}, null when matched; the Plan*/Conflict* constants), 4b owner
-            fixes, unreleased on both sides so no capability gate),
+            template, series_elsewhere (omitempty, bridge#67: additive, old
+            servers ignore it)}, null when matched; the Plan*/Conflict*
+            constants), 4b owner fixes, unreleased on both sides so no capability gate),
             LibraryBooks (limit <= MaxLibraryBooks 500; a refused after -> ErrBadCursor, as the
             feed's since, bridge#50) and Enrich (PUT
             .../enrichment?path= {"asin"}: 409 asin_set -> ErrASINSet, any 404 ->
@@ -3848,7 +3849,10 @@ internal/
             Planner.Expect, the first by position series_new and the rest beside
             it, bridge#43), state new|joins|exists|error, conflict
             (exists: file|book|audio, vacant's refusal; error: the message, path
-            and file ""), template (as the params gave it)}; joins = siblings, or
+            and file ""), template (as the params gave it), series_elsewhere
+            (importjob's PlannedItem.SeriesElsewhere, omitted when none: the
+            series folders holding the series under an author folder the plan
+            did not join, sent in every state, error included)}; joins = siblings, or
             the path's top folder is a listed book's or (mapped) a folder at the
             mount. Disk checks (spelled, vacant) run only when Options.Libraries
             reports the library mapped (writable or not) at Options.Mount's path,
@@ -4227,13 +4231,23 @@ internal/
             folded title, authors and series alike, positions by value; no
             enrichment by words), Planner (NewPlanner(books), Plan(rec, mode,
             template): destinations only, each item's RelPath, Kind
-            (placement.Kind) and Siblings (the series' books listed), over one
+            (placement.Kind), Siblings (the series' books listed) and
+            SeriesElsewhere, over one
             library: AuthorFolders once and the books indexed by normalized
             series, siblings by tolerant author + series in list order (the one
             sibling rule; bridge#47 removed SiblingsFromBooks and the batch Plan,
-            which only tests used); Expect(recs) names a batch, so the records
+            which only tests used); with none, Planner.anchor looks the series
+            up alone (bridge#67): exactly one author folder holding it whose
+            books share any credit with any of the record's Authors (a co-author
+            credited first) is joined, series_existing, with that folder as the
+            record's author (a template's {Author} too); several folders, or one
+            with no credit in common (a pen name, an unrelated author's
+            same-named series), are never merged: the plan stays as it was and
+            SeriesElsewhere names their series folders (path.Dir of each book,
+            sorted, at most MaxSeriesElsewhere 5; books at the library's root
+            count for neither); Expect(recs) names a batch, so the records
             of a series the library has none of (one author by the sibling
-            rule) are planned beside each other, the first by position as its
+            rule, none anchored by the series alone) are planned beside each other, the first by position as its
             series' first and each other one beside the ones before it (as a
             backup in that order leaves them: bookPath, the folder a template
             names alone or the file's, a loose file at the root itself), its

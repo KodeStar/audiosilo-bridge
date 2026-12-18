@@ -77,7 +77,8 @@ func (t *titlePlanner) close() {
 // plan is rec's planned destination.
 func (t *titlePlanner) plan(rec source.Record) *link.AudiblePlan {
 	item, err := destination(ImportParams{Template: t.template}, rec, t.planner)
-	p := &link.AudiblePlan{LibraryID: t.libraryID, Kind: planKind(item.Kind), Siblings: item.Siblings, Template: t.template}
+	p := &link.AudiblePlan{LibraryID: t.libraryID, Kind: planKind(item.Kind), Siblings: item.Siblings, Template: t.template,
+		SeriesElsewhere: item.SeriesElsewhere}
 	failed := func(err error) *link.AudiblePlan {
 		p.Path, p.File, p.State, p.Conflict = "", "", link.PlanError, err.Error()
 		return p
