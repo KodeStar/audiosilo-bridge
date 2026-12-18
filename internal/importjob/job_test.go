@@ -1,6 +1,7 @@
 package importjob
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
@@ -211,7 +212,7 @@ func TestPlannerKindAndSiblings(t *testing.T) {
 			t.Errorf("%s: siblings %v, want %v", recs[i].Title, viaIndex, want.siblings)
 		}
 		items, err := planAll(recs[i:i+1], planOptions{Mode: placement.ModeAuto, Books: books})
-		if err != nil || items[0] != item {
+		if err != nil || !reflect.DeepEqual(items[0], item) {
 			t.Errorf("%s: Plan = %+v, %v; the planner %+v", recs[i].Title, items, err, item)
 		}
 	}
@@ -355,5 +356,129 @@ func TestPlannerExpectAnchorsOnTheTitlesBefore(t *testing.T) {
 				t.Errorf("%s, %s: kind %v, want %v", c.name, r.ASIN, item.Kind, wantKind)
 			}
 		}
+	}
+}
+
+// TestPlannerSeriesAlone (bridge#67): a record whose author finds none of its
+// series' books looks the series up alone. One author folder sharing any
+// credit with the record (a co-author credited first) is joined under that
+// folder's spelling; a pen name, an unrelated author's same-named series, or
+// several folders are never merged, only named in SeriesElsewhere (sorted, at
+// most MaxSeriesElsewhere). Books at the library's root count for neither.
+func TestPlannerSeriesAlone(t *testing.T) {
+	book := func(path, author, series, pos string) link.LibraryBook {
+		return link.LibraryBook{Path: path, Title: path, Authors: []string{author}, Series: []link.SeriesRef{{Name: series, Position: pos}}}
+	}
+	rec := func(series string, seq float64, authors ...string) source.Record {
+		return source.Record{ASIN: "B9", FileName: "Third.m4b", Title: "Third", Author: authors[0], Authors: authors,
+			Series: series, Sequence: seq, HasSequence: true}
+	}
+	var six []link.LibraryBook
+	for _, a := range []string{"F Writer", "E Writer", "D Writer", "C Writer", "B Writer", "A Writer"} {
+		six = append(six, book(a+"/Foo/F01", a, "Foo", "1"))
+	}
+	for _, c := range []struct {
+		name      string
+		books     []link.LibraryBook
+		rec       source.Record
+		template  string
+		want      string
+		kind      placement.Kind
+		siblings  int
+		elsewhere []string
+	}{
+		{"a co-author credited first is placed beside", []link.LibraryBook{
+			book("Real Author/Moon Saga/MS01 - One", "Real Author", "Moon Saga", "1"),
+			book("Real Author/Moon Saga/MS02 - Two", "Real Author", "The Moon Saga", "2"),
+		}, rec("Moon Saga", 3, "Co Writer", "Real Author"), "",
+			"Real Author/Moon Saga/MS03 - Third/Third.m4b", placement.SeriesExisting, 2, nil},
+		{"a template's author is the folder's spelling", []link.LibraryBook{
+			book("R.A. Author/Moon Saga/MS01 - One", "R. A. Author", "Moon Saga", "1"),
+		}, rec("Moon Saga", 3, "Co Writer", "R. A. Author"), "{Author}/{Series}/{Title}/{OriginalFilename}",
+			"R.A. Author/Moon Saga/Third/Third.m4b", placement.SeriesExisting, 1, nil},
+		{"a pen name is flagged, not merged", []link.LibraryBook{
+			book("Pen Name/Night Road/NR01 - One", "Pen Name", "Night Road", "1"),
+		}, rec("Night Road", 3, "Real Name"), "",
+			"Real Name/Night Road/NR03 - Third/Third.m4b", placement.SeriesNew, 0, []string{"Pen Name/Night Road"}},
+		{"two unrelated authors' series are flagged, not merged", []link.LibraryBook{
+			book("Author B/Foo/F01 - One", "Author B", "Foo", "1"),
+			book("Author A/Foo/F01 - One", "Author A", "Foo", "1"),
+			book("Author B/Foo/F02 - Two", "Author B", "Foo", "2"),
+		}, rec("Foo", 3, "Author C"), "",
+			"Author C/Foo/F03 - Third/Third.m4b", placement.SeriesNew, 0, []string{"Author A/Foo", "Author B/Foo"}},
+		{"a co-author of one of two folders is still flagged", []link.LibraryBook{
+			book("Author A/Foo/F01 - One", "Author A", "Foo", "1"),
+			book("Author B/Foo/F01 - One", "Author B", "Foo", "1"),
+		}, rec("Foo", 3, "Author C", "Author A"), "",
+			"Author C/Foo/F03 - Third/Third.m4b", placement.SeriesNew, 0, []string{"Author A/Foo", "Author B/Foo"}},
+		{"at most five folders, sorted", six, rec("Foo", 3, "Author C"), "",
+			"Author C/Foo/F03 - Third/Third.m4b", placement.SeriesNew, 0,
+			[]string{"A Writer/Foo", "B Writer/Foo", "C Writer/Foo", "D Writer/Foo", "E Writer/Foo"}},
+		{"a root-level book has no folder", []link.LibraryBook{
+			book("NR01 - One.m4b", "Pen Name", "Night Road", "1"),
+		}, rec("Night Road", 3, "Real Name"), "",
+			"Real Name/Night Road/NR03 - Third/Third.m4b", placement.SeriesNew, 0, nil},
+		{"the author's own books win over another folder", []link.LibraryBook{
+			book("Other/Foo/X01", "Someone Else", "Foo", "1"),
+			book("Author A/Foo/F01 - One", "Author A", "Foo", "1"),
+		}, rec("Foo", 3, "Author A"), "",
+			"Author A/Foo/F03 - Third/Third.m4b", placement.SeriesExisting, 1, nil},
+		{"a genre folder joins only the books sharing a credit", []link.LibraryBook{
+			book("Fantasy/Author B/Foo/F02 - Two", "Author B", "Foo", "2"),
+			book("Fantasy/Author A/Foo/F01 - One", "Author A", "Foo", "1"),
+		}, rec("Foo", 3, "Author C", "Author A"), "",
+			"Fantasy/Author A/Foo/F03 - Third/Third.m4b", placement.SeriesExisting, 1, nil},
+		{"a prefix folder is no template's author", []link.LibraryBook{
+			book("Audiobooks/Real Author/Moon Saga/MS01 - One", "Real Author", "Moon Saga", "1"),
+		}, rec("Moon Saga", 3, "Co Writer", "Real Author"), "Audiobooks/{Author}/{Series}/{Title}/{OriginalFilename}",
+			"Audiobooks/Real Author/Moon Saga/Third/Third.m4b", placement.SeriesExisting, 1, nil},
+		{"non-Latin series that reduce alike never meet", []link.LibraryBook{
+			book("Ivanov/Война/В01 - One", "Ivanov", "Война", "1"),
+		}, rec("Звезда", 3, "Sidorov"), "",
+			"Sidorov/Звезда/X03 - Third/Third.m4b", placement.SeriesNew, 0, nil},
+		{"a non-Latin series is found by its whole name", []link.LibraryBook{
+			book("Ivanov/Война/В01 - One", "Ivanov", "Война", "1"),
+			book("Pen/Звезда/З01 - One", "Pen", "Звезда", "1"),
+		}, rec("Звезда", 3, "Sidorov"), "",
+			"Sidorov/Звезда/X03 - Third/Third.m4b", placement.SeriesNew, 0, []string{"Pen/Звезда"}},
+		{"the folder the plan goes into is not elsewhere", []link.LibraryBook{
+			book("R.J. Okonkwo/Ninefold/NI01 - One", "Okonkwo, R.J.", "Ninefold", "1"),
+		}, rec("Ninefold", 3, "R.J. Okonkwo"), "",
+			"R.J. Okonkwo/Ninefold/N03 - Third/Third.m4b", placement.SeriesNew, 0, nil},
+	} {
+		mode := placement.ModeAuto
+		if c.template != "" {
+			mode = placement.ModeTemplate
+		}
+		p := NewPlanner(c.books)
+		p.Expect([]source.Record{c.rec, {ASIN: "B8", FileName: "Fourth.m4b", Title: "Fourth", Author: c.rec.Author, Authors: c.rec.Authors,
+			Series: c.rec.Series, Sequence: 4, HasSequence: true}})
+		item, err := p.Plan(c.rec, mode, c.template)
+		if err != nil || item.RelPath != c.want || item.Kind != c.kind || item.Siblings != c.siblings ||
+			!reflect.DeepEqual(item.SeriesElsewhere, c.elsewhere) {
+			t.Errorf("%s: %+v, %v; want %q, %v with %d siblings, elsewhere %q", c.name, item, err, c.want, c.kind, c.siblings, c.elsewhere)
+		}
+	}
+}
+
+// A title its series' books anchor on by the series alone is no batch's
+// first: a later title of the batch that only the author rule would group
+// with it plans on its own, flagged, not beside where the first would have
+// gone had it started the series.
+func TestPlannerExpectSkipsTheSeriesAloneAnchored(t *testing.T) {
+	books := []link.LibraryBook{{Path: "Real Author/Moon Saga/MS01 - One", Title: "One", Authors: []string{"Real Author"},
+		Series: []link.SeriesRef{{Name: "Moon Saga", Position: "1"}}}}
+	joined := source.Record{ASIN: "B3", FileName: "Three.m4b", Title: "Three", Author: "Co Writer", Authors: []string{"Co Writer", "Real Author"},
+		Series: "Moon Saga", Sequence: 3, HasSequence: true}
+	alone := source.Record{ASIN: "B4", FileName: "Four.m4b", Title: "Four", Author: "Co Writer", Series: "Moon Saga", Sequence: 4, HasSequence: true}
+	p := NewPlanner(books)
+	p.Expect([]source.Record{joined, alone})
+	if item, err := p.Plan(joined, placement.ModeAuto, ""); err != nil || item.RelPath != "Real Author/Moon Saga/MS03 - Three/Three.m4b" || item.Siblings != 1 {
+		t.Errorf("joined: %+v, %v", item, err)
+	}
+	item, err := p.Plan(alone, placement.ModeAuto, "")
+	if err != nil || item.RelPath != "Co Writer/Moon Saga/MS04 - Four/Four.m4b" || item.Kind != placement.SeriesNew || item.Siblings != 0 ||
+		!reflect.DeepEqual(item.SeriesElsewhere, []string{"Real Author/Moon Saga"}) {
+		t.Errorf("alone: %+v, %v", item, err)
 	}
 }

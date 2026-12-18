@@ -123,16 +123,22 @@ const (
 // the poll: the library, the file's path in it and its name, the placement's
 // kind and how many of the series' books the library has, the state and its
 // conflict, and the account's template the plan used ("" for Auto). Path and
-// File are "" when State is PlanError.
+// File are "" when State is PlanError. SeriesElsewhere names the series
+// folders that hold the title's series under another author folder the plan
+// did not join (library-relative, sorted, at most 5; omitted when none,
+// bridge#67): the console warns and offers them as the destination. A server
+// that predates it refuses a titles call carrying it (400, strict decoding),
+// so audiblejob sends such a call again without it.
 type AudiblePlan struct {
-	LibraryID int64  `json:"library_id"`
-	Path      string `json:"path"`
-	File      string `json:"file"`
-	Kind      string `json:"kind"`
-	Siblings  int    `json:"siblings"`
-	State     string `json:"state"`
-	Conflict  string `json:"conflict"`
-	Template  string `json:"template"`
+	LibraryID       int64    `json:"library_id"`
+	Path            string   `json:"path"`
+	File            string   `json:"file"`
+	Kind            string   `json:"kind"`
+	Siblings        int      `json:"siblings"`
+	State           string   `json:"state"`
+	Conflict        string   `json:"conflict"`
+	Template        string   `json:"template"`
+	SeriesElsewhere []string `json:"series_elsewhere,omitempty"`
 }
 
 // AudibleTitle is one title of an account's library as a poll reports it.

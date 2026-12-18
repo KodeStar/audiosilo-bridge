@@ -3,9 +3,11 @@ package audiblejob
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -222,6 +224,10 @@ func TestPollPlansTheUnmatched(t *testing.T) {
 		// Two of a series the library has none of (bridge#43): the second joins the first.
 		rec("B0PLAN0105", "Second Dawn", "New Writer", "Dawn Road", 2),
 		rec("B0PLAN0104", "First Dawn", "New Writer", "Dawn Road", 1),
+		// A series the library holds under another author folder (bridge#67):
+		// a co-author credited first joins it, a pen name is only flagged.
+		coAuthored("B0PLAN0106", "The Copper Grove", "Orchard Cycle", 2, "Lark Vey", "Mara Quill"),
+		rec("B0PLAN0107", "Ninefold Rising", "Okon Pseudo", "Ninefold", 2),
 	}}
 	h := setup(t, fs, accts)
 	h.o.Libraries = &stubLibs{known: true, lib: link.Library{ID: 1, Name: "Books", Root: "/srv/books"},
@@ -249,9 +255,13 @@ func TestPollPlansTheUnmatched(t *testing.T) {
 			State: link.PlanJoins, Template: tmpl},
 		"B0PLAN0105": {LibraryID: 1, Path: "Library/New Writer/Second Dawn/Second Dawn.m4b", File: "Second Dawn.m4b", Kind: link.PlanSeriesExisting,
 			Siblings: 1, State: link.PlanJoins, Template: tmpl},
+		"B0PLAN0106": {LibraryID: 1, Path: "Library/Mara Quill/The Copper Grove/The Copper Grove.m4b", File: "The Copper Grove.m4b",
+			Kind: link.PlanSeriesExisting, Siblings: 2, State: link.PlanJoins, Template: tmpl},
+		"B0PLAN0107": {LibraryID: 1, Path: "Library/Okon Pseudo/Rising/Ninefold Rising.m4b", File: "Ninefold Rising.m4b",
+			Kind: link.PlanSeriesNew, State: link.PlanJoins, Template: tmpl, SeriesElsewhere: []string{"R.J. Okonkwo/Ninefold"}},
 	}
 	for asin, w := range want {
-		if p := byASIN[asin].Planned; p == nil || *p != w {
+		if p := byASIN[asin].Planned; p == nil || !reflect.DeepEqual(*p, w) {
 			t.Errorf("%s planned %+v, want %+v", asin, p, w)
 		}
 	}
@@ -295,6 +305,61 @@ func TestPollParamsTemplate(t *testing.T) {
 	if b, _ := json.Marshal(Params{Account: "acct0001"}); string(b) != `{"account":"acct0001"}` {
 		t.Errorf("params = %s", b)
 	}
+}
+
+// coAuthored is rec with several author credits, the first one first.
+// TestPollOldServerRefusesSeriesElsewhere: a server that predates
+// series_elsewhere refuses a titles call carrying it, so the poll sends that
+// call again without the field, and the calls after it go without it at once.
+func TestPollOldServerRefusesSeriesElsewhere(t *testing.T) {
+	t.Parallel()
+	fs := &fakeServer{pageSize: 500, books: goldenBooks(), old: true}
+	accts := &stubAccounts{acct: account()}
+	for i := range link.MaxAudibleTitles {
+		accts.recs = append(accts.recs, rec(fmt.Sprintf("B0FILL%04d", i), fmt.Sprintf("Filler Title %d", i), "Fill Writer", "", 0))
+	}
+	accts.recs = append(accts.recs,
+		rec("B0PLAN0107", "Ninefold Rising", "Okon Pseudo", "Ninefold", 2),
+		rec("B0PLAN0108", "Ninefold Falling", "Okon Pseudo", "Ninefold", 3))
+	accts.recs[0] = rec("B0PLAN0109", "Ninefold Waking", "Okon Pseudo", "Ninefold", 1)
+	h := setup(t, fs, accts)
+	h.o.Libraries = &stubLibs{known: true, lib: link.Library{ID: 1, Name: "Books", Root: "/srv/books"},
+		status: link.LibraryStatus{LibraryID: 1, Mapped: false}}
+	if _, err := run(t, h, "acct0001"); err != nil {
+		t.Fatal(err)
+	}
+	if fs.refused != 1 || len(fs.calls) != 2 {
+		t.Fatalf("refused %d, stored %d calls", fs.refused, len(fs.calls))
+	}
+	planned := 0
+	for _, c := range fs.calls {
+		for _, tt := range c.Titles {
+			if strings.HasPrefix(tt.ASIN, "B0PLAN") {
+				if tt.Planned == nil || tt.Planned.SeriesElsewhere != nil || tt.Planned.Path == "" {
+					t.Errorf("%s planned %+v", tt.ASIN, tt.Planned)
+				}
+				planned++
+			}
+		}
+	}
+	if planned != 3 {
+		t.Fatalf("%d of the series' titles stored", planned)
+	}
+
+	// A server that reads it gets it.
+	fs.old, fs.calls = false, nil
+	if _, err := run(t, h, "acct0001"); err != nil {
+		t.Fatal(err)
+	}
+	if p := fs.calls[0].Titles[0].Planned; fs.refused != 1 || p == nil || !reflect.DeepEqual(p.SeriesElsewhere, []string{"R.J. Okonkwo/Ninefold"}) {
+		t.Fatalf("refused %d, planned %+v", fs.refused, p)
+	}
+}
+
+func coAuthored(asin, title, series string, seq float64, authors ...string) source.Record {
+	r := rec(asin, title, authors[0], series, seq)
+	r.Authors = authors
+	return r
 }
 
 func runParams(t *testing.T, h *Handler, params json.RawMessage) (Result, error) {

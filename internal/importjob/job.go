@@ -27,7 +27,17 @@ type PlannedItem struct {
 	// beside it (Planner.Expect).
 	Kind     placement.Kind
 	Siblings int
+	// SeriesElsewhere is set when the library holds the series only under
+	// author folders the plan did not join (a pen name, an unrelated author's
+	// same-named series, or several folders): those books' series folders,
+	// library-relative, sorted, at most MaxSeriesElsewhere (Planner.anchor,
+	// bridge#67). Nil otherwise.
+	SeriesElsewhere []string
 }
+
+// MaxSeriesElsewhere caps PlannedItem.SeriesElsewhere (the wire's
+// series_elsewhere, which the server caps too).
+const MaxSeriesElsewhere = 5
 
 // Planner plans records over one library's books: the author folders
 // (AuthorFolders) are found once, and the books indexed by series, so a
@@ -78,13 +88,14 @@ func (p *Planner) siblings(author, series string) []link.LibraryBook {
 // titles): the ones of a series the library has no book of are planned beside
 // each other (bridge#43), so only the first (by position, then as given) is
 // the first of its series and the others join it, as they will once it is
-// backed up. A record needs an ASIN to be one of them; a group is one series
-// by one author under the sibling rule (sameAuthor), as the library's books
-// would be once backed up.
+// backed up. A record needs an ASIN to be one of them, and none of its
+// series' books to anchor on (Planner.anchor, the series-alone lookup
+// included); a group is one series by one author under the sibling rule
+// (sameAuthor), as the library's books would be once backed up.
 func (p *Planner) Expect(recs []source.Record) {
 	var groups []*batchGroup
 	for _, rec := range recs {
-		if rec.ASIN == "" || strings.TrimSpace(rec.Series) == "" || len(p.siblings(rec.Author, rec.Series)) > 0 {
+		if rec.ASIN == "" || strings.TrimSpace(rec.Series) == "" || len(p.anchor(rec).books) > 0 {
 			continue
 		}
 		series := match.NormalizeSeries(rec.Series)
@@ -209,10 +220,11 @@ func (p *Planner) batchSiblings(rec source.Record, mode placement.Mode, template
 
 // Plan is rec's destination in mode (with template for ModeTemplate). A
 // template that can't place it is the error, and the item still carries rec's
-// Kind and Siblings.
+// Kind, Siblings and SeriesElsewhere.
 func (p *Planner) Plan(rec source.Record, mode placement.Mode, template string) (PlannedItem, error) {
+	a := p.anchor(rec)
 	var siblings []placement.Sibling
-	for _, b := range p.siblings(rec.Author, rec.Series) {
+	for _, b := range a.books {
 		idx, _ := SeriesPosition(b, rec.Series)
 		siblings = append(siblings, placement.Sibling{RelPath: b.Path, SeriesIndex: idx})
 	}
@@ -220,9 +232,107 @@ func (p *Planner) Plan(rec source.Record, mode placement.Mode, template string) 
 	if n == 0 {
 		siblings, n = p.batchSiblings(rec, mode, template)
 	}
+	if a.author != "" {
+		// Found by the series alone: the author is the one the books are
+		// under, so a template's {Author} lands beside them too (Auto takes
+		// the siblings' folder anyway).
+		rec.Author = a.author
+	}
 	item, err := p.place(rec, mode, template, siblings)
-	item.Siblings = n
+	item.Siblings, item.SeriesElsewhere = n, a.elsewhere
+	if item.RelPath != "" {
+		// A series folder the plan goes into is not elsewhere: one named as
+		// rec's author whose books are credited otherwise ("Okonkwo, R.J.").
+		in := strings.ToLower(item.RelPath)
+		item.SeriesElsewhere = slices.DeleteFunc(item.SeriesElsewhere, func(d string) bool {
+			return strings.HasPrefix(in, strings.ToLower(d)+"/")
+		})
+	}
+	if item.SeriesElsewhere = item.SeriesElsewhere[:min(len(item.SeriesElsewhere), MaxSeriesElsewhere)]; len(item.SeriesElsewhere) == 0 {
+		item.SeriesElsewhere = nil
+	}
 	return item, err
+}
+
+// anchor is what rec's placement anchors on in the library.
+type anchor struct {
+	books []link.LibraryBook // the series' books rec is planned beside
+	// author is the author the plan names when only the series found books:
+	// their author folder's spelling when it names one of rec's credits,
+	// else the first of rec's credits the books share (a folder above the
+	// authors', a genre's or a prefix's, names none); "" for siblings.
+	author string
+	// elsewhere is the series folders holding the series that rec is not
+	// planned beside, sorted, all of them (Plan drops the one it goes into,
+	// then caps them: PlannedItem.SeriesElsewhere).
+	elsewhere []string
+}
+
+// anchor finds rec's siblings and, when there are none, looks its series up
+// alone (bridge#67: a pen name, a co-author credited first, or a narrator-style
+// credit misses the author rule). The series in exactly one author folder whose
+// books share any author with any of rec's credits is joined: the books of it
+// that share one, as the sibling rule's do (a genre folder above the authors'
+// holds others' too); anything else (several folders, or one with no author in
+// common: a pen name, or an unrelated author's same-named series) is never
+// merged, only named in elsewhere for the admin to decide. Books at the
+// library's root have no author folder and count for neither. A series name
+// with letters match.Normalize drops (a non-Latin or accented one) is compared
+// whole (foldSeries), so names that reduce alike, or to nothing, never meet.
+func (p *Planner) anchor(rec source.Record) anchor {
+	sib := p.siblings(rec.Author, rec.Series)
+	if len(sib) > 0 || strings.TrimSpace(rec.Series) == "" {
+		return anchor{books: sib}
+	}
+	key := match.NormalizeSeries(rec.Series)
+	whole := match.Fold(rec.Series) != match.Normalize(rec.Series)
+	if key == "" && !whole {
+		return anchor{} // nothing to name the series by
+	}
+	name := foldSeries(rec.Series)
+	byFolder := map[string][]link.LibraryBook{}
+	var seg string // the last folder seen: the only one when byFolder has one
+	var dirs []string
+	for _, i := range p.bySeries[key] {
+		b := p.books[i]
+		if whole && !slices.ContainsFunc(b.Series, func(s link.SeriesRef) bool { return foldSeries(s.Name) == name }) {
+			continue
+		}
+		if s := authorFolderSeg(b.Path); s != "" {
+			seg = s
+			byFolder[seg] = append(byFolder[seg], b)
+			dirs = append(dirs, path.Dir(b.Path))
+		}
+	}
+	if len(byFolder) == 1 {
+		credits := recordAuthors(rec)
+		credit := Credit(credits)
+		shared := slices.DeleteFunc(slices.Clone(byFolder[seg]), func(b link.LibraryBook) bool {
+			return !sameAuthor(Credit(b.Authors), credit)
+		})
+		if len(shared) > 0 {
+			a := anchor{books: shared}
+			if sameAuthor(seg, credit) {
+				a.author = seg
+			} else {
+				for _, c := range credits {
+					if slices.ContainsFunc(shared, func(b link.LibraryBook) bool { return sameAuthor(Credit(b.Authors), c) }) {
+						a.author = c
+						break
+					}
+				}
+			}
+			return a
+		}
+	}
+	slices.Sort(dirs)
+	return anchor{elsewhere: slices.Compact(dirs)}
+}
+
+// foldSeries is a series name compared whole (match.Fold: every script's
+// letters and digits), Audible's trailing " Series" aside.
+func foldSeries(s string) string {
+	return match.Fold(strings.TrimSuffix(strings.ToLower(strings.TrimSpace(s)), " series"))
 }
 
 // place is rec's destination beside siblings.

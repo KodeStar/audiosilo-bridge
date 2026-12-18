@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -392,10 +394,23 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	}
 
 	rep.Progress(jobs.Progress{Step: "reporting", Code: jobs.SayReportingTitles, Total: len(titles)})
+	plain := false // the server refused series_elsewhere: the rest go without it
 	for start := 0; ; start += link.MaxAudibleTitles {
 		end := min(start+link.MaxAudibleTitles, len(titles))
 		final := end == len(titles)
-		if _, err := srv.PutAudibleTitles(ctx, acct.ID, link.AudibleTitles{PollID: res.PollID, Final: final, Titles: titles[start:end]}); err != nil {
+		call := link.AudibleTitles{PollID: res.PollID, Final: final, Titles: titles[start:end]}
+		if plain {
+			call.Titles = withoutSeriesElsewhere(call.Titles)
+		}
+		_, err := srv.PutAudibleTitles(ctx, acct.ID, call)
+		if err != nil && !plain && badRequest(err) && hasSeriesElsewhere(call.Titles) {
+			// A server older than series_elsewhere (bridge#67) decodes the
+			// titles strictly and refuses the whole call: send it again
+			// without the field, so the poll still reports its titles.
+			plain, call.Titles = true, withoutSeriesElsewhere(call.Titles)
+			_, err = srv.PutAudibleTitles(ctx, acct.ID, call)
+		}
+		if err != nil {
 			return nil, h.serverFailure(ctx, acct.ID, "could not report the titles to the server", err)
 		}
 		rep.Progress(jobs.Progress{Step: "reporting", Code: jobs.SayReportingTitles, Done: end, Total: len(titles)})
@@ -414,6 +429,34 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	h.o.Log.Info("audible: polled", "account", acct.ID, "titles", res.Titles, "matched", res.Matched, "contested", res.Contested,
 		"enriched", res.Enriched, "enrich_failed", res.EnrichFailed, "enrich_deferred", res.EnrichDeferred, "overlong", res.Overlong)
 	return res, nil
+}
+
+// badRequest reports a server's 400.
+func badRequest(err error) bool {
+	var apiErr *link.APIError
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusBadRequest
+}
+
+// hasSeriesElsewhere reports whether any of titles' plans names a series
+// folder elsewhere.
+func hasSeriesElsewhere(titles []link.AudibleTitle) bool {
+	return slices.ContainsFunc(titles, func(t link.AudibleTitle) bool {
+		return t.Planned != nil && len(t.Planned.SeriesElsewhere) > 0
+	})
+}
+
+// withoutSeriesElsewhere is titles with their plans' SeriesElsewhere left
+// out, as copies: titles itself is unchanged.
+func withoutSeriesElsewhere(titles []link.AudibleTitle) []link.AudibleTitle {
+	out := slices.Clone(titles)
+	for i, t := range out {
+		if t.Planned != nil && t.Planned.SeriesElsewhere != nil {
+			p := *t.Planned
+			p.SeriesElsewhere = nil
+			out[i].Planned = &p
+		}
+	}
+	return out
 }
 
 // pollMatch leaves a rejected title unmatched so it gets a backup plan
