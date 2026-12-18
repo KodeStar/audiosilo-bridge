@@ -766,6 +766,9 @@ func TestNewClaimNumberingDiffers(t *testing.T) {
 		{"Hollow Crown", "Hollow Crown", "1", book("IB/Hollow Crown/HC02 - Hollow Crown 2", "Hollow Crown 2", "Hollow Crown", "2"), true},
 		{"Mage Tank", "Mage Tank", "", book("C/Mage Tank/Book 3", "Mage Tank 03", "Mage Tank", "3"), true},
 		{"Ash Road", "Iron Vale", "2", book("OF/IV/Ember", "Ember", "Iron Vale", "3"), true},
+		{"Dungeon Lord", "The Wraith's Haunt: A LitRPG Series", "1", book("HH/Dungeon Lord; Book 04; Ancient Traditions",
+			"Dungeon Lord: Ancient Traditions: The Wraith's Haunt - A LitRPG Series, Book 4", "The Wraith's Haunt - A LitRPG Series", "4"), true},
+		{"Origins", "Wrath", "5", book("W/Wrath/Book 3", "Origins of Wrath", "Wrath", "3"), true},
 		// A title with a number is never cleaned down to words a sequel holds.
 		{"Dragon Emperor 7: Human to Dragon to God", "Dragon Emperor", "7",
 			book("EV/Dragon Emperor/Book 13 - From Human to Dragon to God", "From Human to Dragon to God", "Dragon Emperor", "13"), true},
@@ -801,6 +804,10 @@ func TestTitleAgrees(t *testing.T) {
 		{"Dragon Emperor 7: Human to Dragon to God", "Dragon Emperor", "From Human to Dragon to God", "Book 13", false},
 		{"Necromancer", "Spellmonger", "The Necromancer's Apprentice", "Book 10", false},
 		{"Dungeon Born", "Dungeon Born Saga", "Dungeon Born II", "Dungeon Born II", false},
+		// A bare title followed by more words: the words a series' volumes open with.
+		{"Dungeon Lord", "The Wraith's Haunt: A LitRPG Series", "Dungeon Lord: Ancient Traditions: The Wraith's Haunt - A LitRPG Series, Book 4",
+			"Dungeon Lord; Book 04; Ancient Traditions", false},
+		{"Origins", "Wrath", "Origins of Wrath", "Book 3", false},
 	} {
 		rec := audibleRec("", tc.title, "A", tc.name, "")
 		b := link.LibraryBook{Path: "A/" + tc.folder, Title: tc.bookTitle}

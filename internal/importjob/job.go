@@ -470,34 +470,45 @@ func NewClaim(rec source.Record, b link.LibraryBook, score float64) Claim {
 	return Claim{Path: b.Path, Score: score, Work: WorkKey(rec), Agrees: agrees, Disagrees: disagrees || refused, Other: refused}
 }
 
-// TitleAgrees reports whether rec's own title is b's: its words run on in
-// b's title or folder name among the library's decorations, with no
-// volume's number right after them ("Road to Craft" in "Road to Craft 3",
+// TitleAgrees reports whether rec's own title is b's: its words end b's
+// title or folder name among the library's decorations ("Footwizard" in "042
+// - Spellmonger - Book 013 - Footwizard"). A title's bare words followed by
+// more words are no title of their own: a series' volumes can all open with
+// them ("Dungeon Lord" in "Dungeon Lord: Ancient Traditions", "Origins" in
+// "Origins of Wrath"). Only a title with a number ("Rune Seeker 2" in "Rune
+// Seeker 2 - A LitRPG Adventure"), or one a store's subtitle was cleaned off
+// (match.CleanTitle: "The Road to Vanador" of "The Road to Vanador: A
+// Spellmonger Anthology" in "The Road to Vanador Travelogue"), may run on,
+// and never into a volume's number ("Road to Craft" in "Road to Craft 3",
 // "The End of Insanity" in "The End of Insanity Part 1": another volume). A
-// title with no number is also tried with its series' name and a store's
-// subtitle cleaned off (match.CleanTitle: "The Road to Vanador" of "The Road
-// to Vanador: A Spellmonger Anthology"); one with a number keeps it, as that
-// can drop it ("Dragon Emperor 7: Human to Dragon to God"). A title that is
-// only its series' name (the opener's bare title) is no title of its own:
-// the numbers tell its volumes apart.
+// title with a number is not cleaned, as that can drop it ("Dragon Emperor
+// 7: Human to Dragon to God"). A title that is only its series' name (the
+// opener's bare title) is no title of its own: the numbers tell its volumes
+// apart.
 func TitleAgrees(rec source.Record, b link.LibraryBook) bool {
 	title := cmp.Or(rec.Title, rec.TitleShort)
 	if bareSeriesTitle(title, rec.Series) {
 		return false
 	}
-	runs := [][]string{titleWords(title)}
-	if !strings.ContainsAny(title, "0123456789") {
+	type run struct {
+		words []string
+		open  bool // may be followed by more words
+	}
+	raw := titleWords(title)
+	runs := []run{{raw, strings.ContainsAny(title, "0123456789")}}
+	if !runs[0].open {
 		if clean := match.CleanTitle(title, rec.Series); !bareSeriesTitle(clean, rec.Series) {
-			runs = append(runs, titleWords(clean))
+			words := titleWords(clean)
+			runs = append(runs, run{words, !slices.Equal(words, raw)})
 		}
 	}
 	names := [][]string{wordsOf(strings.ToLower(b.Title)), wordsOf(strings.ToLower(path.Base(b.Path)))}
-	for _, run := range runs {
-		if len(run) == 0 {
+	for _, r := range runs {
+		if len(r.words) == 0 {
 			continue
 		}
 		for _, words := range names {
-			if runsOn(words, run) {
+			if runsOn(words, r.words, r.open) {
 				return true
 			}
 		}
@@ -505,11 +516,12 @@ func TitleAgrees(rec source.Record, b link.LibraryBook) bool {
 	return false
 }
 
-// runsOn reports whether run occurs in words with no volume's number right
-// after it: a number, or "Book", "Vol", "Volume" or "Part" and a number.
-func runsOn(words, run []string) bool {
+// runsOn reports whether run occurs in words and ends them, or, when open,
+// has no volume's number right after it: a number, or "Book", "Vol",
+// "Volume" or "Part" and a number.
+func runsOn(words, run []string, open bool) bool {
 	for i := 0; i+len(run) <= len(words); i++ {
-		if slices.Equal(words[i:i+len(run)], run) && !volumeAt(words[i+len(run):]) {
+		if rest := words[i+len(run):]; slices.Equal(words[i:i+len(run)], run) && (len(rest) == 0 || open && !volumeAt(rest)) {
 			return true
 		}
 	}

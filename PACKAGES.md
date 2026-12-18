@@ -3833,7 +3833,7 @@ internal/
             goes out unmatched too, with no reason (bridge#162: not on the server,
             so it counts in no Matched and back-up-everything takes it: the
             opening volume's bare title on a numbered sequel's folder is never
-            the opener). A title a book's decorated title holds stays matched to
+            the opener). A title a book's decorated title ends with stays matched to
             it however a store numbers the series ("Footwizard" at 42 on "042 -
             Spellmonger - Book 013 - Footwizard"), with no ASIN. A title marked Not this book (link.RejectedAudibleTitles,
             read after the books; a failure fails the poll, as the books'
@@ -4189,8 +4189,11 @@ internal/
             (Disagrees: the positions disagree or OtherVolume, and not
             TitleAgrees; Other: OtherVolume on a match no ASIN made, and not
             TitleAgrees), TitleAgrees(rec, b) (rec's title words, or for a title
-            with no number its CleanTitle words, run on in b's title or folder
-            with no volume's number after them; never the series' bare name),
+            with no number its CleanTitle words, end b's title or folder; a
+            title with a number, or one CleanTitle shortened, may run on with
+            no volume's number after it; never the series' bare name, nor bare
+            words a series' volumes open with: "Dungeon Lord" in "Dungeon Lord:
+            Ancient Traditions"),
             OwnVolume(rec, b, score) (for a match no ASIN made to another
             volume: the book by one of rec's authors at rec's position, or 1 for
             the series' bare name, in rec's series or one named by its first
