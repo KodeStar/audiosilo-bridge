@@ -272,9 +272,12 @@ func (m *BookMatcher) packOnOpener(i int, title, series string) bool {
 // other countWords only count or join them ("The First Three", "One to
 // Three"). A number is one too. "Series" alone is no pack: a store's
 // "Dragon Heart Series" is the series' name (match.NormalizeSeries), and
-// "Book" before a number names one volume ("Series, Book 1").
+// "Book" before a number names one volume ("Series, Book 1"). workNouns are
+// count nouns only beside a number ("The First Three Novels"): alone they
+// name one book of stories ("Exhalation: Stories").
 var (
-	countNouns = []string{"books", "bundle", "duology", "novellas", "novels", "saga", "set", "sets", "stories", "trilogy", "volumes"}
+	countNouns = []string{"books", "bundle", "duology", "saga", "set", "sets", "trilogy", "volumes"}
+	workNouns  = []string{"novellas", "novels", "stories"}
 	countWords = []string{"a", "all", "and", "book", "complete", "entire", "first", "full", "of", "series", "the", "through", "thru", "to", "whole"}
 	// countNumbers are the numbers one to ten in words.
 	countNumbers = []string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}
@@ -294,20 +297,25 @@ func countTitle(title string, names []string) bool {
 }
 
 // countWordsOnly reports whether words are count words and numbers only,
-// with a count noun among them and no "book" before a number.
+// with a count noun among them (a work noun beside a number) and no "book"
+// before a number.
 func countWordsOnly(words []string) bool {
-	noun := false
+	noun, work, number := false, false, false
 	for i, w := range words {
 		switch {
+		case slices.Contains(workNouns, w):
+			work = true
 		case slices.Contains(countNouns, w):
 			noun = true
 		case w == "book" && i+1 < len(words) && isCount(words[i+1]):
 			return false // one volume: "Book 1", "Book One"
-		case !isCount(w) && !slices.Contains(countWords, w):
+		case isCount(w):
+			number = true
+		case !slices.Contains(countWords, w):
 			return false
 		}
 	}
-	return noun
+	return noun || (work && number)
 }
 
 // isCount reports whether w is a number: digits, or one to ten in words.

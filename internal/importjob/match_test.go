@@ -318,6 +318,11 @@ func TestCountTitle(t *testing.T) {
 		{"Leviathan Wakes", false},
 		{"The Expanse: Leviathan Wakes Novels", false},
 		{"Novels of the Expanse", false},
+		// Stories, novels or novellas alone are one book's ("Exhalation:
+		// Stories"); beside a number, a pack's.
+		{"The Expanse: Stories", false},
+		{"The Expanse Novellas", false},
+		{"The Expanse: Three Stories", true},
 	} {
 		if got := countTitle(tc.title, []string{"The Expanse"}); got != tc.want {
 			t.Errorf("countTitle(%q) = %v, want %v", tc.title, got, tc.want)

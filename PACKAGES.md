@@ -4152,8 +4152,10 @@ internal/
             named with none of them, its title only the book's own title or (on
             a series-named opener) a series' name and count or box words
             ("Books One to Three", "3-Book Bundle", "Saga": countTitle; never
-            "Book 1" or a store's " Series"), claims no such book unless the
-            book's title is that form too (packOnOpener). An exact ASIN still
+            "Book 1" or a store's " Series"; Stories, Novels or Novellas only
+            beside a number, "Exhalation: Stories" being one book), claims no
+            such book unless the book's title is that form too (packOnOpener).
+            An exact ASIN still
             wins), MatchScored (the match's
             score, match.ScoreASIN for an ASIN), KeepBest
             (of the claims on one path the single best score keeps it; a tie keeps
