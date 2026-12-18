@@ -79,6 +79,15 @@ func marksPack(label string, b link.LibraryBook) bool {
 	return seriesPack(withoutSeries(label, b.Series))
 }
 
+// recordPack is marksPack for a record's title in series at position, so a
+// title and the book it names read alike: a series pack's words in a title
+// the store numbers as one volume, or only in its own series' name
+// ("Otherlife Awakenings: The Selfless Hero Trilogy"), name no box set there
+// either, and the title matches that book as a volume.
+func recordPack(title, series, position string) bool {
+	return marksPack(title, link.LibraryBook{Series: []link.SeriesRef{{Name: series, Position: position}}})
+}
+
 // oneNumber reports whether s places its book at one number ("2", "0.5"; a
 // range is no ParsePosition).
 func oneNumber(s link.SeriesRef) bool {

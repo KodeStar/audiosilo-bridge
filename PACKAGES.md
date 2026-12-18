@@ -4158,7 +4158,9 @@ internal/
             oneVolume, that volume's series, on either side); a library book
             the listing numbers as one volume, or whose label holds those words
             only in a series it is in ("Otherlife Awakenings: The Selfless Hero
-            Trilogy"), is no pack by them (marksPack: the series' name); a pack
+            Trilogy"), is no pack by them (marksPack: the series' name), nor is a
+            store's title so numbered or so named (recordPack, the same rule on
+            the title side, in MatchScored and SpanMismatch); a pack
             named with none of them, its title only the book's own title or (on
             a series-named opener) a series' name and count or box words
             ("Books One to Three", "3-Book Bundle", "Saga": countTitle; never

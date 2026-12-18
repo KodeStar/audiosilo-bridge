@@ -800,6 +800,7 @@ func TestTitleAgrees(t *testing.T) {
 		{"Mage Tank", "Mage Tank", "Mage Tank: A LitRPG Adventure", "Book 3", false},
 		{"Dragon Emperor 7: Human to Dragon to God", "Dragon Emperor", "From Human to Dragon to God", "Book 13", false},
 		{"Necromancer", "Spellmonger", "The Necromancer's Apprentice", "Book 10", false},
+		{"Dungeon Born", "Dungeon Born Saga", "Dungeon Born II", "Dungeon Born II", false},
 	} {
 		rec := audibleRec("", tc.title, "A", tc.name, "")
 		b := link.LibraryBook{Path: "A/" + tc.folder, Title: tc.bookTitle}
@@ -893,6 +894,8 @@ func TestSeriesPackOnAVolume(t *testing.T) {
 		{audibleRec("B0MSPB0001", "Magic Steampunk Pirate Booty", "Grady Sparks", "Magic Steampunk Pirate Booty", "1"), msp1.Path},
 		{audibleRec("B0MSPB0002", "Magic Steampunk Pirate Booty 2", "Grady Sparks", "Magic Steampunk Pirate Booty", "2"), msp2.Path},
 		{audibleRec("B0OTHERL01", "Otherlife Awakenings", "William D. Arand", "", ""), otherlife.Path},
+		// The store's title may hold its series' trilogy name too: the same volume.
+		{audibleRec("B0OTHERL02", "Otherlife Awakenings: The Selfless Hero Trilogy", "William D. Arand", "Selfless Hero Trilogy", ""), otherlife.Path},
 	} {
 		got, ok := MatchInBooks(books, tc.rec)
 		if span := SpanMismatch(tc.rec, got); !ok || got.Path != tc.want || span || OtherVolume(tc.rec, got) {

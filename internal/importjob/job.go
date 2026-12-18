@@ -407,7 +407,7 @@ func (m *BookMatcher) best(q match.Query, position string) (int, float64, bool) 
 			return i, score, true
 		}
 	}
-	if isRange || packTitle(cmp.Or(q.Title, q.TitleShort)) {
+	if isRange || recordPack(cmp.Or(q.Title, q.TitleShort), q.Series, position) {
 		if i, score, ok := m.bestPackTitle(q, span, allowRanges); ok || !isRange {
 			return i, score, ok
 		}
@@ -516,13 +516,17 @@ func runsOn(words, run []string) bool {
 	return false
 }
 
-// volumeAt reports whether words start with a volume's number.
+// volumeAt reports whether words start with a volume's number: a count
+// (isCount) or a Roman numeral of two letters or more ("Dungeon Born II").
 func volumeAt(words []string) bool {
 	if len(words) > 1 && slices.Contains([]string{"book", "vol", "volume", "part"}, words[0]) {
 		words = words[1:]
 	}
-	return len(words) > 0 && isCount(words[0])
+	return len(words) > 0 && (isCount(words[0]) || (len(words[0]) > 1 && romanNumeral.MatchString(words[0])))
 }
+
+// romanNumeral is a lower-case Roman numeral up to 39 ("ii", "xiv").
+var romanNumeral = regexp.MustCompile(`^x{0,3}(?:ix|iv|v?i{0,3})$`)
 
 // OwnVolume is the book the library holds at rec's own volume when its match
 // b, made with score and no ASIN, is another volume (its series number is
@@ -875,7 +879,7 @@ func twinKey(b link.LibraryBook) string {
 func SpanMismatch(rec source.Record, b link.LibraryBook) bool {
 	recSpan, ranged := readRange(rangePosition, rec.SeriesPosition)
 	title := cmp.Or(rec.Title, rec.TitleShort)
-	pack := packTitle(title)
+	pack := recordPack(title, rec.Series, rec.SeriesPosition)
 	if spans := rangesIn(b, rec.Series); len(spans) > 0 {
 		if ranged {
 			return rec.HasSequence || !slices.Contains(spans, recSpan)
