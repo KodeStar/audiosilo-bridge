@@ -116,9 +116,11 @@ func (m *Manager) lastPoll(ctx context.Context, id string) time.Time {
 	return at
 }
 
-// rememberedPreorder is account id's remembered pending preorder asin as a
-// record (false when none is remembered, or the store can't say).
-func (m *Manager) rememberedPreorder(ctx context.Context, id, asin string) (source.Record, bool) {
+// RememberedPreorder is account id's remembered pending preorder asin as a
+// record (false when none is remembered, or the store can't say): an import
+// of a title the library doesn't list yet says it isn't released rather than
+// not owned.
+func (m *Manager) RememberedPreorder(ctx context.Context, id, asin string) (source.Record, bool) {
 	rows, err := m.o.DB.AudiblePreorders(ctx, id)
 	if err != nil {
 		return source.Record{}, false

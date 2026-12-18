@@ -887,21 +887,14 @@ func (m *Manager) Library(ctx context.Context, id string) ([]source.Record, erro
 }
 
 // Title reads one title of account id's library (an import's metadata);
-// audible.ErrNotInLibrary when the library doesn't hold it, unless it is a
-// pending preorder a poll remembers (Preorders): then its preorder record, so
-// an import says it isn't released yet rather than not owned. A refusal is
-// Library's.
+// audible.ErrNotInLibrary when the library doesn't hold it (a pending
+// preorder isn't in it: RememberedPreorder). A refusal is Library's.
 func (m *Manager) Title(ctx context.Context, id, asin string) (source.Record, error) {
 	var rec source.Record
 	err := m.signed(ctx, id, func(creds audible.Credentials) (err error) {
 		rec, err = m.o.Service.Title(ctx, creds, asin)
 		return err
 	})
-	if errors.Is(err, audible.ErrNotInLibrary) {
-		if pre, ok := m.rememberedPreorder(ctx, id, asin); ok {
-			return pre, nil
-		}
-	}
 	return rec, err
 }
 

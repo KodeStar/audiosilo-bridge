@@ -272,16 +272,20 @@ func TestPreordersRemembered(t *testing.T) {
 		t.Fatalf("remembered = %v", asinsOf(rows))
 	}
 
-	// A remembered preorder read as a title (an import's first step) is its
-	// preorder record, not "not in the library"; another title still is.
+	// Title answers as Audible does (not in the library), and a remembered
+	// preorder is its preorder record (an import's fallback); another title
+	// is none.
 	e.svc.libraryErr = audible.ErrNotInLibrary
-	if r, err := e.m.Title(ctx, a.ID, "B0HN716NQ7"); err != nil || !r.Preorder || r.Title != "Beware of Chicken 6" {
-		t.Fatalf("a remembered preorder's title = %+v, %v", r, err)
-	}
-	if _, err := e.m.Title(ctx, a.ID, "B0NOTHERE1"); !errors.Is(err, audible.ErrNotInLibrary) {
-		t.Fatalf("another title = %v", err)
+	if _, err := e.m.Title(ctx, a.ID, "B0HN716NQ7"); !errors.Is(err, audible.ErrNotInLibrary) {
+		t.Fatalf("a remembered preorder's title = %v", err)
 	}
 	e.svc.libraryErr = nil
+	if r, ok := e.m.RememberedPreorder(ctx, a.ID, "b0hn716nq7"); !ok || !r.Preorder || r.Title != "Beware of Chicken 6" {
+		t.Fatalf("a remembered preorder = %+v, %v", r, ok)
+	}
+	if r, ok := e.m.RememberedPreorder(ctx, a.ID, "B0NOTHERE1"); ok {
+		t.Fatalf("another title = %+v", r)
+	}
 
 	if _, err := e.m.Remove(ctx, e.srv, a.ID); err != nil {
 		t.Fatal(err)

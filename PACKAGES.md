@@ -3753,8 +3753,10 @@ internal/
             reported (with the last description; a catalog failing part way describes what it
             read; Audible asking to wait on the orders spares the catalog); a store read failure
             writes nothing back. Orders and
-            Products use the sign-in without recording a refusal. Title answers a remembered
-            preorder's record on ErrNotInLibrary (an import then says not_released). Phase 4b: Title and License go
+            Products use the sign-in without recording a refusal. RememberedPreorder is a
+            remembered preorder's record: the import's fallback when Title answers
+            ErrNotInLibrary (it then says not_released; Title itself answers as Audible
+            does, bridge#60). Phase 4b: Title and License go
             through the same signed path (Manager.signed: open the sign-in, call, on
             a refusal retry once with a newer sign-in, else record it); Download
             only opens the sign-in (its 401/403 is an expired URL, the import's to
@@ -3896,8 +3898,9 @@ internal/
             too (no later claim, under another pairing, may use them), as
             does an import that ends otherwise once the Bridge is paired
             otherwise (run's defer asks Job.Under again).
-            Then the title (preorder
-            not_released, no rights / not in the library no_rights, a refusal
+            Then the title (preorder, or not in the library but a preorder the
+            poll remembers (RememberedPreorder), not_released, no rights / not in
+            the library no_rights, a refusal
             audible_refused; a license denied as audible.ErrThrottled, the device on
             an older profile, is audible_refused with ThrottledText: "Audible
             refused this device. Sign in to Audible again on the Bridge (Accounts):
