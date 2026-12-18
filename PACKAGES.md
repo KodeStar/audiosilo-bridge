@@ -4148,7 +4148,10 @@ internal/
             series or collection, or a duology or trilogy (bridge#162), but not
             a trilogy word beside one volume's number ("Shadow and Bone (The
             Grisha Trilogy, Book 1)", a folder "Grisha Trilogy 1 - ...":
-            oneVolume, that volume's series, on either side); a pack
+            oneVolume, that volume's series, on either side); a library book
+            the listing numbers as one volume, or whose label holds those words
+            only in a series it is in ("Otherlife Awakenings: The Selfless Hero
+            Trilogy"), is no pack by them (marksPack: the series' name); a pack
             named with none of them, its title only the book's own title or (on
             a series-named opener) a series' name and count or box words
             ("Books One to Three", "3-Book Bundle", "Saga": countTitle; never

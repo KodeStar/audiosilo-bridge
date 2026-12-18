@@ -29,13 +29,24 @@ var trilogyPack = regexp.MustCompile(`(?i)\b(?:duology|trilogy)\b`)
 var oneVolume = regexp.MustCompile(`(?i)\b(?:book|volume|vol\.?|part)\s*#?\s*(?:\d+|one|two|three|first|second|third)\b|#\s*\d|\b(?:duology|trilogy)\s*[,:(]?\s*\d`)
 
 // packTitle reports whether title names a pack: a pack word, a range of
-// volumes, a publisher's pack, a complete series or a duology or trilogy
-// (bridge#162), unless the trilogy word only names one volume's series
-// (oneVolume). A bare "Collection" is a pack word too (packWord), so
-// "Four: A Divergent Collection" is read as one.
+// volumes, a publisher's pack or a series pack (seriesPack). A bare
+// "Collection" is a pack word too (packWord), so "Four: A Divergent
+// Collection" is read as one.
 func packTitle(title string) bool {
-	return packWord.MatchString(title) || titleRange.MatchString(title) || publisherPack.MatchString(title) ||
-		completePack.MatchString(title) || (trilogyPack.MatchString(title) && !oneVolume.MatchString(title))
+	return namedPack(title) || seriesPack(title)
+}
+
+// namedPack reports whether title names a pack by a pack word, a range of
+// volumes or a publisher's pack.
+func namedPack(title string) bool {
+	return packWord.MatchString(title) || titleRange.MatchString(title) || publisherPack.MatchString(title)
+}
+
+// seriesPack reports whether title names a pack by words a series' name can
+// hold too: a complete series, or a duology or trilogy (bridge#162) unless
+// the trilogy word only names one volume's series (oneVolume).
+func seriesPack(title string) bool {
+	return completePack.MatchString(title) || (trilogyPack.MatchString(title) && !oneVolume.MatchString(title))
 }
 
 // bookPackTitle is the label that marks b as a pack, its title or else its
@@ -43,13 +54,56 @@ func packTitle(title string) bool {
 // Credits") even when the folder names the whole box set. Only the book's own
 // path segment counts.
 func bookPackTitle(b link.LibraryBook) string {
-	if packTitle(b.Title) {
-		return b.Title
-	}
-	if folder := path.Base(b.Path); packTitle(folder) {
-		return folder
+	for _, label := range []string{b.Title, path.Base(b.Path)} {
+		if marksPack(label, b) {
+			return label
+		}
 	}
 	return ""
+}
+
+// marksPack reports whether label, b's title or folder name, marks b as a
+// pack (packTitle). A series pack's words mark no book the listing numbers as
+// one volume ("Magic Steampunk Pirate Booty 2: Magic Steampunk Pirate Booty:
+// The Complete Series" at 2), nor one whose label holds them only in the name
+// of a series it is in ("Otherlife Awakenings: The Selfless Hero Trilogy" in
+// "Selfless Hero Trilogy"): there they name the series the book is a volume
+// of, not a box set.
+func marksPack(label string, b link.LibraryBook) bool {
+	if namedPack(label) {
+		return true
+	}
+	if !seriesPack(label) || slices.ContainsFunc(b.Series, oneNumber) {
+		return false
+	}
+	return seriesPack(withoutSeries(label, b.Series))
+}
+
+// oneNumber reports whether s places its book at one number ("2", "0.5"),
+// not a range.
+func oneNumber(s link.SeriesRef) bool {
+	_, ok := source.ParsePosition(s.Position)
+	_, ranged := readRange(rangePosition, s.Position)
+	return ok && !ranged
+}
+
+// withoutSeries is label in lower case with each series name it holds cut
+// out, when words of its own are left ("otherlife awakenings: the " from
+// "Otherlife Awakenings: The Selfless Hero Trilogy"). A label that is only a
+// series' name ("The Ember Trilogy") keeps it.
+func withoutSeries(label string, series []link.SeriesRef) string {
+	label = strings.ToLower(label)
+	for _, s := range series {
+		name := strings.ToLower(strings.TrimSpace(s.Name))
+		at := strings.Index(label, name)
+		if name == "" || at < 0 {
+			continue
+		}
+		if rest := label[:at] + " " + label[at+len(name):]; len(titleWords(rest)) > 0 {
+			label = rest
+		}
+	}
+	return label
 }
 
 // volumeRange is the first and last volume a pack spans.
@@ -219,7 +273,12 @@ func (m *BookMatcher) bestPackTitle(q match.Query, span volumeRange, allowRanges
 // seriesNamed reports whether candidate i's book is a series-named opening
 // volume: its title is series' name or the name of a series it is in.
 func (m *BookMatcher) seriesNamed(i int, series string) bool {
-	b := m.books[m.owner[i]]
+	return seriesNamedBook(m.books[m.owner[i]], series)
+}
+
+// seriesNamedBook reports whether b is a series-named opening volume: its
+// title is series' name or the name of a series it is in.
+func seriesNamedBook(b link.LibraryBook, series string) bool {
 	return seriesNamedTitle(b.Title, series) || slices.ContainsFunc(b.Series, func(s link.SeriesRef) bool {
 		return seriesNamedTitle(b.Title, s.Name)
 	})

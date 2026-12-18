@@ -737,3 +737,52 @@ func TestOtherVolume(t *testing.T) {
 		}
 	}
 }
+
+// A complete series, duology or trilogy names the series a book is a volume
+// of when the listing numbers it as one volume, or when only a series it is
+// in holds those words: no pack, so it matches as a volume and takes its
+// ASIN. A box set filed so is still a pack.
+func TestSeriesPackOnAVolume(t *testing.T) {
+	msp := func(pos, title string) link.LibraryBook {
+		return link.LibraryBook{Path: "GS/Magic Steampunk Pirate Booty/Book " + pos, Title: title, Authors: []string{"Grady Sparks"},
+			Series: series("Magic Steampunk Pirate Booty", pos)}
+	}
+	otherlife := link.LibraryBook{Path: "WA/Selfless Hero Trilogy/Otherlife Awakenings", Title: "Otherlife Awakenings: The Selfless Hero Trilogy",
+		Authors: []string{"William D. Arand"}, Series: series("Selfless Hero Trilogy", "")}
+	for _, tc := range []struct {
+		b    link.LibraryBook
+		pack bool
+	}{
+		{msp("1", "Magic Steampunk Pirate Booty: Magic Steampunk Pirate Booty: The Complete Series, Book 1"), false},
+		{msp("2", "Magic Steampunk Pirate Booty 2: Magic Steampunk Pirate Booty: The Complete Series"), false},
+		{otherlife, false},
+		{link.LibraryBook{Path: "AK/Savage Ascension/The Complete Series", Title: "Savage Ascension: The Complete Series", Series: series("Savage Ascension", "")}, true},
+		{link.LibraryBook{Path: "BM/Mars Trilogy/Mars Nation - The Complete Trilogy", Title: "Mars Nation: The Complete Trilogy", Series: series("Mars Trilogy", "")}, true},
+		{link.LibraryBook{Path: "E/The Ember Trilogy", Title: "The Ember Trilogy", Series: series("The Ember Trilogy", "")}, true},
+		{link.LibraryBook{Path: "E/Ember Trilogy", Title: "The Ember Trilogy", Series: series("Ember Trilogy", "")}, true},
+		{link.LibraryBook{Path: "AS/Life Lines/Book 1", Title: "Book 1 - The Complete Series 1-5", Series: series("Life Lines", "1")}, true},
+		{link.LibraryBook{Path: "OF/Iron Vale/IV01", Title: "Iron Vale Omnibus", Series: series("Iron Vale", "1")}, true},
+	} {
+		if got := bookPackTitle(tc.b) != ""; got != tc.pack {
+			t.Errorf("%q at %v: pack %v, want %v", tc.b.Title, tc.b.Series, got, tc.pack)
+		}
+	}
+	books := []link.LibraryBook{
+		msp("1", "Magic Steampunk Pirate Booty: Magic Steampunk Pirate Booty: The Complete Series, Book 1"),
+		msp("2", "Magic Steampunk Pirate Booty 2: Magic Steampunk Pirate Booty: The Complete Series"),
+		otherlife,
+	}
+	for _, tc := range []struct {
+		rec  source.Record
+		want string
+	}{
+		{audibleRec("B0MSPB0001", "Magic Steampunk Pirate Booty", "Grady Sparks", "Magic Steampunk Pirate Booty", "1"), books[0].Path},
+		{audibleRec("B0MSPB0002", "Magic Steampunk Pirate Booty 2", "Grady Sparks", "Magic Steampunk Pirate Booty", "2"), books[1].Path},
+		{audibleRec("B0OTHERL01", "Otherlife Awakenings", "William D. Arand", "", ""), otherlife.Path},
+	} {
+		got, ok := MatchInBooks(books, tc.rec)
+		if !ok || got.Path != tc.want || SpanMismatch(tc.rec, got) || OtherVolume(tc.rec, got) {
+			t.Errorf("%q: matched %q (%v), span mismatch %v, want %q with its ASIN", tc.rec.Title, got.Path, ok, ok && SpanMismatch(tc.rec, got), tc.want)
+		}
+	}
+}
