@@ -424,6 +424,12 @@ func (m *BookMatcher) best(q match.Query, position string) (int, float64, bool) 
 			return j, other, true
 		}
 	}
+	if ok && !isRange && m.packOnOpener(i, cmp.Or(q.Title, q.TitleShort), q.Series) {
+		// A pack named with no pack word never claims the book its title
+		// only adds count words to, nor the series-named opening volume, as
+		// one named with a pack word never does.
+		return -1, 0, false
+	}
 	return i, score, ok
 }
 
@@ -717,7 +723,9 @@ func twinKey(b link.LibraryBook) string {
 // SpanMismatch protects ASIN enrichment when only one side spans volumes, or
 // both do but not the same volumes. A range can still have a display match on
 // the folder of its first volume. A range record keeps its ASIN off a listed
-// range that only starts where it does ("1-6" on "1-3"). A positionless pack
+// range (in its series, when the book is in it) that only starts where it
+// does ("1-6" on "1-3"), and off a pack labeled only by its title or folder
+// unless that states its range. A positionless pack
 // keeps it off a range its title's bounds don't name, and, with no bounds in
 // its title, off a range that doesn't open the series: a box set matched by
 // name to the only pack folder the library holds may be another box set. A
@@ -727,13 +735,17 @@ func SpanMismatch(rec source.Record, b link.LibraryBook) bool {
 	recSpan, ranged := readRange(rangePosition, rec.SeriesPosition)
 	title := cmp.Or(rec.Title, rec.TitleShort)
 	pack := packTitle(title)
-	if spans := bookRanges(b); len(spans) > 0 {
+	if spans := rangesIn(b, rec.Series); len(spans) > 0 {
 		if ranged {
 			return rec.HasSequence || !slices.Contains(spans, recSpan)
 		}
 		return !pack || rec.HasSequence || strings.TrimSpace(rec.SeriesPosition) != "" || boundsDisagree(title, spans)
 	}
-	if ranged || pack != (bookPackTitle(b) != "") {
+	labeled := bookPackTitle(b) != ""
+	if ranged {
+		return rec.HasSequence || !labeled || !slices.Contains(statedRanges(b), recSpan)
+	}
+	if pack != labeled {
 		return true
 	}
 	if !pack {

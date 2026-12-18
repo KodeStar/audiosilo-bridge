@@ -4142,7 +4142,14 @@ internal/
             claimed by a single volume that scores better there than on any
             single, unless it is the series-named opener. A range at 1 that
             found no pack falls back for display to the best single that is not
-            the series-named opener (firstRangeFallback). An exact ASIN still
+            the series-named opener (firstRangeFallback). A pack title is a pack
+            word (Collection included), a range, a publisher's pack, a complete
+            series or collection, or a duology or trilogy (bridge#162); a pack
+            named with none of them, its title only the book's own title or (on
+            a series-named opener) a series' name and count or box words
+            ("Books One to Three", "3-Book Bundle", "Saga": countTitle; never
+            "Book 1" or a store's " Series"), claims no such book unless the
+            book's title is that form too (packOnOpener). An exact ASIN still
             wins), MatchScored (the match's
             score, match.ScoreASIN for an ASIN), KeepBest
             (of the claims on one path the single best score keeps it; a tie keeps
@@ -4175,8 +4182,10 @@ internal/
             or no number on either side is neither; MatchScored is not gated by
             it), SpanMismatch (protects ASIN enrichment across packs and single
             volumes, including a range record's display fallback, and between
-            packs: a range record needs the folder's own range, not only its
-            start, and a positionless pack the range its title's bounds name,
+            packs: a range record needs the folder's own range in its series
+            (rangesIn; a franchise's range says nothing), not only its start,
+            or a labeled pack stating exactly that range, and a positionless
+            pack the range its title's bounds name,
             else, stating none, a range opening the series; a labeled pack's
             bounds come from its title or folder, and one stating none is taken
             for the opening pack, so a title naming later bounds keeps off it),

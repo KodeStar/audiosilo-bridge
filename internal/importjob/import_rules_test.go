@@ -553,6 +553,8 @@ func TestSpanMismatch(t *testing.T) {
 	labeledFirst := link.LibraryBook{Path: "Fell/Iron Vale/Iron Vale Box Set (Books 1-3)", Title: "Iron Vale Box Set", Series: series("Iron Vale", "")}
 	unbounded := link.LibraryBook{Path: "Fell/Iron Vale/Iron Vale Box Set", Title: "Iron Vale Box Set", Series: series("Iron Vale", "")}
 	firstBox := audibleRec("B0SYN00087", "Iron Vale Box Set: Books 1-3", "Ona Fell", "Iron Vale", "")
+	firstRange := audibleRec("B0SYN00088", "Iron Vale: Books 1-3", "Ona Fell", "Iron Vale", "1-3")
+	franchise := link.LibraryBook{Path: "Fell/Iron Vale/IV05 - Ash Road", Series: []link.SeriesRef{{Name: "Iron Vale", Position: "5"}, {Name: "Vale Worlds", Position: "5-6"}}}
 	for _, tc := range []struct {
 		rec  source.Record
 		b    link.LibraryBook
@@ -579,6 +581,17 @@ func TestSpanMismatch(t *testing.T) {
 		{box, unbounded, false},
 		{firstBox, unbounded, false},
 		{boundedBox, unbounded, true},
+		// A range record on a labeled pack stating exactly its range is that
+		// pack; one stating other bounds, or none, may be another (bridge#162).
+		{firstRange, labeledFirst, false},
+		{firstRange, labeled, true},
+		{firstRange, unbounded, true},
+		{firstRange, single, true},
+		// A range listed in another series (a franchise's) is not the book's
+		// span in the record's series.
+		{pack, franchise, true},
+		{firstRange, franchise, true},
+		{vol5, franchise, false},
 	} {
 		if got := SpanMismatch(tc.rec, tc.b); got != tc.want {
 			t.Errorf("SpanMismatch(%q #%s, %q) = %v, want %v", tc.rec.Title, tc.rec.SeriesPosition, tc.b.Path, got, tc.want)
@@ -669,6 +682,21 @@ func TestLabeledPackOverride(t *testing.T) {
 	}
 }
 
+// "Collection" is a pack word (an owner call, bridge#162): a title labeled
+// so ("Four: A Divergent Collection") matches no single-book folder of its
+// name, so it is offered for backup as a second copy, while the label left
+// off ("Four") still finds the labeled book (TestLabeledPackOverride).
+func TestCollectionTitleOnASingleFolder(t *testing.T) {
+	four := link.LibraryBook{Path: "Roth/Divergent/Four", Title: "Four", Authors: []string{"Vera Roth"}, Series: series("Divergent", "")}
+	rec := audibleRec("B0SYN00092", "Four: A Divergent Collection", "Vera Roth", "Divergent", "")
+	if !packTitle(rec.Title) {
+		t.Fatalf("%q is no pack title", rec.Title)
+	}
+	if got, ok := MatchInBooks([]link.LibraryBook{four}, rec); ok {
+		t.Fatalf("matched %q", got.Path)
+	}
+}
+
 // OtherVolume keeps a title's ASIN off a book holding another volume: by
 // series number, or by the number a book's title gives after rec's series name
 // when the numbers can't be compared (no position, the series spelled
@@ -697,6 +725,10 @@ func TestOtherVolume(t *testing.T) {
 		{"New Spring", "0", vol("New Spring", "Iron Vale", "0.5"), false},
 		{"Iron Vale: New Spring", "0", vol("New Spring", "Iron Vale", "0.5"), false},
 		{"Ash Road", "2", vol("Ember", "Iron Vale", "3"), true},
+		// The same-title check is exact once both are cleaned (an owner
+		// call, bridge#162): a title the book's only contains is another.
+		{"Ash Road", "2", vol("Ash Road and Other Stories", "Iron Vale", "3"), true},
+		{"Iron Vale: Ash Road", "2", vol("Ash Road (Unabridged)", "Iron Vale", "3"), false},
 		{"1984", "1", vol("1984", "Iron Vale", "1"), false},
 	} {
 		r := audibleRec("B0SYN00090", tc.title, "Ona Fell", "Iron Vale", tc.pos)

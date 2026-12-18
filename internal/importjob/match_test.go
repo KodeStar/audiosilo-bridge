@@ -216,6 +216,9 @@ func TestPackAndSeriesNamedVolumeOne(t *testing.T) {
 	}{
 		{"The Expanse Box Set", "", false},
 		{"The Expanse: The Complete Collection", "", false},
+		{"The Expanse: The Complete Series", "", false},
+		{"The Expanse Trilogy", "", false},
+		{"The Expanse Duology", "", false},
 		{"The Expanse: Books 1-3", "1-3", false},
 		{"The Expanse 1-3", "", false},
 		{"The Expanse (1–3)", "", false},
@@ -246,6 +249,78 @@ func TestNumberedSequelAgainstOpeningVolume(t *testing.T) {
 			if b, ok := MatchInBooks(books, rec); ok {
 				t.Errorf("%q #%s in %q claimed %q", rec.Title, pos, name, b.Path)
 			}
+		}
+	}
+}
+
+// A pack named with no pack word, its title only the series' name and a
+// count or box form, never claims the series-named opening volume, whatever
+// the series is called on either side (bridge#162); the opener's own titles
+// ("The Expanse: Book 1", the store's "The Expanse Series") still do, and a
+// book filed under the same count form is that pack.
+func TestCountTitleNeverClaimsTheOpener(t *testing.T) {
+	opener := func(name string) link.LibraryBook {
+		return link.LibraryBook{Path: "Corey/Expanse/The Expanse", Title: "The Expanse", Authors: []string{"J. Corey"}, Series: series(name, "1")}
+	}
+	for _, tc := range []struct {
+		title string
+		match bool
+	}{
+		{"The Expanse: Books One to Three", false},
+		{"The Expanse 3-Book Bundle", false},
+		{"The Expanse Saga", false},
+		{"The Expanse: The First Three Novels", false},
+		{"Expanse Set", false},
+		{"The Expanse: Book 1", true},
+		{"The Expanse Series", true},
+	} {
+		for _, bookSeries := range []string{"Expanse", "The Expanse", "Expanse Saga"} {
+			for _, recSeries := range []string{"Expanse", "The Expanse Novels", ""} {
+				rec := audibleRec("", tc.title, "J. Corey", recSeries, "")
+				_, ok := MatchInBooks([]link.LibraryBook{opener(bookSeries)}, rec)
+				if !tc.match && ok {
+					t.Errorf("%q in %q claimed the opener in %q", tc.title, recSeries, bookSeries)
+				}
+				if tc.match && !ok && recSeries == "Expanse" && bookSeries == "Expanse" {
+					t.Errorf("%q in %q no longer matches the opener", tc.title, recSeries)
+				}
+			}
+		}
+	}
+	// A title that is its own series' bare name is that series' volume.
+	saga := link.LibraryBook{Path: "Corey/Expanse/The Expanse", Title: "The Expanse", Authors: []string{"J. Corey"}, Series: series("Expanse Saga", "1")}
+	if NewBookMatcher([]link.LibraryBook{saga}).packOnOpener(0, "The Expanse Saga", "Expanse Saga") {
+		t.Error("a title that is its series' bare name was read as a pack")
+	}
+	pack := link.LibraryBook{Path: "Corey/Expanse/The Expanse Books One to Three", Title: "The Expanse: Books One to Three",
+		Authors: []string{"J. Corey"}, Series: series("Expanse", "")}
+	rec := audibleRec("", "The Expanse: Books One to Three", "J. Corey", "Expanse", "")
+	if got, ok := MatchInBooks([]link.LibraryBook{opener("Expanse"), pack}, rec); !ok || got.Path != pack.Path {
+		t.Errorf("the pack's own folder: matched %q (%v)", got.Path, ok)
+	}
+}
+
+// countTitle reads a series' name and count or box words as a pack's title,
+// never a single volume's ("Book 1", the store's " Series").
+func TestCountTitle(t *testing.T) {
+	for _, tc := range []struct {
+		title string
+		want  bool
+	}{
+		{"The Expanse: Books One to Three", true},
+		{"Expanse 3-Book Bundle", true},
+		{"The Expanse Saga", true},
+		{"The Expanse: The First 3 Novels", true},
+		{"The Expanse", false},
+		{"The Expanse Series", false},
+		{"The Expanse Series, Book 1", false},
+		{"The Expanse, Book One", false},
+		{"Leviathan Wakes", false},
+		{"The Expanse: Leviathan Wakes Novels", false},
+		{"Novels of the Expanse", false},
+	} {
+		if got := countTitle(tc.title, []string{"The Expanse"}); got != tc.want {
+			t.Errorf("countTitle(%q) = %v, want %v", tc.title, got, tc.want)
 		}
 	}
 }

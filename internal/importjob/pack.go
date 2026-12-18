@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/kodestar/audiosilo-bridge/internal/link"
 	"github.com/kodestar/audiosilo-bridge/internal/source"
@@ -14,15 +15,20 @@ import (
 
 // titleRange is a range of volumes in a title ("Books 1-3", "(5–8)"). As in
 // pkg/match's titleSpan, numbers embedded in a word are not volume bounds.
-// publisherPack and completePack are pack names packWord does not cover.
+// publisherPack, completePack and trilogyPack are pack names packWord (the
+// server's folder-code rule) does not cover.
 var titleRange = regexp.MustCompile(`(?:^|[^\p{L}\p{N}])(\d{1,3}(?:\.\d+)?)\s*[-–]\s*(\d{1,3}(?:\.\d+)?)(?:[^\p{L}\p{N}]|$)`)
 var publisherPack = regexp.MustCompile(`(?i)\bpublisher['’]s pack\b`)
 var completePack = regexp.MustCompile(`(?i)\b(?:the )?complete (?:series|collection)\b`)
+var trilogyPack = regexp.MustCompile(`(?i)\b(?:duology|trilogy)\b`)
 
 // packTitle reports whether title names a pack: a pack word, a range of
-// volumes or a publisher's pack.
+// volumes, a publisher's pack, a complete series or a duology or trilogy
+// (bridge#162). A bare "Collection" is a pack word too (packWord), so
+// "Four: A Divergent Collection" is read as one.
 func packTitle(title string) bool {
-	return packWord.MatchString(title) || titleRange.MatchString(title) || publisherPack.MatchString(title)
+	return packWord.MatchString(title) || titleRange.MatchString(title) || publisherPack.MatchString(title) ||
+		completePack.MatchString(title) || trilogyPack.MatchString(title)
 }
 
 // bookPackTitle is the label that marks b as a pack, its title or else its
@@ -77,6 +83,28 @@ func bookRanges(b link.LibraryBook) []volumeRange {
 	return spans
 }
 
+// rangesIn is the distinct ranges b lists in series (matched as siblings
+// are), or every range it lists when it is in no series of that name: a
+// franchise's range says nothing about a volume of another series.
+func rangesIn(b link.LibraryBook, series string) []volumeRange {
+	target := match.NormalizeSeries(series)
+	var spans []volumeRange
+	named := false
+	for _, s := range b.Series {
+		if target == "" || match.NormalizeSeries(s.Name) != target {
+			continue
+		}
+		named = true
+		if span, ok := readRange(rangePosition, s.Position); ok && !slices.Contains(spans, span) {
+			spans = append(spans, span)
+		}
+	}
+	if !named {
+		return bookRanges(b)
+	}
+	return spans
+}
+
 // statedRanges is the distinct bounds a pack labeled by its title or folder
 // states in either: "Iron Vale Box Set" in "Iron Vale Box Set (Books 4-6)"
 // spans 4-6 whichever of the two is its label.
@@ -96,6 +124,7 @@ func statedRanges(b link.LibraryBook) []volumeRange {
 func packName(title, series string) string {
 	title = completePack.ReplaceAllString(title, " ")
 	title = publisherPack.ReplaceAllString(title, " ")
+	title = trilogyPack.ReplaceAllString(title, " ")
 	title = packWord.ReplaceAllString(title, " ")
 	title = titleRange.ReplaceAllString(title, " ")
 	title = strings.Trim(title, " \t,:;-–()[]")
@@ -180,28 +209,125 @@ func (m *BookMatcher) bestPackTitle(q match.Query, span volumeRange, allowRanges
 	return best, high, true
 }
 
+// seriesNamed reports whether candidate i's book is a series-named opening
+// volume: its title is series' name or the name of a series it is in.
+func (m *BookMatcher) seriesNamed(i int, series string) bool {
+	b := m.books[m.owner[i]]
+	return seriesNamedTitle(b.Title, series) || slices.ContainsFunc(b.Series, func(s link.SeriesRef) bool {
+		return seriesNamedTitle(b.Title, s.Name)
+	})
+}
+
 // firstRangeFallback is the display fallback for a range at its first
 // volume's position. The series name alone cannot identify a pack on the
 // series-named opening book, so that one is skipped for the next best.
 func (m *BookMatcher) firstRangeFallback(q match.Query) (int, float64, bool) {
-	seriesNamed := func(i int) bool {
-		b := m.books[m.owner[i]]
-		return seriesNamedTitle(b.Title, q.Series) || slices.ContainsFunc(b.Series, func(s link.SeriesRef) bool {
-			return seriesNamedTitle(b.Title, s.Name)
-		})
-	}
-	if i, score, ok := m.single.best(q); !ok || !seriesNamed(i) {
+	if i, score, ok := m.single.best(q); !ok || !m.seriesNamed(i, q.Series) {
 		return i, score, ok
 	}
 	// Only a vetoed winner needs a second choice. Preserve index order on ties.
 	best, high := -1, 0.0
 	for _, i := range m.single.ord {
 		_, score, ok := match.BestWith(m.cands[i:i+1], q, match.ImportOptions())
-		if ok && score > high && !seriesNamed(i) {
+		if ok && score > high && !m.seriesNamed(i, q.Series) {
 			best, high = i, score
 		}
 	}
 	return best, high, best >= 0
+}
+
+// packOnOpener reports whether candidate i's book is one a record titled
+// title in series cannot be: a pack named with no pack word, its title only
+// the book's own title, or (the book a series-named opener) a series' name,
+// and a count or box form ("Iron Vale: Books One to Three", "The Expanse
+// 3-Book Bundle", "Skyward Saga"), unless the book's title is such a form too
+// (the same pack, filed as one book). A title that is its own series' bare
+// name ("Skyward Saga" in "Skyward Saga") is that series' volume, no pack.
+func (m *BookMatcher) packOnOpener(i int, title, series string) bool {
+	if bareSeriesTitle(title, series) {
+		return false
+	}
+	b := m.books[m.owner[i]]
+	if countTitle(title, []string{b.Title}) {
+		return true
+	}
+	if !m.seriesNamed(i, series) {
+		return false
+	}
+	names := []string{series}
+	for _, s := range b.Series {
+		names = append(names, s.Name)
+	}
+	return countTitle(title, names) && !countTitle(b.Title, names)
+}
+
+// countNouns name what a pack holds or is ("Books", "Bundle", "Saga"); the
+// other countWords only count or join them ("The First Three", "One to
+// Three"). A number is one too. "Series" alone is no pack: a store's
+// "Dragon Heart Series" is the series' name (match.NormalizeSeries), and
+// "Book" before a number names one volume ("Series, Book 1").
+var (
+	countNouns = []string{"books", "bundle", "duology", "novellas", "novels", "saga", "set", "sets", "stories", "trilogy", "volumes"}
+	countWords = []string{"a", "all", "and", "book", "complete", "entire", "first", "full", "of", "series", "the", "through", "thru", "to", "whole"}
+)
+
+// countTitle reports whether title is one of names (a series' name, its
+// leading article aside) followed by count or box words only, a count noun
+// among them: a pack's title with no pack word.
+func countTitle(title string, names []string) bool {
+	words := titleWords(title)
+	for _, name := range names {
+		if rest, ok := cutWords(words, titleWords(name)); ok && countWordsOnly(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+// countWordsOnly reports whether words are count words and numbers only,
+// with a count noun among them and no "book" before a number.
+func countWordsOnly(words []string) bool {
+	noun := false
+	for i, w := range words {
+		switch {
+		case slices.Contains(countNouns, w):
+			noun = true
+		case w == "book" && i+1 < len(words) && isCount(words[i+1]):
+			return false // one volume: "Book 1", "Book One"
+		case !isCount(w) && !slices.Contains(countWords, w):
+			return false
+		}
+	}
+	return noun
+}
+
+// isCount reports whether w is a number: digits, or one to ten in words.
+func isCount(w string) bool {
+	if strings.Trim(w, "0123456789") == "" {
+		return true
+	}
+	return slices.Contains([]string{"one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"}, w)
+}
+
+// titleWords are s's words in lower case (letters and digits; an apostrophe
+// joins a word), a leading "the" dropped.
+func titleWords(s string) []string {
+	words := strings.FieldsFunc(strings.ToLower(apostrophes.Replace(s)), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	if len(words) > 0 && words[0] == "the" {
+		words = words[1:]
+	}
+	return words
+}
+
+// cutWords is words after prefix, and whether words starts with it (a
+// non-empty prefix).
+func cutWords(words, prefix []string) ([]string, bool) {
+	if len(prefix) == 0 || len(words) < len(prefix) || !slices.Equal(words[:len(prefix)], prefix) {
+		return nil, false
+	}
+	return words[len(prefix):], true
 }
 
 // seriesNamedTitle recognizes the opening title with its edition or "Book 1"
