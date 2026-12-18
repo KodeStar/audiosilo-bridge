@@ -3753,8 +3753,10 @@ internal/
             reported (with the last description; a catalog failing part way describes what it
             read; Audible asking to wait on the orders spares the catalog); a store read failure
             writes nothing back. Orders and
-            Products use the sign-in without recording a refusal. Title answers a remembered
-            preorder's record on ErrNotInLibrary (an import then says not_released). Phase 4b: Title and License go
+            Products use the sign-in without recording a refusal. RememberedPreorder is a
+            remembered preorder's record: the import's fallback when Title answers
+            ErrNotInLibrary (it then says not_released; Title itself answers as Audible
+            does, bridge#60). Phase 4b: Title and License go
             through the same signed path (Manager.signed: open the sign-in, call, on
             a refusal retry once with a newer sign-in, else record it); Download
             only opens the sign-in (its 401/403 is an expired URL, the import's to
@@ -3786,8 +3788,10 @@ internal/
             (refused, under finishMu): it is retried once with the sign-in that replaced its
             device, one stored meanwhile or storing itself then, so a poll claimed in that window
             lists with the new sign-in. AwaitedAccount is the read under finishMu whatever the
-            account reads: for a job about to fail for an account it can't find or one mapped
-            elsewhere (NotHere: the poll, the import, the sync). finishMu is the Manager's, so
+            account reads: for a job about to fail for an account it can't find or one its
+            ready check refuses (AccountWhen, the one read the poll, the import and the sync
+            make: mapped here; the import's library too; the sync's not refused, so it waits
+            at most once, bridge#85). finishMu is the Manager's, so
             these waits follow the job's ctx (a one-slot channel, lockFinishCtx): a cancelled
             job gives up with ctx.Err() rather than sit behind another account's slow sign-in
             (its rollback deregisters past its page's cancel), holding nothing while it waits;
@@ -3811,16 +3815,27 @@ internal/
             else fuzzy; a book path goes out only as "." (a library that is one
             book) or a clean path below the root, as the server takes); a book
             several titles claimed keeps the match on the one whose series number
-            is the book's, else the best score (importjob.KeepBest, each claim's
-            Agrees/Disagrees from importjob.PositionAgrees: a tie keeps none unless
+            is the book's, else the best score of those not another volume
+            (importjob.KeepBest over importjob.NewClaim: Agrees from PositionAgrees,
+            Disagrees when the positions disagree or OtherVolume says so and the
+            title is not the book's (TitleAgrees), Other when OtherVolume refuses
+            a match no ASIN made to a book whose title is not the title's; a match
+            to another volume first moves to the library's own volume when it
+            holds one (BookMatcher.OwnVolume, Claim.Moved), and gives way to a
+            title that claims that book itself (then unmatched, backed up): a tie keeps none unless
             it is one work owned twice, which all keep: dropping it would download
             it again; a preorder gives way before that to a library title that
             claims its book: another edition), the others go out unmatched, with Reason
             link.ReasonContested ("contested", on an available title; 4b's
             back-up-everything skips them) and ContestedPath (the book's path,
-            contested_path, omitted otherwise), except a title whose number
-            DISAGREES with the book's (another volume: plainly not here, no
-            reason). A title marked Not this book (link.RejectedAudibleTitles,
+            contested_path, omitted otherwise), except a title of another volume
+            (Disagrees: plainly not here, no reason). A kept claim that is Other
+            goes out unmatched too, with no reason (bridge#162: not on the server,
+            so it counts in no Matched and back-up-everything takes it: the
+            opening volume's bare title on a numbered sequel's folder is never
+            the opener). A title a book's decorated title ends with stays matched to
+            it however a store numbers the series ("Footwizard" at 42 on "042 -
+            Spellmonger - Book 013 - Footwizard"), with no ASIN. A title marked Not this book (link.RejectedAudibleTitles,
             read after the books; a failure fails the poll, as the books'
             does) makes no claim and gets its own backup plan. Each named, unmatched title (contested included)
             carries Planned (plan.go, titlePlanner): where a backup would go,
@@ -3851,10 +3866,10 @@ internal/
             empty library sends one empty final call, so the server marks every
             title gone), then Enrich (enrich.go) for each matched book without an
             ASIN that no second title claimed (counted from the claims: contested), no preorder matched
-            (not out yet: another edition), that holds no other volume than the
-            title (importjob.OtherVolume: volume 1's bare title matches a numbered
-            sequel's folder, and with the sequel not owned would be its only
-            claim), and the spans agree (importjob.SpanMismatch).
+            (not out yet: another edition), whose title is not another volume
+            (OtherVolume: the exact same-title check; Other titles kept no
+            match), not moved to its own volume (Claim.Moved), and the spans
+            agree (importjob.SpanMismatch).
             A folder at the first volume's position may hold that volume alone.
             Enrichment is PACED: one PUT per 200 ms, a 429 waits
             its Retry-After (else 1 to 2 s with jitter, doubling) and halves the pace (to 2 s at the
@@ -3894,8 +3909,9 @@ internal/
             too (no later claim, under another pairing, may use them), as
             does an import that ends otherwise once the Bridge is paired
             otherwise (run's defer asks Job.Under again).
-            Then the title (preorder
-            not_released, no rights / not in the library no_rights, a refusal
+            Then the title (preorder, or not in the library but a preorder the
+            poll remembers (RememberedPreorder), not_released, no rights / not in
+            the library no_rights, a refusal
             audible_refused; a license denied as audible.ErrThrottled, the device on
             an older profile, is audible_refused with ThrottledText: "Audible
             refused this device. Sign in to Audible again on the Bridge (Accounts):
@@ -4035,11 +4051,12 @@ internal/
             Result.SkippedPreorder, its waiting place forgotten) and the push's due skips it until then: the server lists
             a preorder fuzzy-matched to another edition, and Audible denies its content reference.
             audible.sync (light; params
-            link.AudibleSyncParams, strict): the account read with audibleacct SettledAccount; a
+            link.AudibleSyncParams, strict): the account read with audibleacct.AccountWhen (ready:
+            mapped here and not refused, so one wait past a change in flight at most); a
             device refusal fails audible_refused (the server stops
             queueing until a sign-in again maps the account), a sign-in refusal audible_sign_in (the
             server keeps queueing: the next poll Audible answers ends it), another server's or none
-            unknown_account (read again first with AwaitedAccount, as the poll's); lists the titles (store.ListAudibleSync) first, then while sync_retry_at
+            unknown_account (after that one read, as the poll's); lists the titles (store.ListAudibleSync) first, then while sync_retry_at
             is ahead ends "waiting" without calling Audible; reads the push's rows, then lastpositions
             (in batches of 25 ASINs, split on 400/414, in a new random order each sync; a 429/503 waits Audible's Retry-After from when
             it came back, at least 2 min; a read Audible stops partway still syncs the places it gave,
@@ -4134,7 +4151,28 @@ internal/
             claimed by a single volume that scores better there than on any
             single, unless it is the series-named opener. A range at 1 that
             found no pack falls back for display to the best single that is not
-            the series-named opener (firstRangeFallback). An exact ASIN still
+            the series-named opener (firstRangeFallback). A pack title is a pack
+            word (Collection included), a range, a publisher's pack, a complete
+            series or collection, or a duology or trilogy (bridge#162), but not
+            a trilogy word beside one volume's number ("Shadow and Bone (The
+            Grisha Trilogy, Book 1)", a folder "Grisha Trilogy 1 - ...":
+            oneVolume, that volume's series, on either side); a library book
+            the listing numbers as one volume whose label holds that number
+            too (a box set filed at 1 with no 1 in its label stays a pack), or whose label holds those words
+            only in a series it is in ("Otherlife Awakenings: The Selfless Hero
+            Trilogy"), is no pack by them (marksPack: the series' name), nor is a
+            store's title so numbered or so named when it is matched
+            (recordPack, the same rule on the title side, in MatchScored;
+            SpanMismatch asks it with no position, so a numbered title's
+            series pack words still keep its ASIN off a single volume); a pack
+            named with none of them, its title only the book's own title or (on
+            a series-named opener) a series' name and count or box words
+            ("Books One to Three", "3-Book Bundle", "Saga": countTitle; never
+            "Book 1" or a store's " Series"; Stories, Novels or Novellas only
+            beside a number, "Exhalation: Stories" being one book), claims no
+            such book unless the book's title is that form too (packOnOpener)
+            and tries the packs by name instead (bestPackTitle: a pack the
+            library holds is never backed up again). An exact ASIN still
             wins), MatchScored (the match's
             score, match.ScoreASIN for an ASIN), KeepBest
             (of the claims on one path the single best score keeps it; a tie keeps
@@ -4146,12 +4184,26 @@ internal/
             name it reduces to nothing aside), the volumes Audible lists so; 4b owner fixes: when the best is no ASIN match and some claims'
             position agrees with the book's (Claim.Agrees), only those compete, so
             the volume whose number is the book's keeps it even over a higher
-            score; KeepBest also returns contested: every losing claim but one
-            whose position disagrees (Claim.Disagrees)), PositionAgrees(rec, b)
+            score, else only those not another volume (Claim.Disagrees,
+            bridge#162); KeepBest also returns contested: every losing claim but
+            one of another volume (Claim.Disagrees)), NewClaim(rec, b, score)
+            (Disagrees: the positions disagree or OtherVolume, and not
+            TitleAgrees; Other: OtherVolume on a match no ASIN made, and not
+            TitleAgrees), TitleAgrees(rec, b) (rec's title words, or for a title
+            with no number its CleanTitle words, end b's title or folder; a
+            title with a number, or one CleanTitle shortened, may run on with
+            no volume's number after it; never the series' bare name, nor bare
+            words a series' volumes open with: "Dungeon Lord" in "Dungeon Lord:
+            Ancient Traditions"),
+            OwnVolume(rec, b, score) (for a match no ASIN made to another
+            volume: the book by one of rec's authors at rec's position, or 1 for
+            the series' bare name, in rec's series or one named by its first
+            words, that is no other volume and TitleAgrees, or is the
+            series-named opener), PositionAgrees(rec, b)
             (agrees/disagrees: rec's SeriesPosition as one number against b's
             position in rec's series, else b's main series' only when rec names no
             series or the number is the folder code leading b's folder (bridge#43).
-            OtherVolume(rec, b) gates enrichment: the positions disagree, unless
+            OtherVolume(rec, b) gates the poll's match and enrichment: the positions disagree, unless
             both titles clean to the same words (one book numbered two ways:
             "New Spring" 0 and 0.5), or b's title is rec's series name and a
             number (1 to 3 digits) other than rec's position, or than 1 for a
@@ -4164,8 +4216,10 @@ internal/
             or no number on either side is neither; MatchScored is not gated by
             it), SpanMismatch (protects ASIN enrichment across packs and single
             volumes, including a range record's display fallback, and between
-            packs: a range record needs the folder's own range, not only its
-            start, and a positionless pack the range its title's bounds name,
+            packs: a range record needs the folder's own range in its series
+            (rangesIn; a franchise's range says nothing), not only its start,
+            or a labeled pack stating exactly that range, and a positionless
+            pack the range its title's bounds name,
             else, stating none, a range opening the series; a labeled pack's
             bounds come from its title or folder, and one stating none is taken
             for the opening pack, so a title naming later bounds keeps off it),
@@ -4206,7 +4260,10 @@ internal/
             COM0-9, LPT0-9, CONIN$, CONOUT$, alone or before an extension, any
             case) gets an
             underscore after its stem; a standalone title Sanitize leaves empty
-            ("???") is named by its ASIN (named); Suggest drops the book's own
+            ("???") is named by its ASIN (named), and so is a series book's
+            with no letter or digit (bridge#111: its series alone would name
+            every such edition alike; a title that is its number keeps the
+            series name and the number); Suggest drops the book's own
             leading position from its titles as SuggestWith does (bridge#47).
             LibriVox L6 exports Sanitize (librivoxjob names its section files
             with it; an Audible backup's file name, audible's safeFileName, is

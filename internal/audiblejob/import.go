@@ -207,6 +207,10 @@ type ImportAccounts interface {
 	// flight (audibleacct.Manager.AwaitedAccount).
 	AwaitedAccount(ctx context.Context, id string) (store.AudibleAccount, error)
 	Title(ctx context.Context, id, asin string) (source.Record, error)
+	// RememberedPreorder is a pending preorder a poll remembers
+	// (audibleacct.Manager.RememberedPreorder): a title the library doesn't
+	// list yet.
+	RememberedPreorder(ctx context.Context, id, asin string) (source.Record, bool)
 	License(ctx context.Context, id, asin string) (audible.License, error)
 	Download(ctx context.Context, id, url, dest string, opts audible.DownloadOptions) error
 }
@@ -551,14 +555,13 @@ func (h *Importer) run(ctx context.Context, job jobs.Job, p ImportParams, rep *j
 	}()
 
 	serverID := job.KeyServer(h.o.ServerID()) // the job's, as the poll's
-	acct, err := h.o.Accounts.Account(ctx, p.Account)
 	// As the poll's read: a sign-in or a mapping the server recorded, and
 	// queued this import for, may still be storing itself here (no account
 	// yet, another server's or another library's). Read again past it before
 	// failing for that; an account that passes never waits.
-	if audibleacct.NotHere(acct, err, serverID) || (err == nil && acct.LibraryID != p.LibraryID) {
-		acct, err = h.o.Accounts.AwaitedAccount(ctx, p.Account)
-	}
+	acct, err := audibleacct.AccountWhen(ctx, h.o.Accounts, p.Account, func(a store.AudibleAccount) bool {
+		return !a.OnOtherServer(serverID) && a.LibraryID == p.LibraryID
+	})
 	if err := h.importable(acct, err, serverID, p); err != nil {
 		return nil, err
 	}
@@ -789,6 +792,13 @@ func readStaged(file string, library importLibrary, asin string) *stagedBook {
 func (h *Importer) readTitle(ctx context.Context, p ImportParams, rep *jobs.Reporter) (source.Record, error) {
 	h.report(rep, jobs.Progress{Step: StepLicense, Code: jobs.SayReadingAudibleTitle})
 	rec, err := h.o.Accounts.Title(ctx, p.Account, p.ASIN)
+	if errors.Is(err, audible.ErrNotInLibrary) {
+		// A pending preorder isn't in the library until it is released: one a
+		// poll remembers says so rather than not owned.
+		if pre, ok := h.o.Accounts.RememberedPreorder(ctx, p.Account, p.ASIN); ok {
+			rec, err = pre, nil
+		}
+	}
 	switch {
 	case errors.Is(err, audibleacct.ErrRefused):
 		return source.Record{}, refusedSignIn()

@@ -128,9 +128,6 @@ func DeviceID(account string) string { return "audible:" + account }
 // (*audibleacct.Manager).
 type Accounts interface {
 	Account(ctx context.Context, id string) (store.AudibleAccount, error)
-	// SettledAccount is Account read past a sign-in in flight when the
-	// account reads refused (audibleacct.Manager.SettledAccount).
-	SettledAccount(ctx context.Context, id string) (store.AudibleAccount, error)
 	// AwaitedAccount is Account read past a sign-in, mapping or removal in
 	// flight (audibleacct.Manager.AwaitedAccount).
 	AwaitedAccount(ctx context.Context, id string) (store.AudibleAccount, error)
@@ -437,10 +434,10 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (*R
 	// The job's own server, never the pairing's now: the account must be
 	// mapped there, and nothing of it goes to another server.
 	serverID := job.KeyServer(h.o.ServerID())
-	acct, err := h.o.Accounts.SettledAccount(ctx, p.Account)
-	if audibleacct.NotHere(acct, err, serverID) {
-		acct, err = h.o.Accounts.AwaitedAccount(ctx, p.Account)
-	}
+	// One read past the change in flight, whichever it is (at most one wait).
+	acct, err := audibleacct.AccountWhen(ctx, h.o.Accounts, p.Account, func(a store.AudibleAccount) bool {
+		return !a.OnOtherServer(serverID) && a.RefusedAt == ""
+	})
 	if errors.Is(err, audibleacct.ErrNotFound) {
 		return nil, fail(CodeUnknownAccount, "This Bridge has no Audible account %s: it was removed here, or signed in on another Bridge.", p.Account)
 	}

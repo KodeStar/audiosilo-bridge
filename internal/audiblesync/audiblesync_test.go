@@ -41,8 +41,6 @@ type stubAccounts struct {
 	setErr    error
 	wrongACR  error  // the answer to a write with another content reference
 	onSet     func() // runs as a write reaches Audible (outside the lock)
-	settled   int    // SettledAccount reads of a refused account (its wait)
-	onSettle  func() // runs as SettledAccount waits (a sign-in in flight storing itself)
 	awaits    int    // AwaitedAccount reads (its wait)
 	onAwait   func() // runs as AwaitedAccount waits (a sign-in or mapping in flight storing itself)
 }
@@ -53,20 +51,6 @@ func (s *stubAccounts) Account(ctx context.Context, id string) (store.AudibleAcc
 		return a, audibleacct.ErrNotFound
 	}
 	return a, err
-}
-
-func (s *stubAccounts) SettledAccount(ctx context.Context, id string) (store.AudibleAccount, error) {
-	if a, err := s.Account(ctx, id); err != nil || a.RefusedAt == "" {
-		return a, err
-	}
-	s.mu.Lock()
-	s.settled++
-	hook := s.onSettle
-	s.mu.Unlock()
-	if hook != nil {
-		hook()
-	}
-	return s.Account(ctx, id)
 }
 
 func (s *stubAccounts) AwaitedAccount(ctx context.Context, id string) (store.AudibleAccount, error) {
@@ -472,15 +456,42 @@ func TestSyncWaitsForASignInInFlight(t *testing.T) {
 			t.Fatal(err)
 		}
 		signedIn := e.account(t)
-		e.accts.onSettle = func() {
+		e.accts.onAwait = func() {
 			if err := e.db.SignInAudibleAccount(context.Background(), signedIn, e.now); err != nil {
 				t.Error(err)
 			}
 		}
 		res, err := e.runSync(t, params(t, title("B000000001", "A/One", 3600)))
-		if err != nil || res.Applied != 1 || e.accts.settled != 1 || e.accts.reads != 1 {
-			t.Fatalf("%s: a sync during a sign-in again = %+v, %v (settled %d, reads %d)", kind, res, err, e.accts.settled, e.accts.reads)
+		if err != nil || res.Applied != 1 || e.accts.awaits != 1 || e.accts.reads != 1 {
+			t.Fatalf("%s: a sync during a sign-in again = %+v, %v (awaits %d, reads %d)", kind, res, err, e.accts.awaits, e.accts.reads)
 		}
+	}
+}
+
+// A refused account mapped on another server (a sign-in again whose mapping
+// is still storing itself) is read again past the change in flight once, not
+// once for the refusal and again for the mapping (bridge#85): what that read
+// answers is the sync's.
+func TestSyncWaitsOnceForARefusedAccountMappedElsewhere(t *testing.T) {
+	e := newEnv(t)
+	e.accts.places["B000000001"] = audible.Position{PositionMs: 60_000, LastUpdated: e.now}
+	stored := e.account(t)
+	elsewhere := stored
+	elsewhere.ServerID = "srv-2"
+	if err := e.db.MapAudibleAccount(context.Background(), elsewhere); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.db.RefuseAudibleAccount(context.Background(), acctID, store.RefusalSignIn, "refused", e.now); err != nil {
+		t.Fatal(err)
+	}
+	e.accts.onAwait = func() {
+		if err := e.db.SignInAudibleAccount(context.Background(), stored, e.now); err != nil {
+			t.Error(err)
+		}
+	}
+	res, err := e.runSync(t, params(t, title("B000000001", "A/One", 3600)))
+	if err != nil || res.Applied != 1 || e.accts.awaits != 1 {
+		t.Fatalf("a sync during it = %+v, %v (read again %d times)", res, err, e.accts.awaits)
 	}
 }
 

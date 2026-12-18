@@ -384,7 +384,9 @@ func rangeStart(pos string) (float64, bool) {
 // (bestPackTitle); only a positionless one may claim a listed range. A range
 // that found no pack falls back to the single volumes (at volume 1 through
 // firstRangeFallback). A single volume never claims a listed range, and takes
-// a pack labeled only by its title or folder only when that scores higher.
+// a pack labeled only by its title or folder only when that scores higher. A
+// pack named with no pack word that would claim a single volume
+// (packOnOpener) tries the packs by name instead.
 func (m *BookMatcher) best(q match.Query, position string) (int, float64, bool) {
 	if q.ASIN != "" {
 		for i := range m.cands {
@@ -405,7 +407,7 @@ func (m *BookMatcher) best(q match.Query, position string) (int, float64, bool) 
 			return i, score, true
 		}
 	}
-	if isRange || packTitle(cmp.Or(q.Title, q.TitleShort)) {
+	if isRange || recordPack(cmp.Or(q.Title, q.TitleShort), q.Series, position) {
 		if i, score, ok := m.bestPackTitle(q, span, allowRanges); ok || !isRange {
 			return i, score, ok
 		}
@@ -424,18 +426,181 @@ func (m *BookMatcher) best(q match.Query, position string) (int, float64, bool) 
 			return j, other, true
 		}
 	}
+	if ok && !isRange && m.packOnOpener(i, cmp.Or(q.Title, q.TitleShort), q.Series) {
+		// A pack named with no pack word never claims the book its title
+		// only adds count words to, nor the series-named opening volume, as
+		// one named with a pack word never does. It is a pack all the same,
+		// so it tries the packs by name: one the library holds as a pack is
+		// that pack, never a title to back up again.
+		return m.bestPackTitle(q, span, allowRanges)
+	}
 	return i, score, ok
 }
 
 // Claim is one record's match: the book's path, the match's score, the
-// record's work (WorkKey) and whether the record's series position agrees or
-// disagrees with the book's (PositionAgrees).
+// record's work (WorkKey), whether the record's series position agrees with
+// the book's (PositionAgrees), whether the record is another volume than the
+// book (Disagrees: the positions disagree, or OtherVolume says so, and the
+// record's title is not the book's, TitleAgrees), whether OtherVolume refuses
+// a match no ASIN made to a book whose title is not the record's (Other: the
+// record reached the book by its series and number alone, so it is not
+// reported on it and stays a title to back up) and whether the match was
+// moved to the record's own volume (Moved, OwnVolume: shown, no ASIN).
 type Claim struct {
 	Path      string
 	Score     float64
 	Work      string
 	Agrees    bool
 	Disagrees bool
+	Other     bool
+	Moved     bool
+}
+
+// NewClaim is rec's claim on b, matched with score (MatchScored). A title the
+// book's title or folder holds stays a claim on it however the numbers
+// disagree (a store numbers a series its own way: "Footwizard" at 42 on
+// Audible, "042 - Spellmonger - Book 013 - Footwizard" in the library), but
+// OtherVolume still keeps its ASIN off the book.
+func NewClaim(rec source.Record, b link.LibraryBook, score float64) Claim {
+	agrees, disagrees := PositionAgrees(rec, b)
+	refused := score < match.ScoreASIN && OtherVolume(rec, b)
+	if (disagrees || refused) && TitleAgrees(rec, b) {
+		disagrees, refused = false, false
+	}
+	return Claim{Path: b.Path, Score: score, Work: WorkKey(rec), Agrees: agrees, Disagrees: disagrees || refused, Other: refused}
+}
+
+// TitleAgrees reports whether rec's own title is b's: its words end b's
+// title or folder name among the library's decorations ("Footwizard" in "042
+// - Spellmonger - Book 013 - Footwizard"). A title's bare words followed by
+// more words are no title of their own: a series' volumes can all open with
+// them ("Dungeon Lord" in "Dungeon Lord: Ancient Traditions", "Origins" in
+// "Origins of Wrath"). Only a title with a number ("Rune Seeker 2" in "Rune
+// Seeker 2 - A LitRPG Adventure"), or one a store's subtitle was cleaned off
+// (match.CleanTitle: "The Road to Vanador" of "The Road to Vanador: A
+// Spellmonger Anthology" in "The Road to Vanador Travelogue"), may run on,
+// and never into a volume's number ("Road to Craft" in "Road to Craft 3",
+// "The End of Insanity" in "The End of Insanity Part 1": another volume). A
+// title with a number is not cleaned, as that can drop it ("Dragon Emperor
+// 7: Human to Dragon to God"). A title that is only its series' name (the
+// opener's bare title) is no title of its own: the numbers tell its volumes
+// apart.
+func TitleAgrees(rec source.Record, b link.LibraryBook) bool {
+	title := cmp.Or(rec.Title, rec.TitleShort)
+	if bareSeriesTitle(title, rec.Series) {
+		return false
+	}
+	type run struct {
+		words []string
+		open  bool // may be followed by more words
+	}
+	raw := titleWords(title)
+	runs := []run{{raw, strings.ContainsAny(title, "0123456789")}}
+	if !runs[0].open {
+		if clean := match.CleanTitle(title, rec.Series); !bareSeriesTitle(clean, rec.Series) {
+			words := titleWords(clean)
+			runs = append(runs, run{words, !slices.Equal(words, raw)})
+		}
+	}
+	names := [][]string{wordsOf(strings.ToLower(b.Title)), wordsOf(strings.ToLower(path.Base(b.Path)))}
+	for _, r := range runs {
+		if len(r.words) == 0 {
+			continue
+		}
+		for _, words := range names {
+			if runsOn(words, r.words, r.open) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// runsOn reports whether run occurs in words and ends them, or, when open,
+// has no volume's number right after it: a number, or "Book", "Vol",
+// "Volume" or "Part" and a number.
+func runsOn(words, run []string, open bool) bool {
+	for i := 0; i+len(run) <= len(words); i++ {
+		if rest := words[i+len(run):]; slices.Equal(words[i:i+len(run)], run) && (len(rest) == 0 || open && !volumeAt(rest)) {
+			return true
+		}
+	}
+	return false
+}
+
+// volumeAt reports whether words start with a volume's number: a count
+// (isCount) or a Roman numeral of two letters or more ("Dungeon Born II").
+func volumeAt(words []string) bool {
+	if len(words) > 1 && slices.Contains([]string{"book", "vol", "volume", "part"}, words[0]) {
+		words = words[1:]
+	}
+	return len(words) > 0 && (isCount(words[0]) || (len(words[0]) > 1 && romanNumeral.MatchString(words[0])))
+}
+
+// romanNumeral is a lower-case Roman numeral up to 39 ("ii", "xiv").
+var romanNumeral = regexp.MustCompile(`^x{0,3}(?:ix|iv|v?i{0,3})$`)
+
+// OwnVolume is the book the library holds at rec's own volume when its match
+// b, made with score and no ASIN, is another volume (its series number is
+// not rec's, PositionAgrees, or OtherVolume says so): the book in rec's series
+// (its name, or one that is the other's first words, "The Wraith's Haunt"
+// for "The Wraith's Haunt: A LitRPG Series") at rec's position, else at 1 for
+// a title that is its series' name, by one of rec's authors, that is not
+// another volume (OtherVolume) and holds rec's title (TitleAgrees), or for
+// the series' bare name is the series-named opener. The matcher's words can
+// miss it ("Mage Tank" scores alike on "Mage Tank" and "Mage Tank 03", "Soul
+// Knight" on a sequel tagged "Soul Knight"); it is shown matched, never given
+// the ASIN (Claim.Moved).
+func (m *BookMatcher) OwnVolume(rec source.Record, b link.LibraryBook, score float64) (link.LibraryBook, bool) {
+	if _, disagrees := PositionAgrees(rec, b); score >= match.ScoreASIN || (!disagrees && !OtherVolume(rec, b)) {
+		return link.LibraryBook{}, false
+	}
+	title := cmp.Or(rec.Title, rec.TitleShort)
+	want, ok := source.ParsePosition(rec.SeriesPosition)
+	if !ok {
+		if !seriesNamedTitle(title, rec.Series) {
+			return link.LibraryBook{}, false
+		}
+		want = 1
+	}
+	by := foldedNames(recordAuthors(rec))
+	if len(by) == 0 {
+		return link.LibraryBook{}, false
+	}
+	series := seriesWords(rec.Series)
+	for _, c := range m.books {
+		at := slices.ContainsFunc(c.Series, func(s link.SeriesRef) bool {
+			n, ok := source.ParsePosition(s.Position)
+			return ok && n == want && seriesKin(series, seriesWords(s.Name))
+		})
+		if !at || c.Path == b.Path || !slices.ContainsFunc(foldedNames(c.Authors), func(a string) bool { return slices.Contains(by, a) }) {
+			continue
+		}
+		if !OtherVolume(rec, c) && (TitleAgrees(rec, c) || (bareSeriesTitle(title, rec.Series) && seriesNamedBook(c, rec.Series))) {
+			return c, true
+		}
+	}
+	return link.LibraryBook{}, false
+}
+
+// seriesWords are a series name's words (titleWords), a store's trailing
+// "Series" dropped as match.NormalizeSeries drops it.
+func seriesWords(name string) []string {
+	words := titleWords(name)
+	if n := len(words); n > 1 && words[n-1] == "series" {
+		words = words[:n-1]
+	}
+	return words
+}
+
+// seriesKin reports whether two series names' words are alike, or one is the
+// other's first words.
+func seriesKin(a, b []string) bool {
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	_, ok := cutWords(b, a)
+	return ok
 }
 
 // PositionAgrees compares rec's series position with b's: agrees when both are
@@ -474,10 +639,10 @@ func PositionAgrees(rec source.Record, b link.LibraryBook) (agrees, disagrees bo
 }
 
 // OtherVolume reports whether rec names another volume of its series than
-// the one b holds, so b takes no ASIN from it (the poll's enrichment and
-// joinedBooks). Their series numbers disagree (PositionAgrees), unless both
-// titles name the same book ("New Spring" at 0 on Audible and 0.5 in the
-// library). Or b's title is rec's series name and a number ("Iron Vale 3")
+// the one b holds, so b takes no ASIN from it (joinedBooks) and a poll's
+// claim on b is Other (NewClaim): rec is reported unmatched. Their series
+// numbers disagree (PositionAgrees), unless both titles name the same book
+// ("New Spring" at 0 on Audible and 0.5 in the library). Or b's title is rec's series name and a number ("Iron Vale 3")
 // that is not rec's: its position, else 1 for a title that is the series name.
 // The matcher's bare-title rule matches the opener's title to a numbered
 // sequel's folder, and PositionAgrees says nothing when rec has no position or
@@ -578,13 +743,18 @@ func repeatsCode(s, code string) bool {
 // word ("Emperor's Edge" is two words).
 var apostrophes = strings.NewReplacer("'", "", "\u2019", "")
 
+// wordsOf is s's words: runs of letters and digits, an apostrophe joining one.
+func wordsOf(s string) []string {
+	return strings.FieldsFunc(apostrophes.Replace(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+}
+
 // initialsOf reports whether code's letters are, case aside, the initials of
 // series' words, all or some of them in order (the server's rule: "DH" for
 // "Dragon Heart", "LT" for "L-T").
 func initialsOf(code, series string) bool {
-	words := strings.FieldsFunc(apostrophes.Replace(series), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
+	words := wordsOf(series)
 	want := []rune(strings.ToLower(code))
 	i := 0
 	for _, w := range words {
@@ -620,11 +790,15 @@ func WorkKey(rec source.Record) string {
 	if pos == "" && bareSeriesTitle(rec.Title, rec.Series) {
 		return ""
 	}
-	authors := rec.Authors
-	if len(authors) == 0 && rec.Author != "" {
-		authors = []string{rec.Author}
+	return title + "\x00" + strings.Join(foldedNames(recordAuthors(rec)), "\x00") + "\x00" + pos
+}
+
+// recordAuthors are rec's authors, its one Author when it lists none.
+func recordAuthors(rec source.Record) []string {
+	if len(rec.Authors) == 0 {
+		return []string{rec.Author}
 	}
-	return title + "\x00" + strings.Join(foldedNames(authors), "\x00") + "\x00" + pos
+	return rec.Authors
 }
 
 // bareSeriesTitle reports whether title is series' bare name: alike folded,
@@ -706,7 +880,9 @@ func twinKey(b link.LibraryBook) string {
 // SpanMismatch protects ASIN enrichment when only one side spans volumes, or
 // both do but not the same volumes. A range can still have a display match on
 // the folder of its first volume. A range record keeps its ASIN off a listed
-// range that only starts where it does ("1-6" on "1-3"). A positionless pack
+// range (in its series, when the book is in it) that only starts where it
+// does ("1-6" on "1-3"), and off a pack labeled only by its title or folder
+// unless that states its range. A positionless pack
 // keeps it off a range its title's bounds don't name, and, with no bounds in
 // its title, off a range that doesn't open the series: a box set matched by
 // name to the only pack folder the library holds may be another box set. A
@@ -715,14 +891,18 @@ func twinKey(b link.LibraryBook) string {
 func SpanMismatch(rec source.Record, b link.LibraryBook) bool {
 	recSpan, ranged := readRange(rangePosition, rec.SeriesPosition)
 	title := cmp.Or(rec.Title, rec.TitleShort)
-	pack := packTitle(title)
-	if spans := bookRanges(b); len(spans) > 0 {
+	pack := recordPack(title, rec.Series, "") // its number aside: a box set Audible numbers as one keeps its ASIN off a volume
+	if spans := rangesIn(b, rec.Series); len(spans) > 0 {
 		if ranged {
 			return rec.HasSequence || !slices.Contains(spans, recSpan)
 		}
 		return !pack || rec.HasSequence || strings.TrimSpace(rec.SeriesPosition) != "" || boundsDisagree(title, spans)
 	}
-	if ranged || pack != (bookPackTitle(b) != "") {
+	labeled := bookPackTitle(b) != ""
+	if ranged {
+		return rec.HasSequence || !labeled || !slices.Contains(statedRanges(b), recSpan)
+	}
+	if pack != labeled {
 		return true
 	}
 	if !pack {
@@ -740,7 +920,8 @@ func SpanMismatch(rec source.Record, b link.LibraryBook) bool {
 //   - when the best is no ASIN match (match.ScoreASIN) and some claims' series
 //     position agrees with the book's (Claim.Agrees), only those compete: the
 //     number tells the volumes of a series apart, even against a higher score
-//     (the title words of two volumes often match one folder equally);
+//     (the title words of two volumes often match one folder equally); else,
+//     when some claims are not another volume (Claim.Disagrees), only those;
 //   - the single best score keeps its match, and a tie for the best keeps none
 //     (the matcher can't tell which is the book, so none is called "on this
 //     server"), unless every tied claim is the same work (WorkKey: one book
@@ -751,8 +932,9 @@ func SpanMismatch(rec source.Record, b link.LibraryBook) bool {
 // A path one record claimed keeps it. keep[i] reports whether claims[i]
 // stands; contested[i] whether it lost a book it may well be (another title
 // kept it, or none could be told apart), which is every losing claim but one
-// whose position disagrees with the book's: that title is another volume, so
-// it is plainly not here. An empty Path is no claim.
+// of another volume (Claim.Disagrees: its position disagrees with the book's,
+// or OtherVolume says so, and its title is not the book's): that title is
+// plainly not here. An empty Path is no claim.
 func KeepBest(claims []Claim) (keep, contested []bool) {
 	byPath := map[string][]int{}
 	for i, c := range claims {
@@ -785,14 +967,20 @@ func keeper(claims []Claim, at []int) int {
 		return b
 	}
 	if claims[best(at)].Score < match.ScoreASIN {
-		var agree []int
+		var agree, maybe []int
 		for _, i := range at {
 			if claims[i].Agrees {
 				agree = append(agree, i)
 			}
+			if !claims[i].Disagrees {
+				maybe = append(maybe, i)
+			}
 		}
-		if len(agree) > 0 {
+		switch {
+		case len(agree) > 0:
 			at = agree
+		case len(maybe) > 0:
+			at = maybe
 		}
 	}
 	b := best(at)

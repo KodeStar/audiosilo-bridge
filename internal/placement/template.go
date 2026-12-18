@@ -26,7 +26,8 @@ const (
 // Auto mode (Suggest), and a template that renders the position ({Seq} or
 // {PaddedSeq}), drop the book's own position from the front of its titles
 // first (dropLeadingSequence); a template without it keeps the number in the
-// title. Either names a title Sanitize leaves empty by its ASIN (named).
+// title. Either names a title with nothing to name a folder by after its ASIN
+// (named).
 func SuggestWith(mode Mode, tmpl string, in Input) (Suggestion, error) {
 	if mode == ModeAuto || strings.TrimSpace(tmpl) == "" {
 		return Suggest(in), nil

@@ -806,10 +806,11 @@ func (m *Manager) Account(ctx context.Context, id string) (store.AudibleAccount,
 // ends the account's refusal there, and only then seals and stores the new
 // sign-in here, so a job claimed in between still reads the old refusal and
 // would answer it for a sign-in it never used: a sync's answer marks the
-// account refused on the server again, an import fails. A job reads the
-// account with this before it says it is refused: it then runs with the new
-// sign-in (sealed by then too). Only a refused account waits, for the change
-// in flight (any account's: finishMu is the Manager's, so a failed sign-in's
+// account refused on the server again, an import fails. The import reads the
+// account with this before it says it is refused (the poll and the sync read
+// past the change through AccountWhen): it then runs with the new sign-in
+// (sealed by then too). Only a refused account waits, for the change in
+// flight (any account's: finishMu is the Manager's, so a failed sign-in's
 // rollback, Amazon's deregistration past its page's cancel, can hold it a
 // while). The wait follows ctx: a job cancelled meanwhile gives up with
 // ctx.Err(), holding nothing of the Manager's while it waits.
@@ -826,8 +827,8 @@ func (m *Manager) SettledAccount(ctx context.Context, id string) (store.AudibleA
 // once ctx ends first). A sign-in and a mapping record themselves on the
 // server before they store themselves here, so a job the server queued in
 // between finds no account yet, or the mapping being replaced. A job reads
-// the account with this before it fails for either (NotHere), never to begin
-// with: every job would wait for any account's sign-in.
+// the account with this before it fails for either (AccountWhen), never to
+// begin with: every job would wait for any account's sign-in.
 func (m *Manager) AwaitedAccount(ctx context.Context, id string) (store.AudibleAccount, error) {
 	if err := m.lockFinishCtx(ctx); err != nil {
 		return store.AudibleAccount{}, err
@@ -836,13 +837,27 @@ func (m *Manager) AwaitedAccount(ctx context.Context, id string) (store.AudibleA
 	return m.Account(ctx, id)
 }
 
-// NotHere reports whether an account read (a, err) found no account, or one
-// mapped on another server than serverID: what a sign-in or a mapping the
-// server already recorded reads until it stores itself here, so a job reads
-// such an account again with AwaitedAccount before it fails for it (and an
-// account mapped here never waits).
-func NotHere(a store.AudibleAccount, err error, serverID string) bool {
-	return errors.Is(err, ErrNotFound) || (err == nil && a.OnOtherServer(serverID))
+// AccountReader is what AccountWhen reads an account with (*Manager).
+type AccountReader interface {
+	Account(ctx context.Context, id string) (store.AudibleAccount, error)
+	AwaitedAccount(ctx context.Context, id string) (store.AudibleAccount, error)
+}
+
+// AccountWhen is how a job reads its account: account id read with r, and
+// read once more past a sign-in, mapping or removal in flight (AwaitedAccount)
+// when the first read found no account (ErrNotFound) or one ready refuses. A
+// sign-in and a mapping record themselves on the server before they store
+// themselves here, so a job the server queued in between reads no account
+// yet, the mapping being replaced or the refusal a sign-in again is ending.
+// An account ready takes never waits, and any other error is answered as it
+// is; whatever the read past the change answers is the job's (it waits at
+// most once).
+func AccountWhen(ctx context.Context, r AccountReader, id string, ready func(store.AudibleAccount) bool) (store.AudibleAccount, error) {
+	a, err := r.Account(ctx, id)
+	if (err == nil && ready(a)) || (err != nil && !errors.Is(err, ErrNotFound)) {
+		return a, err
+	}
+	return r.AwaitedAccount(ctx, id)
 }
 
 // credentials opens account id's sealed sign-in.
@@ -873,21 +888,14 @@ func (m *Manager) Library(ctx context.Context, id string) ([]source.Record, erro
 }
 
 // Title reads one title of account id's library (an import's metadata);
-// audible.ErrNotInLibrary when the library doesn't hold it, unless it is a
-// pending preorder a poll remembers (Preorders): then its preorder record, so
-// an import says it isn't released yet rather than not owned. A refusal is
-// Library's.
+// audible.ErrNotInLibrary when the library doesn't hold it (a pending
+// preorder isn't in it: RememberedPreorder). A refusal is Library's.
 func (m *Manager) Title(ctx context.Context, id, asin string) (source.Record, error) {
 	var rec source.Record
 	err := m.signed(ctx, id, func(creds audible.Credentials) (err error) {
 		rec, err = m.o.Service.Title(ctx, creds, asin)
 		return err
 	})
-	if errors.Is(err, audible.ErrNotInLibrary) {
-		if pre, ok := m.rememberedPreorder(ctx, id, asin); ok {
-			return pre, nil
-		}
-	}
 	return rec, err
 }
 

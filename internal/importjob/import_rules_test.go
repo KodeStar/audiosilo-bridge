@@ -9,6 +9,7 @@ import (
 
 	"github.com/kodestar/audiosilo-bridge/internal/link"
 	"github.com/kodestar/audiosilo-bridge/internal/source"
+	"github.com/kodestar/audiosilo-server/pkg/match"
 )
 
 // audibleRec is an Audible record as the library listing makes it: the title,
@@ -103,8 +104,7 @@ func claimsOf(books []link.LibraryBook, recs []source.Record) []Claim {
 	claims := make([]Claim, len(recs))
 	for i, r := range recs {
 		if b, score, ok := m.MatchScored(r); ok {
-			agrees, disagrees := PositionAgrees(r, b)
-			claims[i] = Claim{Path: b.Path, Score: score, Work: WorkKey(r), Agrees: agrees, Disagrees: disagrees}
+			claims[i] = NewClaim(r, b, score)
 		}
 	}
 	return claims
@@ -190,6 +190,11 @@ func TestKeepBest(t *testing.T) {
 		{"a disagreeing loser is no contest", []Claim{{Path: "a", Score: 2, Work: "x", Disagrees: true}, {Path: "a", Score: 2, Work: "y", Disagrees: true}}, []bool{false, false}, []bool{false, false}},
 		{"one claim keeps whatever its number", []Claim{{Path: "a", Score: 2, Work: "x", Disagrees: true}}, []bool{true}, []bool{false}},
 		{"the agreeing work owned twice keeps both", []Claim{{Path: "a", Score: 2, Work: "w", Agrees: true}, {Path: "a", Score: 2, Work: "w", Agrees: true}, {Path: "a", Score: 2.5, Work: "v"}}, []bool{true, true, false}, []bool{false, false, true}},
+		// Another volume (Disagrees) gives way to a claim that may be the
+		// book, and loses without contesting it (bridge#162).
+		{"not another volume beats a higher score", []Claim{{Path: "a", Score: 3, Work: "x", Disagrees: true, Other: true}, {Path: "a", Score: 2, Work: "y"}}, []bool{false, true}, []bool{false, false}},
+		{"another volume's tie is no tie", []Claim{{Path: "a", Score: 2, Work: "x", Disagrees: true}, {Path: "a", Score: 2, Work: "y"}}, []bool{false, true}, []bool{false, false}},
+		{"an ASIN match beats one that may be the book", []Claim{{Path: "a", Score: 2, Work: "x"}, {Path: "a", Score: 10, Work: "y", Disagrees: true}}, []bool{false, true}, []bool{true, false}},
 	}
 	for _, tc := range cases {
 		keep, contested := KeepBest(tc.claims)
@@ -549,6 +554,8 @@ func TestSpanMismatch(t *testing.T) {
 	labeledFirst := link.LibraryBook{Path: "Fell/Iron Vale/Iron Vale Box Set (Books 1-3)", Title: "Iron Vale Box Set", Series: series("Iron Vale", "")}
 	unbounded := link.LibraryBook{Path: "Fell/Iron Vale/Iron Vale Box Set", Title: "Iron Vale Box Set", Series: series("Iron Vale", "")}
 	firstBox := audibleRec("B0SYN00087", "Iron Vale Box Set: Books 1-3", "Ona Fell", "Iron Vale", "")
+	firstRange := audibleRec("B0SYN00088", "Iron Vale: Books 1-3", "Ona Fell", "Iron Vale", "1-3")
+	franchise := link.LibraryBook{Path: "Fell/Iron Vale/IV05 - Ash Road", Series: []link.SeriesRef{{Name: "Iron Vale", Position: "5"}, {Name: "Vale Worlds", Position: "5-6"}}}
 	for _, tc := range []struct {
 		rec  source.Record
 		b    link.LibraryBook
@@ -575,6 +582,17 @@ func TestSpanMismatch(t *testing.T) {
 		{box, unbounded, false},
 		{firstBox, unbounded, false},
 		{boundedBox, unbounded, true},
+		// A range record on a labeled pack stating exactly its range is that
+		// pack; one stating other bounds, or none, may be another (bridge#162).
+		{firstRange, labeledFirst, false},
+		{firstRange, labeled, true},
+		{firstRange, unbounded, true},
+		{firstRange, single, true},
+		// A range listed in another series (a franchise's) is not the book's
+		// span in the record's series.
+		{pack, franchise, true},
+		{firstRange, franchise, true},
+		{vol5, franchise, false},
 	} {
 		if got := SpanMismatch(tc.rec, tc.b); got != tc.want {
 			t.Errorf("SpanMismatch(%q #%s, %q) = %v, want %v", tc.rec.Title, tc.rec.SeriesPosition, tc.b.Path, got, tc.want)
@@ -665,6 +683,21 @@ func TestLabeledPackOverride(t *testing.T) {
 	}
 }
 
+// "Collection" is a pack word (an owner call, bridge#162): a title labeled
+// so ("Four: A Divergent Collection") matches no single-book folder of its
+// name, so it is offered for backup as a second copy, while the label left
+// off ("Four") still finds the labeled book (TestLabeledPackOverride).
+func TestCollectionTitleOnASingleFolder(t *testing.T) {
+	four := link.LibraryBook{Path: "Roth/Divergent/Four", Title: "Four", Authors: []string{"Vera Roth"}, Series: series("Divergent", "")}
+	rec := audibleRec("B0SYN00092", "Four: A Divergent Collection", "Vera Roth", "Divergent", "")
+	if !packTitle(rec.Title) {
+		t.Fatalf("%q is no pack title", rec.Title)
+	}
+	if got, ok := MatchInBooks([]link.LibraryBook{four}, rec); ok {
+		t.Fatalf("matched %q", got.Path)
+	}
+}
+
 // OtherVolume keeps a title's ASIN off a book holding another volume: by
 // series number, or by the number a book's title gives after rec's series name
 // when the numbers can't be compared (no position, the series spelled
@@ -693,11 +726,196 @@ func TestOtherVolume(t *testing.T) {
 		{"New Spring", "0", vol("New Spring", "Iron Vale", "0.5"), false},
 		{"Iron Vale: New Spring", "0", vol("New Spring", "Iron Vale", "0.5"), false},
 		{"Ash Road", "2", vol("Ember", "Iron Vale", "3"), true},
+		// The same-title check is exact once both are cleaned (an owner
+		// call, bridge#162): a title the book's only contains is another.
+		{"Ash Road", "2", vol("Ash Road and Other Stories", "Iron Vale", "3"), true},
+		{"Iron Vale: Ash Road", "2", vol("Ash Road (Unabridged)", "Iron Vale", "3"), false},
 		{"1984", "1", vol("1984", "Iron Vale", "1"), false},
 	} {
 		r := audibleRec("B0SYN00090", tc.title, "Ona Fell", "Iron Vale", tc.pos)
 		if got := OtherVolume(r, tc.b); got != tc.want {
 			t.Errorf("OtherVolume(%q #%s, %q %v) = %v, want %v", tc.title, tc.pos, tc.b.Title, tc.b.Series, got, tc.want)
+		}
+	}
+}
+
+// A store numbers a series its own way: a title the book's decorated title or
+// folder holds stays a claim on it however the numbers disagree (not Other,
+// not Disagrees), and OtherVolume still keeps its ASIN off (the exact
+// same-title check). A title that reached a book by its series and number
+// alone, with another title, is Other: reported unmatched, backed up.
+func TestNewClaimNumberingDiffers(t *testing.T) {
+	book := func(p, title, name, pos string) link.LibraryBook {
+		return link.LibraryBook{Path: p, Title: title, Authors: []string{"A"}, Series: series(name, pos)}
+	}
+	for _, tc := range []struct {
+		title, name, pos string
+		b                link.LibraryBook
+		other            bool
+	}{
+		{"Footwizard", "Spellmonger", "42", book("TM/Spellmonger/Book 13 - Footwizard", "042 - Spellmonger - Book 013 - Footwizard", "Spellmonger", "13"), false},
+		{"The Road to Vanador: A Spellmonger Anthology", "Spellmonger", "29",
+			book("TM/Spellmonger/Side Story 13-17 - The Road to Vanador Travelogue", "029-033 - Side Story 013-017 - The Road to Vanador Travelogue", "Spellmonger", "13"), false},
+		{"Of Kings and Killers", "The Elder Empire: Sea", "5", book("WW/Sea/Book 3 - Of Kings and Killers", "The Elder Empire - Book 005 - Of Kings and Killers", "The Elder Empire Sea", "3"), false},
+		{"Crown of Shadows", "Coldfire", "1", book("CF/Coldfire/Book 3 - Crown of Shadows", "03 - Crown of Shadows", "Coldfire", "3"), false},
+		{"Rune Seeker 2", "Rune Seeker", "1", book("JC/Rune Seeker/Book 2", "Rune Seeker 2 - A LitRPG Adventure", "Rune Seeker", "2"), false},
+		{"Survival in Another World, Vol. 4", "Survival in Another World", "1", book("R/Survival/Vol. 4", "Survival in Another World, Vol. 4 - Light Novel", "Survival in Another World", "4"), false},
+		// Denied: the opener's bare title on a numbered sequel, and a title
+		// the book's holds only with another volume's number after it.
+		{"Road to Craft", "Road to Craft", "", book("VE/Road to Craft/RC03", "Road to Craft 3", "Road to Craft", "3"), true},
+		{"Hollow Crown", "Hollow Crown", "1", book("IB/Hollow Crown/HC02 - Hollow Crown 2", "Hollow Crown 2", "Hollow Crown", "2"), true},
+		{"Mage Tank", "Mage Tank", "", book("C/Mage Tank/Book 3", "Mage Tank 03", "Mage Tank", "3"), true},
+		{"Ash Road", "Iron Vale", "2", book("OF/IV/Ember", "Ember", "Iron Vale", "3"), true},
+		{"Dungeon Lord", "The Wraith's Haunt: A LitRPG Series", "1", book("HH/Dungeon Lord; Book 04; Ancient Traditions",
+			"Dungeon Lord: Ancient Traditions: The Wraith's Haunt - A LitRPG Series, Book 4", "The Wraith's Haunt - A LitRPG Series", "4"), true},
+		{"Origins", "Wrath", "5", book("W/Wrath/Book 3", "Origins of Wrath", "Wrath", "3"), true},
+		// A title with a number is never cleaned down to words a sequel holds.
+		{"Dragon Emperor 7: Human to Dragon to God", "Dragon Emperor", "7",
+			book("EV/Dragon Emperor/Book 13 - From Human to Dragon to God", "From Human to Dragon to God", "Dragon Emperor", "13"), true},
+	} {
+		rec := audibleRec("B0SYN00091", tc.title, "A", tc.name, tc.pos)
+		c := NewClaim(rec, tc.b, 2)
+		if c.Other != tc.other || c.Disagrees != tc.other {
+			t.Errorf("%q #%s on %q: Other %v Disagrees %v, want %v", tc.title, tc.pos, tc.b.Title, c.Other, c.Disagrees, tc.other)
+		}
+		if !OtherVolume(rec, tc.b) {
+			t.Errorf("%q #%s on %q: OtherVolume false, the ASIN would be written", tc.title, tc.pos, tc.b.Title)
+		}
+	}
+}
+
+// TitleAgrees finds a title's words among a book's decorations, never with a
+// volume's number right after them, and never for the series' bare name.
+func TestTitleAgrees(t *testing.T) {
+	for _, tc := range []struct {
+		title, name, bookTitle, folder string
+		want                           bool
+	}{
+		{"Footwizard", "Spellmonger", "042 - Spellmonger - Book 013 - Footwizard", "Book 13 - Footwizard", true},
+		{"Corpies", "Super Powereds", "Super Powereds", "Side Story 1 - Corpies", true},
+		{"The Talon and the Flame", "Spellmonger", "048 - Novel  001 - The Talon and the Flame", "Novel 1", true},
+		{"The Road to Vanador: A Spellmonger Anthology", "Spellmonger", "The Road to Vanador Travelogue", "Side Story 13-17", true},
+		{"Rune Seeker 2", "Rune Seeker", "Rune Seeker 2 - A LitRPG Adventure", "Book 2", true},
+		{"Road to Craft", "Road to Craft", "Road to Craft 3", "RC03", false},
+		{"Road to Craft", "", "Road to Craft 3", "RC03", false},
+		{"The End of Insanity", "An Outcast", "The End of Insanity Part 1", "Book 6", false},
+		{"Iron Vale 3", "Iron Vale", "Iron Vale 3.5", "IV03.5", false},
+		{"Mage Tank", "Mage Tank", "Mage Tank: A LitRPG Adventure", "Book 3", false},
+		{"Dragon Emperor 7: Human to Dragon to God", "Dragon Emperor", "From Human to Dragon to God", "Book 13", false},
+		{"Necromancer", "Spellmonger", "The Necromancer's Apprentice", "Book 10", false},
+		{"Dungeon Born", "Dungeon Born Saga", "Dungeon Born II", "Dungeon Born II", false},
+		// A bare title followed by more words: the words a series' volumes open with.
+		{"Dungeon Lord", "The Wraith's Haunt: A LitRPG Series", "Dungeon Lord: Ancient Traditions: The Wraith's Haunt - A LitRPG Series, Book 4",
+			"Dungeon Lord; Book 04; Ancient Traditions", false},
+		{"Origins", "Wrath", "Origins of Wrath", "Book 3", false},
+	} {
+		rec := audibleRec("", tc.title, "A", tc.name, "")
+		b := link.LibraryBook{Path: "A/" + tc.folder, Title: tc.bookTitle}
+		if got := TitleAgrees(rec, b); got != tc.want {
+			t.Errorf("TitleAgrees(%q, %q / %q) = %v, want %v", tc.title, tc.bookTitle, tc.folder, got, tc.want)
+		}
+	}
+}
+
+// OwnVolume moves a title matched to another volume onto the book the library
+// holds at its own volume, by its number (or 1 for the series' bare name), in
+// its series or one named by its first words, by one of its authors, with its
+// title; never for an ASIN match, a match that is no other volume, or a book
+// at that number with another title or by another author.
+func TestOwnVolume(t *testing.T) {
+	au := []string{"Hugo Huesca"}
+	mt1 := link.LibraryBook{Path: "C/Mage Tank/Book 1", Title: "Mage Tank", Authors: au, Series: series("Mage Tank", "1")}
+	mt3 := link.LibraryBook{Path: "C/Mage Tank/Book 3", Title: "Mage Tank 03", Authors: au, Series: series("Mage Tank", "3")}
+	dl1 := link.LibraryBook{Path: "HH/The Wraith's Haunt/Book 1 - Dungeon Lord", Title: "Dungeon Lord: The Wraith's Haunt: A LitRPG Series, Book 1 (Unabridged)",
+		Authors: au, Series: series("The Wraith's Haunt", "1")}
+	dl4 := link.LibraryBook{Path: "HH/Dungeon Lord; Book 04; Ancient Traditions", Title: "Dungeon Lord: Ancient Traditions: The Wraith's Haunt - A LitRPG Series, Book 4",
+		Authors: au, Series: series("The Wraith's Haunt - A LitRPG Series", "4")}
+	sk1 := link.LibraryBook{Path: "JJ/Towers of Orion/Book 1 - Soul Knight", Title: "Soul Knight: A Fantasy LitRPG (Towers of Orion, Book 1)",
+		Authors: []string{"JJ Bookerson"}, Series: series("Towers of Orion", "1")}
+	sk4 := link.LibraryBook{Path: "JJ/Towers of Orion/Book 4 - Soul Knight 4", Title: "Soul Knight", Authors: []string{"J J Bookerson"}, Series: series("Towers of Orion", "4")}
+	ash2 := link.LibraryBook{Path: "HH/IV/IV02 - Cinder Gate", Title: "Cinder Gate", Authors: au, Series: series("Iron Vale", "2")}
+	ember := link.LibraryBook{Path: "HH/IV/IV03 - Ember", Title: "Ember", Authors: au, Series: series("Iron Vale", "3")}
+	rc3 := link.LibraryBook{Path: "HH/Road to Craft/RC03", Title: "Road to Craft 3", Authors: au, Series: series("Road to Craft", "3")}
+	other1 := link.LibraryBook{Path: "X/Road to Craft/RC01", Title: "Road to Craft", Authors: []string{"Someone Else"}, Series: series("Road to Craft", "1")}
+	m := NewBookMatcher([]link.LibraryBook{mt1, mt3, dl1, dl4, sk1, sk4, ash2, ember, rc3, other1})
+	for _, tc := range []struct {
+		rec   source.Record
+		on    link.LibraryBook
+		score float64
+		want  string
+	}{
+		{audibleRec("", "Mage Tank", "Hugo Huesca", "Mage Tank", "1/1"), mt3, 2, mt1.Path},
+		{audibleRec("", "Mage Tank", "Hugo Huesca", "Mage Tank", ""), mt3, 2, mt1.Path},
+		{audibleRec("", "Dungeon Lord", "Hugo Huesca", "The Wraith's Haunt: A LitRPG Series", "1"), dl4, 2, dl1.Path},
+		{audibleRec("", "Soul Knight", "J.J. Bookerson", "Towers of Orion", "1"), sk4, 2, sk1.Path},
+		// Denied.
+		{audibleRec("", "Mage Tank", "Hugo Huesca", "Mage Tank", ""), mt3, match.ScoreASIN, ""},
+		{audibleRec("", "Mage Tank 3", "Hugo Huesca", "Mage Tank", "3"), mt3, 2, ""},
+		{audibleRec("", "Mage Tank 2", "Hugo Huesca", "Mage Tank", "2"), mt3, 2, ""},
+		{audibleRec("", "Ash Road", "Hugo Huesca", "Iron Vale", "2"), ember, 2, ""},
+		{audibleRec("", "Road to Craft", "Hugo Huesca", "Road to Craft", ""), rc3, 2, ""},
+	} {
+		got, ok := m.OwnVolume(tc.rec, tc.on, tc.score)
+		if got.Path != tc.want || ok != (tc.want != "") {
+			t.Errorf("%q #%s on %q: own volume %q (%v), want %q", tc.rec.Title, tc.rec.SeriesPosition, tc.on.Path, got.Path, ok, tc.want)
+		}
+	}
+}
+
+// A complete series, duology or trilogy names the series a book is a volume
+// of when the listing numbers it as one volume, or when only a series it is
+// in holds those words: no pack, so it matches as a volume and takes its
+// ASIN. A box set filed so is still a pack.
+func TestSeriesPackOnAVolume(t *testing.T) {
+	msp := func(pos, title string) link.LibraryBook {
+		return link.LibraryBook{Path: "GS/Magic Steampunk Pirate Booty/Book " + pos, Title: title, Authors: []string{"Grady Sparks"},
+			Series: series("Magic Steampunk Pirate Booty", pos)}
+	}
+	msp1, msp2 := msp("1", "Magic Steampunk Pirate Booty: Magic Steampunk Pirate Booty: The Complete Series, Book 1"),
+		msp("2", "Magic Steampunk Pirate Booty 2: Magic Steampunk Pirate Booty: The Complete Series")
+	otherlife := link.LibraryBook{Path: "WA/Selfless Hero Trilogy/Otherlife Awakenings", Title: "Otherlife Awakenings: The Selfless Hero Trilogy",
+		Authors: []string{"William D. Arand"}, Series: series("Selfless Hero Trilogy", "")}
+	for _, tc := range []struct {
+		b    link.LibraryBook
+		pack bool
+	}{
+		{msp1, false},
+		{msp2, false},
+		{otherlife, false},
+		{link.LibraryBook{Path: "AK/Savage Ascension/The Complete Series", Title: "Savage Ascension: The Complete Series", Series: series("Savage Ascension", "")}, true},
+		{link.LibraryBook{Path: "BM/Mars Trilogy/Mars Nation - The Complete Trilogy", Title: "Mars Nation: The Complete Trilogy", Series: series("Mars Trilogy", "")}, true},
+		{link.LibraryBook{Path: "BM/Mars Nation/Box", Title: "Mars Nation: The Complete Trilogy", Series: series("Mars Nation", "1")}, true},
+		{link.LibraryBook{Path: "E/The Ember Trilogy", Title: "The Ember Trilogy", Series: series("The Ember Trilogy", "")}, true},
+		{link.LibraryBook{Path: "E/Ember Trilogy", Title: "The Ember Trilogy", Series: series("Ember Trilogy", "")}, true},
+		{link.LibraryBook{Path: "AS/Life Lines/Book 1", Title: "Book 1 - The Complete Series 1-5", Series: series("Life Lines", "1")}, true},
+		{link.LibraryBook{Path: "OF/Iron Vale/IV01", Title: "Iron Vale Omnibus", Series: series("Iron Vale", "1")}, true},
+	} {
+		if got := bookPackTitle(tc.b) != ""; got != tc.pack {
+			t.Errorf("%q at %v: pack %v, want %v", tc.b.Title, tc.b.Series, got, tc.pack)
+		}
+	}
+	// A box set filed at one number its title does not hold stays a pack: a
+	// volume's title does not take it.
+	box := link.LibraryBook{Path: "BM/Mars Nation/Box", Title: "Mars Nation: The Complete Trilogy", Authors: []string{"Brandon Q. Morris"},
+		Series: series("Mars Nation", "1")}
+	vol1 := audibleRec("B0MARSNAT1", "Mars Nation 1", "Brandon Q. Morris", "Mars Nation", "1")
+	if got, ok := MatchInBooks([]link.LibraryBook{box}, vol1); ok && !SpanMismatch(vol1, got) {
+		t.Errorf("Mars Nation 1 matched the box set %q with its ASIN", got.Path)
+	}
+	books := []link.LibraryBook{msp1, msp2, otherlife}
+	for _, tc := range []struct {
+		rec  source.Record
+		want string
+	}{
+		{audibleRec("B0MSPB0001", "Magic Steampunk Pirate Booty", "Grady Sparks", "Magic Steampunk Pirate Booty", "1"), msp1.Path},
+		{audibleRec("B0MSPB0002", "Magic Steampunk Pirate Booty 2", "Grady Sparks", "Magic Steampunk Pirate Booty", "2"), msp2.Path},
+		{audibleRec("B0OTHERL01", "Otherlife Awakenings", "William D. Arand", "", ""), otherlife.Path},
+		// The store's title may hold its series' trilogy name too: the same volume.
+		{audibleRec("B0OTHERL02", "Otherlife Awakenings: The Selfless Hero Trilogy", "William D. Arand", "Selfless Hero Trilogy", ""), otherlife.Path},
+	} {
+		got, ok := MatchInBooks(books, tc.rec)
+		if span := SpanMismatch(tc.rec, got); !ok || got.Path != tc.want || span || OtherVolume(tc.rec, got) {
+			t.Errorf("%q: matched %q (%v), span mismatch %v, want %q with its ASIN", tc.rec.Title, got.Path, ok, span, tc.want)
 		}
 	}
 }

@@ -344,7 +344,9 @@ func TestSuggestDropsLeadingSequence(t *testing.T) {
 }
 
 // A title Sanitize leaves empty names its folder by the ASIN (bridge#80), in
-// Auto and in a template; a series book is named by its series, as before.
+// Auto and in a template; so does a series book's with no letter or digit
+// (bridge#111), which its series alone would name like every other edition,
+// while one that is its number is named by its series and that number.
 func TestSuggestNamelessTitle(t *testing.T) {
 	in := Input{Author: "Ada Fenwick", Title: "???", TitleShort: "???", ASIN: "B0NAMELESS", Filename: "audiobook.m4b"}
 	if got := Suggest(in).FullPath(); got != "Ada Fenwick/B0NAMELESS/audiobook.m4b" {
@@ -361,8 +363,33 @@ func TestSuggestNamelessTitle(t *testing.T) {
 	}
 	series := in
 	series.SeriesName, series.Sequence, series.HasSequence = "Night Road", 3, true
-	if got := Suggest(series).RelPath; got != "Ada Fenwick/Night Road/NR03 - Night Road" {
-		t.Errorf("series: got %q", got)
+	for _, tc := range []struct {
+		title, want string
+		seq         bool
+	}{
+		{"???", "Ada Fenwick/Night Road/NR03 - B0NAMELESS", true},
+		{"???", "Ada Fenwick/Night Road/B0NAMELESS", false},
+		{"", "Ada Fenwick/Night Road/B0NAMELESS", false},
+		{" - !", "Ada Fenwick/Night Road/NR03 - B0NAMELESS", true},
+		{"3", "Ada Fenwick/Night Road/NR03 - Night Road 3", true},
+		{"3", "Ada Fenwick/Night Road/Night Road 3", false},
+	} {
+		in := series
+		in.Title, in.TitleShort, in.HasSequence = tc.title, tc.title, tc.seq
+		if got := Suggest(in).RelPath; got != tc.want {
+			t.Errorf("series %q (sequence %v): got %q, want %q", tc.title, tc.seq, got, tc.want)
+		}
+	}
+	// With no ASIN there is nothing else to name it by.
+	noASIN := series
+	noASIN.ASIN = ""
+	if got := Suggest(noASIN).RelPath; got != "Ada Fenwick/Night Road/NR03 - Night Road" {
+		t.Errorf("series without an ASIN: got %q", got)
+	}
+	// A template's {Title} and {TitleShort} take the ASIN too.
+	sug, err := SuggestWith(ModeTemplate, "{Author}/{Series}/{Title}/{OriginalFilename}", series)
+	if err != nil || sug.FullPath() != "Ada Fenwick/Night Road/B0NAMELESS/audiobook.m4b" {
+		t.Errorf("series template: got %q, %v", sug.FullPath(), err)
 	}
 }
 

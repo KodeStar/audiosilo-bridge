@@ -55,6 +55,9 @@ type stubImportAccounts struct {
 	awaits   int
 	title    source.Record
 	titleErr error
+	// preorder is the pending preorder a poll remembers (RememberedPreorder;
+	// nil: none).
+	preorder *source.Record
 	licErr   []error // popped per License call
 	licenses int
 	body     []byte
@@ -99,6 +102,13 @@ func (s *stubImportAccounts) AwaitedAccount(ctx context.Context, id string) (sto
 
 func (s *stubImportAccounts) Title(context.Context, string, string) (source.Record, error) {
 	return s.title, s.titleErr
+}
+
+func (s *stubImportAccounts) RememberedPreorder(_ context.Context, _, asin string) (source.Record, bool) {
+	if s.preorder == nil || !strings.EqualFold(s.preorder.ASIN, asin) {
+		return source.Record{}, false
+	}
+	return *s.preorder, true
 }
 
 func (s *stubImportAccounts) License(context.Context, string, string) (audible.License, error) {
@@ -712,6 +722,16 @@ func TestImportCodes(t *testing.T) {
 		}, code: CodeNotReleased},
 		{name: "no rights", setup: func(e *importEnv) { e.accts.title.UnavailableReason = "no download rights" }, code: CodeNoRights},
 		{name: "not in the library", setup: func(e *importEnv) { e.accts.titleErr = audible.ErrNotInLibrary }, code: CodeNoRights},
+		// A pending preorder isn't in the library until it is released: one a
+		// poll remembers isn't released yet, another title stays not owned.
+		{name: "a remembered preorder", setup: func(e *importEnv) {
+			e.accts.titleErr = audible.ErrNotInLibrary
+			e.accts.preorder = &source.Record{ASIN: "B0FAKE0002", Title: "Copper Grove 2", Preorder: true, UnavailableReason: "pre-order"}
+		}, code: CodeNotReleased},
+		{name: "another title's preorder", setup: func(e *importEnv) {
+			e.accts.titleErr = audible.ErrNotInLibrary
+			e.accts.preorder = &source.Record{ASIN: "B0FAKE0009", Title: "Copper Grove 9", Preorder: true, UnavailableReason: "pre-order"}
+		}, code: CodeNoRights},
 		{name: "sign-in refused", setup: func(e *importEnv) { e.accts.titleErr = audibleacct.ErrRefused }, code: CodeRefused},
 		{name: "license: not released", setup: func(e *importEnv) {
 			e.accts.licErr = []error{fmt.Errorf("%w: B0FAKE0002 (Release NotReleased)", audible.ErrNotReleased)}

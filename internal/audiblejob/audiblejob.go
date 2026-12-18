@@ -195,14 +195,13 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	// The job's own server, never the pairing's now (another server's, once
 	// the Bridge was paired with it): the account must be mapped there.
 	serverID := job.KeyServer(h.o.ServerID())
-	acct, err := h.o.Accounts.Account(ctx, p.Account)
 	// A sign-in and a mapping record themselves on the server before they
 	// store themselves here: a poll the server queued in between reads no
 	// account yet, or the mapping being replaced. Read again past one in
 	// flight before failing for either (a poll that fails waits poll_hours).
-	if audibleacct.NotHere(acct, err, serverID) {
-		acct, err = h.o.Accounts.AwaitedAccount(ctx, p.Account)
-	}
+	acct, err := audibleacct.AccountWhen(ctx, h.o.Accounts, p.Account, func(a store.AudibleAccount) bool {
+		return !a.OnOtherServer(serverID)
+	})
 	if errors.Is(err, audibleacct.ErrNotFound) {
 		return nil, fmt.Errorf("this Bridge has no Audible account %s: it was removed here, or signed in on another Bridge", p.Account)
 	}
@@ -267,8 +266,14 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		}
 		var c importjob.Claim
 		if b, score, ok := pollMatch(matcher, rec, rejected[rec.ASIN]); ok && matchable(b.Path) {
-			agrees, disagrees := importjob.PositionAgrees(rec, b)
-			c = importjob.Claim{Path: b.Path, Score: score, Work: importjob.WorkKey(rec), Agrees: agrees, Disagrees: disagrees}
+			// Matched to another volume, a title may find the library's own
+			// one there (importjob.OwnVolume): shown on it, given no ASIN.
+			own, moved := matcher.OwnVolume(rec, b, score)
+			if moved = moved && matchable(own.Path); moved {
+				b = own
+			}
+			c = importjob.NewClaim(rec, b, score)
+			c.Moved = moved
 			matchedBook[b.Path] = b
 		} else if ok && fs.ValidPath(b.Path) {
 			// A title matched to a book whose path the server won't take
@@ -299,12 +304,28 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 			claims[i] = importjob.Claim{}
 		}
 	}
+	// A match moved to its own volume (Claim.Moved) gives way to a title that
+	// claimed that book itself: that one is the book's, so the moved title is
+	// another volume after all (a bare series title Audible lists for a later
+	// volume, bridge#43), reported unmatched as before the move and backed up,
+	// rather than contesting the book or keeping its title's ASIN off it.
+	direct := map[string]bool{}
+	for _, c := range claims {
+		if c.Path != "" && !c.Moved {
+			direct[c.Path] = true
+		}
+	}
+	for i, c := range claims {
+		if c.Moved && direct[c.Path] {
+			claims[i] = importjob.Claim{}
+		}
+	}
 	// A book several titles claimed keeps the best one only (the one whose
-	// series number is the book's, else the best score; a tie between two
-	// works, none): the others are reported unmatched, with the reason
-	// contested and the book's path unless their number says they are another
-	// volume, so the console shows them as not here and a backup of everything
-	// can skip them.
+	// series number is the book's, else the best score of those not another
+	// volume; a tie between two works, none): the others are reported
+	// unmatched, with the reason contested and the book's path unless they are
+	// another volume (Claim.Disagrees), so the console shows them as not here
+	// and a backup of everything can skip them.
 	keep, contested := importjob.KeepBest(claims)
 	claimed := map[string]int{} // path -> how many titles claimed it
 	for _, c := range claims {
@@ -327,6 +348,16 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 			}
 			continue
 		}
+		if c.Other {
+			// Another volume than the book it kept, reached by its series and
+			// number with another title (importjob.OtherVolume: the opening
+			// volume's bare title matches a numbered sequel's folder, "Road to
+			// Craft" on "Road to Craft 3"), and the library holds no book of
+			// its own volume (OwnVolume): not on this server, so it is
+			// reported unmatched, with no reason, and a backup of everything
+			// takes it (bridge#162).
+			continue
+		}
 		b, rec := matchedBook[c.Path], used[i]
 		how := link.MatchFuzzy
 		if strings.EqualFold(b.ASIN, rec.ASIN) {
@@ -341,13 +372,16 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		// edition: its ASIN would stay on that book for good. A pack matched
 		// to a folder that holds no range may be one volume: not the pack's.
 		// Nor does a book the library holds twice (a twin): the title's words
-		// can't tell the copies apart. Nor does a book holding another
-		// volume (importjob.OtherVolume: its series number, or the number its
-		// title gives, is not the title's): the opening volume's bare title
-		// matches a numbered sequel's folder ("Road to Craft" on "Road to
-		// Craft 3") and, the sequel not owned, would be its only claim.
-		if claimed[c.Path] == 1 && b.ASIN == "" && titles[i].State != link.AudiblePreorder && !importjob.OtherVolume(rec, b) &&
-			!importjob.SpanMismatch(rec, b) && !twins[b.Path] {
+		// can't tell the copies apart. Nor does a book holding another volume
+		// (importjob.OtherVolume: its series number, or the number its title
+		// gives, is not the title's, and the titles differ after
+		// match.CleanTitle): a store numbers a series its own way, so a title
+		// the book's decorated title holds is shown on it ("Footwizard" at 42
+		// on "042 - Spellmonger - Book 013 - Footwizard"), but its ASIN needs
+		// the exact title. Nor does a match moved to the title's own volume
+		// (Claim.Moved): its series and number found it, not its ASIN.
+		if claimed[c.Path] == 1 && b.ASIN == "" && titles[i].State != link.AudiblePreorder && !c.Moved &&
+			!importjob.OtherVolume(rec, b) && !importjob.SpanMismatch(rec, b) && !twins[b.Path] {
 			hits = append(hits, hit{path: b.Path, asin: rec.ASIN})
 		}
 	}
