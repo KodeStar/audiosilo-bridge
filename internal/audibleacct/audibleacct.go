@@ -826,8 +826,8 @@ func (m *Manager) SettledAccount(ctx context.Context, id string) (store.AudibleA
 // once ctx ends first). A sign-in and a mapping record themselves on the
 // server before they store themselves here, so a job the server queued in
 // between finds no account yet, or the mapping being replaced. A job reads
-// the account with this before it fails for either (NotHere), never to begin
-// with: every job would wait for any account's sign-in.
+// the account with this before it fails for either (AccountWhen), never to
+// begin with: every job would wait for any account's sign-in.
 func (m *Manager) AwaitedAccount(ctx context.Context, id string) (store.AudibleAccount, error) {
 	if err := m.lockFinishCtx(ctx); err != nil {
 		return store.AudibleAccount{}, err
@@ -836,13 +836,27 @@ func (m *Manager) AwaitedAccount(ctx context.Context, id string) (store.AudibleA
 	return m.Account(ctx, id)
 }
 
-// NotHere reports whether an account read (a, err) found no account, or one
-// mapped on another server than serverID: what a sign-in or a mapping the
-// server already recorded reads until it stores itself here, so a job reads
-// such an account again with AwaitedAccount before it fails for it (and an
-// account mapped here never waits).
-func NotHere(a store.AudibleAccount, err error, serverID string) bool {
-	return errors.Is(err, ErrNotFound) || (err == nil && a.OnOtherServer(serverID))
+// AccountReader is what AccountWhen reads an account with (*Manager).
+type AccountReader interface {
+	Account(ctx context.Context, id string) (store.AudibleAccount, error)
+	AwaitedAccount(ctx context.Context, id string) (store.AudibleAccount, error)
+}
+
+// AccountWhen is how a job reads its account: account id read with r, and
+// read once more past a sign-in, mapping or removal in flight (AwaitedAccount)
+// when the first read found no account (ErrNotFound) or one ready refuses. A
+// sign-in and a mapping record themselves on the server before they store
+// themselves here, so a job the server queued in between reads no account
+// yet, the mapping being replaced or the refusal a sign-in again is ending.
+// An account ready takes never waits, and any other error is answered as it
+// is; whatever the read past the change answers is the job's (it waits at
+// most once).
+func AccountWhen(ctx context.Context, r AccountReader, id string, ready func(store.AudibleAccount) bool) (store.AudibleAccount, error) {
+	a, err := r.Account(ctx, id)
+	if (err == nil && ready(a)) || (err != nil && !errors.Is(err, ErrNotFound)) {
+		return a, err
+	}
+	return r.AwaitedAccount(ctx, id)
 }
 
 // credentials opens account id's sealed sign-in.

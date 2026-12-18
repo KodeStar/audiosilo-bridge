@@ -3786,8 +3786,10 @@ internal/
             (refused, under finishMu): it is retried once with the sign-in that replaced its
             device, one stored meanwhile or storing itself then, so a poll claimed in that window
             lists with the new sign-in. AwaitedAccount is the read under finishMu whatever the
-            account reads: for a job about to fail for an account it can't find or one mapped
-            elsewhere (NotHere: the poll, the import, the sync). finishMu is the Manager's, so
+            account reads: for a job about to fail for an account it can't find or one its
+            ready check refuses (AccountWhen, the one read the poll, the import and the sync
+            make: mapped here; the import's library too; the sync's not refused, so it waits
+            at most once, bridge#85). finishMu is the Manager's, so
             these waits follow the job's ctx (a one-slot channel, lockFinishCtx): a cancelled
             job gives up with ctx.Err() rather than sit behind another account's slow sign-in
             (its rollback deregisters past its page's cancel), holding nothing while it waits;

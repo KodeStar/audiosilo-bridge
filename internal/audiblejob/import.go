@@ -551,14 +551,13 @@ func (h *Importer) run(ctx context.Context, job jobs.Job, p ImportParams, rep *j
 	}()
 
 	serverID := job.KeyServer(h.o.ServerID()) // the job's, as the poll's
-	acct, err := h.o.Accounts.Account(ctx, p.Account)
 	// As the poll's read: a sign-in or a mapping the server recorded, and
 	// queued this import for, may still be storing itself here (no account
 	// yet, another server's or another library's). Read again past it before
 	// failing for that; an account that passes never waits.
-	if audibleacct.NotHere(acct, err, serverID) || (err == nil && acct.LibraryID != p.LibraryID) {
-		acct, err = h.o.Accounts.AwaitedAccount(ctx, p.Account)
-	}
+	acct, err := audibleacct.AccountWhen(ctx, h.o.Accounts, p.Account, func(a store.AudibleAccount) bool {
+		return !a.OnOtherServer(serverID) && a.LibraryID == p.LibraryID
+	})
 	if err := h.importable(acct, err, serverID, p); err != nil {
 		return nil, err
 	}

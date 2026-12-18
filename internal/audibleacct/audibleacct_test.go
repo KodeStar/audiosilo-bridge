@@ -1420,3 +1420,53 @@ func TestServiceRedactsTheAccountByValue(t *testing.T) {
 		}
 	}
 }
+
+// stubReader is an AccountReader: Account answers first (one read), the
+// account once the change in flight is stored after (AwaitedAccount), and
+// awaits counts the waits.
+type stubReader struct {
+	first, stored store.AudibleAccount
+	firstErr      error
+	awaits        int
+}
+
+func (s *stubReader) Account(context.Context, string) (store.AudibleAccount, error) {
+	return s.first, s.firstErr
+}
+
+func (s *stubReader) AwaitedAccount(context.Context, string) (store.AudibleAccount, error) {
+	s.awaits++
+	return s.stored, nil
+}
+
+// AccountWhen reads an account ready at once without waiting (allowed), and
+// waits once for one not found or not ready (denied the first read); any
+// other read error is answered as it is.
+func TestAccountWhen(t *testing.T) {
+	ready := func(a store.AudibleAccount) bool { return a.ServerID == "srv-1" && a.RefusedAt == "" }
+	here := store.AudibleAccount{ID: "acct0001", ServerID: "srv-1"}
+	elsewhere, refused := here, here
+	elsewhere.ServerID = "srv-2"
+	refused.RefusedAt = "2026-12-18T10:00:00Z"
+	broken := errors.New("disk I/O error")
+	for _, tc := range []struct {
+		name     string
+		first    store.AudibleAccount
+		firstErr error
+		want     store.AudibleAccount
+		wantErr  error
+		awaits   int
+	}{
+		{"ready", here, nil, here, nil, 0},
+		{"not found yet", store.AudibleAccount{}, ErrNotFound, here, nil, 1},
+		{"mapped elsewhere", elsewhere, nil, here, nil, 1},
+		{"refused", refused, nil, here, nil, 1},
+		{"another error", store.AudibleAccount{}, broken, store.AudibleAccount{}, broken, 0},
+	} {
+		r := &stubReader{first: tc.first, firstErr: tc.firstErr, stored: here}
+		got, err := AccountWhen(context.Background(), r, "acct0001", ready)
+		if got != tc.want || !errors.Is(err, tc.wantErr) || (tc.wantErr == nil && err != nil) || r.awaits != tc.awaits {
+			t.Errorf("%s: got %+v, %v after %d waits; want %+v, %v after %d", tc.name, got, err, r.awaits, tc.want, tc.wantErr, tc.awaits)
+		}
+	}
+}
