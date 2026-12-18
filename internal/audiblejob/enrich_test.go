@@ -423,6 +423,47 @@ func TestPollMissingOpenerOffered(t *testing.T) {
 	}
 }
 
+// TestPollNumberingDiffers: a store numbers a series its own way. A title
+// the book's decorated title holds is reported on that book (held, so Back up
+// everything skips it) with no ASIN written (the exact same-title check); a
+// title matched to another volume is moved to the library's own volume, also
+// with no ASIN; the volume they leave keeps its own title and takes its ASIN.
+func TestPollNumberingDiffers(t *testing.T) {
+	t.Parallel()
+	const (
+		foot = "Mancour/Spellmonger/Book 13 - Footwizard"
+		mt1  = "Cornman/Mage Tank/Book 1"
+		mt3  = "Cornman/Mage Tank/Book 3"
+	)
+	fs := &fakeServer{pageSize: 500, books: []link.LibraryBook{
+		{Path: foot, Title: "042 - Spellmonger - Book 013 - Footwizard", Authors: []string{"Terry Mancour"}, Series: []link.SeriesRef{{Name: "Spellmonger", Position: "13"}}},
+		{Path: mt3, Title: "Mage Tank 03", Authors: []string{"Cornman"}, Series: []link.SeriesRef{{Name: "Mage Tank", Position: "3"}}},
+		{Path: mt1, Title: "Mage Tank", Authors: []string{"Cornman"}, Series: []link.SeriesRef{{Name: "Mage Tank", Position: "1"}}},
+	}}
+	accts := &stubAccounts{acct: account(), recs: []source.Record{
+		{ASIN: "B0FOOTWIZ1", Title: "Footwizard", Author: "Terry Mancour", Series: "Spellmonger", SeriesPosition: "42", Sequence: 42, HasSequence: true},
+		{ASIN: "B0MAGETNK1", Title: "Mage Tank", Author: "Cornman", Series: "Mage Tank", SeriesPosition: "1/1"},
+		{ASIN: "B0MAGETNK3", Title: "Mage Tank 3", Author: "Cornman", Series: "Mage Tank", SeriesPosition: "1/1"},
+	}}
+	h := setup(t, fs, accts)
+	res, err := run(t, h, "acct0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]link.AudibleTitle{}
+	for _, tt := range fs.calls[0].Titles {
+		by[tt.ASIN] = tt
+	}
+	for asin, want := range map[string]string{"B0FOOTWIZ1": foot, "B0MAGETNK1": mt1, "B0MAGETNK3": mt3} {
+		if got := by[asin]; got.Match == nil || got.Match.Path != want || got.Reason != "" {
+			t.Errorf("%s = %+v, want matched to %q", asin, got, want)
+		}
+	}
+	if want := map[string]string{mt3: "B0MAGETNK3"}; fmt.Sprint(fs.enrichedNow()) != fmt.Sprint(want) || res.Matched != 3 {
+		t.Fatalf("result %+v, enriched %v, want %v", res, fs.enrichedNow(), want)
+	}
+}
+
 // TestPollPackOnVolumeNotEnriched: a pack whose title fell back to the folder
 // at its first volume's position matches it, but that folder may hold one
 // volume, so the pack's ASIN never goes onto it; a pack on its own range

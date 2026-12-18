@@ -3817,8 +3817,11 @@ internal/
             several titles claimed keeps the match on the one whose series number
             is the book's, else the best score of those not another volume
             (importjob.KeepBest over importjob.NewClaim: Agrees from PositionAgrees,
-            Disagrees when the positions disagree or OtherVolume says so, Other
-            when OtherVolume refuses a match no ASIN made: a tie keeps none unless
+            Disagrees when the positions disagree or OtherVolume says so and the
+            title is not the book's (TitleAgrees), Other when OtherVolume refuses
+            a match no ASIN made to a book whose title is not the title's; a match
+            to another volume first moves to the library's own volume when it
+            holds one (BookMatcher.OwnVolume, Claim.Moved): a tie keeps none unless
             it is one work owned twice, which all keep: dropping it would download
             it again; a preorder gives way before that to a library title that
             claims its book: another edition), the others go out unmatched, with Reason
@@ -3829,7 +3832,9 @@ internal/
             goes out unmatched too, with no reason (bridge#162: not on the server,
             so it counts in no Matched and back-up-everything takes it: the
             opening volume's bare title on a numbered sequel's folder is never
-            the opener). A title marked Not this book (link.RejectedAudibleTitles,
+            the opener). A title a book's decorated title holds stays matched to
+            it however a store numbers the series ("Footwizard" at 42 on "042 -
+            Spellmonger - Book 013 - Footwizard"), with no ASIN. A title marked Not this book (link.RejectedAudibleTitles,
             read after the books; a failure fails the poll, as the books'
             does) makes no claim and gets its own backup plan. Each named, unmatched title (contested included)
             carries Planned (plan.go, titlePlanner): where a backup would go,
@@ -3861,7 +3866,9 @@ internal/
             title gone), then Enrich (enrich.go) for each matched book without an
             ASIN that no second title claimed (counted from the claims: contested), no preorder matched
             (not out yet: another edition), whose title is not another volume
-            (Other titles kept no match), and the spans agree (importjob.SpanMismatch).
+            (OtherVolume: the exact same-title check; Other titles kept no
+            match), not moved to its own volume (Claim.Moved), and the spans
+            agree (importjob.SpanMismatch).
             A folder at the first volume's position may hold that volume alone.
             Enrichment is PACED: one PUT per 200 ms, a 429 waits
             its Retry-After (else 1 to 2 s with jitter, doubling) and halves the pace (to 2 s at the
@@ -4174,8 +4181,16 @@ internal/
             score, else only those not another volume (Claim.Disagrees,
             bridge#162); KeepBest also returns contested: every losing claim but
             one of another volume (Claim.Disagrees)), NewClaim(rec, b, score)
-            (Disagrees: the positions disagree or OtherVolume; Other: OtherVolume
-            on a match no ASIN made), PositionAgrees(rec, b)
+            (Disagrees: the positions disagree or OtherVolume, and not
+            TitleAgrees; Other: OtherVolume on a match no ASIN made, and not
+            TitleAgrees), TitleAgrees(rec, b) (rec's title words, or for a title
+            with no number its CleanTitle words, run on in b's title or folder
+            with no volume's number after them; never the series' bare name),
+            OwnVolume(rec, b, score) (for a match no ASIN made to another
+            volume: the book by one of rec's authors at rec's position, or 1 for
+            the series' bare name, in rec's series or one named by its first
+            words, that is no other volume and TitleAgrees, or is the
+            series-named opener), PositionAgrees(rec, b)
             (agrees/disagrees: rec's SeriesPosition as one number against b's
             position in rec's series, else b's main series' only when rec names no
             series or the number is the folder code leading b's folder (bridge#43).

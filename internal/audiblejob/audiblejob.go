@@ -266,7 +266,14 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		}
 		var c importjob.Claim
 		if b, score, ok := pollMatch(matcher, rec, rejected[rec.ASIN]); ok && matchable(b.Path) {
-			c = importjob.NewClaim(rec, b, score)
+			// Matched to another volume, a title may find the library's own
+			// one there (importjob.OwnVolume): shown on it, given no ASIN.
+			if own, found := matcher.OwnVolume(rec, b, score); found && matchable(own.Path) {
+				b, c = own, importjob.NewClaim(rec, own, score)
+				c.Moved = true
+			} else {
+				c = importjob.NewClaim(rec, b, score)
+			}
 			matchedBook[b.Path] = b
 		} else if ok && fs.ValidPath(b.Path) {
 			// A title matched to a book whose path the server won't take
@@ -326,11 +333,13 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 			continue
 		}
 		if c.Other {
-			// Another volume than the book it kept (importjob.OtherVolume: the
-			// opening volume's bare title matches a numbered sequel's folder,
-			// "Road to Craft" on "Road to Craft 3"): not on this server, so it
-			// is reported unmatched, with no reason, and a backup of
-			// everything takes it (bridge#162).
+			// Another volume than the book it kept, reached by its series and
+			// number with another title (importjob.OtherVolume: the opening
+			// volume's bare title matches a numbered sequel's folder, "Road to
+			// Craft" on "Road to Craft 3"), and the library holds no book of
+			// its own volume (OwnVolume): not on this server, so it is
+			// reported unmatched, with no reason, and a backup of everything
+			// takes it (bridge#162).
 			continue
 		}
 		b, rec := matchedBook[c.Path], used[i]
@@ -347,10 +356,16 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		// edition: its ASIN would stay on that book for good. A pack matched
 		// to a folder that holds no range may be one volume: not the pack's.
 		// Nor does a book the library holds twice (a twin): the title's words
-		// can't tell the copies apart. (A title of another volume kept no
-		// match above.)
-		if claimed[c.Path] == 1 && b.ASIN == "" && titles[i].State != link.AudiblePreorder &&
-			!importjob.SpanMismatch(rec, b) && !twins[b.Path] {
+		// can't tell the copies apart. Nor does a book holding another volume
+		// (importjob.OtherVolume: its series number, or the number its title
+		// gives, is not the title's, and the titles differ after
+		// match.CleanTitle): a store numbers a series its own way, so a title
+		// the book's decorated title holds is shown on it ("Footwizard" at 42
+		// on "042 - Spellmonger - Book 013 - Footwizard"), but its ASIN needs
+		// the exact title. Nor does a match moved to the title's own volume
+		// (Claim.Moved): its series and number found it, not its ASIN.
+		if claimed[c.Path] == 1 && b.ASIN == "" && titles[i].State != link.AudiblePreorder && !c.Moved &&
+			!importjob.OtherVolume(rec, b) && !importjob.SpanMismatch(rec, b) && !twins[b.Path] {
 			hits = append(hits, hit{path: b.Path, asin: rec.ASIN})
 		}
 	}
