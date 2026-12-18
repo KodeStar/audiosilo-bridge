@@ -260,10 +260,6 @@ func TestAudibleWireMirror(t *testing.T) {
 	}
 }
 
-// A 429 carries its Retry-After (seconds or an HTTP date) on the APIError, so
-// a caller can distinguish an explicit zero wait from a missing/invalid header.
-// A date is read against the answer's own Date, so a server clock an hour
-// off the Bridge's still asks for the wait it means (bridge#156).
 // TestAudiblePlanSeriesElsewhere: the plan's series_elsewhere (bridge#67) is
 // sent by that name when set, and absent (not null or []) when not, so a
 // server that predates it reads the plan as before.
@@ -281,6 +277,10 @@ func TestAudiblePlanSeriesElsewhere(t *testing.T) {
 	}
 }
 
+// A 429 carries its Retry-After (seconds or an HTTP date) on the APIError, so
+// a caller can distinguish an explicit zero wait from a missing/invalid header.
+// A date is read against the answer's own Date, so a server clock an hour
+// off the Bridge's still asks for the wait it means (bridge#156).
 func TestRateLimitedRetryAfter(t *testing.T) {
 	t.Parallel()
 	var retryAfter, date string

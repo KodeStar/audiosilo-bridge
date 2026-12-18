@@ -268,32 +268,24 @@ func (p *Planner) anchor(rec source.Record) anchor {
 		return anchor{books: sib}
 	}
 	byFolder := map[string][]link.LibraryBook{}
+	var seg string // the last folder seen: the only one when byFolder has one
+	var dirs []string
 	for _, i := range p.bySeries[match.NormalizeSeries(rec.Series)] {
 		b := p.books[i]
-		if seg := authorFolderSeg(b.Path); seg != "" {
+		if s := authorFolderSeg(b.Path); s != "" {
+			seg = s
 			byFolder[seg] = append(byFolder[seg], b)
+			dirs = append(dirs, path.Dir(b.Path))
 		}
-	}
-	credit := rec.Author
-	if len(rec.Authors) > 0 {
-		credit = Credit(rec.Authors)
 	}
 	if len(byFolder) == 1 {
-		for seg, books := range byFolder {
-			if slices.ContainsFunc(books, func(b link.LibraryBook) bool { return sameAuthor(Credit(b.Authors), credit) }) {
-				return anchor{books: books, folder: seg}
-			}
-		}
-	}
-	var dirs []string
-	for _, books := range byFolder {
-		for _, b := range books {
-			if d := path.Dir(b.Path); !slices.Contains(dirs, d) {
-				dirs = append(dirs, d)
-			}
+		credit := Credit(recordAuthors(rec))
+		if slices.ContainsFunc(byFolder[seg], func(b link.LibraryBook) bool { return sameAuthor(Credit(b.Authors), credit) }) {
+			return anchor{books: byFolder[seg], folder: seg}
 		}
 	}
 	slices.Sort(dirs)
+	dirs = slices.Compact(dirs)
 	return anchor{elsewhere: dirs[:min(len(dirs), MaxSeriesElsewhere)]}
 }
 
