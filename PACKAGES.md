@@ -3815,16 +3815,21 @@ internal/
             else fuzzy; a book path goes out only as "." (a library that is one
             book) or a clean path below the root, as the server takes); a book
             several titles claimed keeps the match on the one whose series number
-            is the book's, else the best score (importjob.KeepBest, each claim's
-            Agrees/Disagrees from importjob.PositionAgrees: a tie keeps none unless
+            is the book's, else the best score of those not another volume
+            (importjob.KeepBest over importjob.NewClaim: Agrees from PositionAgrees,
+            Disagrees when the positions disagree or OtherVolume says so, Other
+            when OtherVolume refuses a match no ASIN made: a tie keeps none unless
             it is one work owned twice, which all keep: dropping it would download
             it again; a preorder gives way before that to a library title that
             claims its book: another edition), the others go out unmatched, with Reason
             link.ReasonContested ("contested", on an available title; 4b's
             back-up-everything skips them) and ContestedPath (the book's path,
-            contested_path, omitted otherwise), except a title whose number
-            DISAGREES with the book's (another volume: plainly not here, no
-            reason). A title marked Not this book (link.RejectedAudibleTitles,
+            contested_path, omitted otherwise), except a title of another volume
+            (Disagrees: plainly not here, no reason). A kept claim that is Other
+            goes out unmatched too, with no reason (bridge#162: not on the server,
+            so it counts in no Matched and back-up-everything takes it: the
+            opening volume's bare title on a numbered sequel's folder is never
+            the opener). A title marked Not this book (link.RejectedAudibleTitles,
             read after the books; a failure fails the poll, as the books'
             does) makes no claim and gets its own backup plan. Each named, unmatched title (contested included)
             carries Planned (plan.go, titlePlanner): where a backup would go,
@@ -3855,10 +3860,8 @@ internal/
             empty library sends one empty final call, so the server marks every
             title gone), then Enrich (enrich.go) for each matched book without an
             ASIN that no second title claimed (counted from the claims: contested), no preorder matched
-            (not out yet: another edition), that holds no other volume than the
-            title (importjob.OtherVolume: volume 1's bare title matches a numbered
-            sequel's folder, and with the sequel not owned would be its only
-            claim), and the spans agree (importjob.SpanMismatch).
+            (not out yet: another edition), whose title is not another volume
+            (Other titles kept no match), and the spans agree (importjob.SpanMismatch).
             A folder at the first volume's position may hold that volume alone.
             Enrichment is PACED: one PUT per 200 ms, a 429 waits
             its Retry-After (else 1 to 2 s with jitter, doubling) and halves the pace (to 2 s at the
@@ -4151,12 +4154,15 @@ internal/
             name it reduces to nothing aside), the volumes Audible lists so; 4b owner fixes: when the best is no ASIN match and some claims'
             position agrees with the book's (Claim.Agrees), only those compete, so
             the volume whose number is the book's keeps it even over a higher
-            score; KeepBest also returns contested: every losing claim but one
-            whose position disagrees (Claim.Disagrees)), PositionAgrees(rec, b)
+            score, else only those not another volume (Claim.Disagrees,
+            bridge#162); KeepBest also returns contested: every losing claim but
+            one of another volume (Claim.Disagrees)), NewClaim(rec, b, score)
+            (Disagrees: the positions disagree or OtherVolume; Other: OtherVolume
+            on a match no ASIN made), PositionAgrees(rec, b)
             (agrees/disagrees: rec's SeriesPosition as one number against b's
             position in rec's series, else b's main series' only when rec names no
             series or the number is the folder code leading b's folder (bridge#43).
-            OtherVolume(rec, b) gates enrichment: the positions disagree, unless
+            OtherVolume(rec, b) gates the poll's match and enrichment: the positions disagree, unless
             both titles clean to the same words (one book numbered two ways:
             "New Spring" 0 and 0.5), or b's title is rec's series name and a
             number (1 to 3 digits) other than rec's position, or than 1 for a

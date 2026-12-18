@@ -103,8 +103,7 @@ func claimsOf(books []link.LibraryBook, recs []source.Record) []Claim {
 	claims := make([]Claim, len(recs))
 	for i, r := range recs {
 		if b, score, ok := m.MatchScored(r); ok {
-			agrees, disagrees := PositionAgrees(r, b)
-			claims[i] = Claim{Path: b.Path, Score: score, Work: WorkKey(r), Agrees: agrees, Disagrees: disagrees}
+			claims[i] = NewClaim(r, b, score)
 		}
 	}
 	return claims
@@ -190,6 +189,11 @@ func TestKeepBest(t *testing.T) {
 		{"a disagreeing loser is no contest", []Claim{{Path: "a", Score: 2, Work: "x", Disagrees: true}, {Path: "a", Score: 2, Work: "y", Disagrees: true}}, []bool{false, false}, []bool{false, false}},
 		{"one claim keeps whatever its number", []Claim{{Path: "a", Score: 2, Work: "x", Disagrees: true}}, []bool{true}, []bool{false}},
 		{"the agreeing work owned twice keeps both", []Claim{{Path: "a", Score: 2, Work: "w", Agrees: true}, {Path: "a", Score: 2, Work: "w", Agrees: true}, {Path: "a", Score: 2.5, Work: "v"}}, []bool{true, true, false}, []bool{false, false, true}},
+		// Another volume (Disagrees) gives way to a claim that may be the
+		// book, and loses without contesting it (bridge#162).
+		{"not another volume beats a higher score", []Claim{{Path: "a", Score: 3, Work: "x", Disagrees: true, Other: true}, {Path: "a", Score: 2, Work: "y"}}, []bool{false, true}, []bool{false, false}},
+		{"another volume's tie is no tie", []Claim{{Path: "a", Score: 2, Work: "x", Disagrees: true}, {Path: "a", Score: 2, Work: "y"}}, []bool{false, true}, []bool{false, false}},
+		{"an ASIN match beats one that may be the book", []Claim{{Path: "a", Score: 2, Work: "x"}, {Path: "a", Score: 10, Work: "y", Disagrees: true}}, []bool{false, true}, []bool{true, false}},
 	}
 	for _, tc := range cases {
 		keep, contested := KeepBest(tc.claims)

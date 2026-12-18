@@ -305,11 +305,23 @@ func TestPollContestedKeepsTheBest(t *testing.T) {
 	}
 }
 
+// otherVolumeTitle checks the one title a poll reported: kept on its book
+// (matched), or, another volume than that book, reported unmatched with a
+// plan and no reason, so a backup of everything takes it (bridge#162).
+func otherVolumeTitle(t *testing.T, name string, fs *fakeServer, matched bool) {
+	t.Helper()
+	tt := fs.calls[0].Titles[0]
+	if matched != (tt.Match != nil) || tt.Reason != "" || tt.ContestedPath != "" || matched != (tt.Planned == nil) {
+		t.Fatalf("%s: title = %+v (match %+v, plan %+v), want matched %v", name, tt, tt.Match, tt.Planned, matched)
+	}
+}
+
 // TestPollOtherVolumeNotEnriched: the opening volume's bare title matches a
 // numbered sequel's folder (pkg/match lets volume 1 claim a bare-titled book).
 // With the sequel not owned that is the folder's only claim, but the numbers
-// disagree, so the opening volume's ASIN never goes onto the sequel's folder.
-// The same title on its own folder is enriched.
+// disagree: the opening volume is not on the server, so it is no match (a
+// title to back up) and its ASIN never goes onto the sequel's folder. The
+// same title on its own folder is matched and enriched.
 func TestPollOtherVolumeNotEnriched(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -331,16 +343,17 @@ func TestPollOtherVolumeNotEnriched(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Matched != 1 || fmt.Sprint(fs.enrichedNow()) != fmt.Sprint(tc.want) {
+		if res.Matched != len(tc.want) || fmt.Sprint(fs.enrichedNow()) != fmt.Sprint(tc.want) {
 			t.Fatalf("book #%s: result = %+v, enriched %v, want %v", tc.pos, res, fs.enrichedNow(), tc.want)
 		}
+		otherVolumeTitle(t, "book #"+tc.pos, fs, len(tc.want) == 1)
 	}
 }
 
 // TestPollTitleNumberNotEnriched: with no position to compare, or the
 // series spelled otherwise, the number a book's title gives after the series
-// name still keeps the opener's ASIN off a sequel's folder; one book numbered
-// two ways keeps its ASIN.
+// name still says the opener is another volume than a sequel's folder (no
+// match, no ASIN); one book numbered two ways keeps its match and ASIN.
 func TestPollTitleNumberNotEnriched(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -367,9 +380,46 @@ func TestPollTitleNumberNotEnriched(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if res.Matched != 1 || fmt.Sprint(fs.enrichedNow()) != fmt.Sprint(tc.want) {
+		if res.Matched != len(tc.want) || fmt.Sprint(fs.enrichedNow()) != fmt.Sprint(tc.want) {
 			t.Fatalf("%s: result = %+v, enriched %v, want %v", tc.name, res, fs.enrichedNow(), tc.want)
 		}
+		otherVolumeTitle(t, tc.name, fs, len(tc.want) == 1)
+	}
+}
+
+// TestPollMissingOpenerOffered: the library holds volume 3 only, and the
+// account owns volumes 1 and 3, both claiming volume 3's folder (the
+// opener's bare title matches it). Volume 3 keeps it; the opener is another
+// volume, so it neither contests the folder nor counts as on the server: it
+// is reported unmatched with a plan and no reason, a title a backup of
+// everything takes (bridge#162). Two claims keep the ASIN off the folder.
+func TestPollMissingOpenerOffered(t *testing.T) {
+	t.Parallel()
+	const rc03 = "Val/Road to Craft/RC03 - Road to Craft 3"
+	fs := &fakeServer{pageSize: 500, books: []link.LibraryBook{
+		{Path: rc03, Title: "Road to Craft 3", Authors: []string{"Val Erio"}, Series: []link.SeriesRef{{Name: "Road to Craft", Position: "3"}}},
+	}}
+	accts := &stubAccounts{acct: account(), recs: []source.Record{
+		{ASIN: "B0CRAFT001", Title: "Road to Craft", Author: "Val Erio", Series: "Road to Craft"},
+		{ASIN: "B0CRAFT003", Title: "Road to Craft 3", Author: "Val Erio", Series: "Road to Craft", SeriesPosition: "3", Sequence: 3, HasSequence: true},
+	}}
+	h := setup(t, fs, accts)
+	res, err := run(t, h, "acct0001")
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]link.AudibleTitle{}
+	for _, tt := range fs.calls[0].Titles {
+		by[tt.ASIN] = tt
+	}
+	if three := by["B0CRAFT003"]; three.Match == nil || three.Match.Path != rc03 || three.Reason != "" {
+		t.Fatalf("volume 3 = %+v", three)
+	}
+	if one := by["B0CRAFT001"]; one.Match != nil || one.Reason != "" || one.ContestedPath != "" || one.Planned == nil {
+		t.Fatalf("the opener = %+v (plan %+v), want unmatched with a plan and no reason", one, one.Planned)
+	}
+	if res.Matched != 1 || res.Contested != 1 || len(fs.enrichedNow()) != 0 {
+		t.Fatalf("result = %+v, enriched %v", res, fs.enrichedNow())
 	}
 }
 

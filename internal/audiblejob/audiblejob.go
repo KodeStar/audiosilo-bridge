@@ -266,8 +266,7 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		}
 		var c importjob.Claim
 		if b, score, ok := pollMatch(matcher, rec, rejected[rec.ASIN]); ok && matchable(b.Path) {
-			agrees, disagrees := importjob.PositionAgrees(rec, b)
-			c = importjob.Claim{Path: b.Path, Score: score, Work: importjob.WorkKey(rec), Agrees: agrees, Disagrees: disagrees}
+			c = importjob.NewClaim(rec, b, score)
 			matchedBook[b.Path] = b
 		} else if ok && fs.ValidPath(b.Path) {
 			// A title matched to a book whose path the server won't take
@@ -299,11 +298,11 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		}
 	}
 	// A book several titles claimed keeps the best one only (the one whose
-	// series number is the book's, else the best score; a tie between two
-	// works, none): the others are reported unmatched, with the reason
-	// contested and the book's path unless their number says they are another
-	// volume, so the console shows them as not here and a backup of everything
-	// can skip them.
+	// series number is the book's, else the best score of those not another
+	// volume; a tie between two works, none): the others are reported
+	// unmatched, with the reason contested and the book's path unless they are
+	// another volume (Claim.Disagrees), so the console shows them as not here
+	// and a backup of everything can skip them.
 	keep, contested := importjob.KeepBest(claims)
 	claimed := map[string]int{} // path -> how many titles claimed it
 	for _, c := range claims {
@@ -326,6 +325,14 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 			}
 			continue
 		}
+		if c.Other {
+			// Another volume than the book it kept (importjob.OtherVolume: the
+			// opening volume's bare title matches a numbered sequel's folder,
+			// "Road to Craft" on "Road to Craft 3"): not on this server, so it
+			// is reported unmatched, with no reason, and a backup of
+			// everything takes it (bridge#162).
+			continue
+		}
 		b, rec := matchedBook[c.Path], used[i]
 		how := link.MatchFuzzy
 		if strings.EqualFold(b.ASIN, rec.ASIN) {
@@ -340,12 +347,9 @@ func (h *Handler) run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		// edition: its ASIN would stay on that book for good. A pack matched
 		// to a folder that holds no range may be one volume: not the pack's.
 		// Nor does a book the library holds twice (a twin): the title's words
-		// can't tell the copies apart. Nor does a book holding another
-		// volume (importjob.OtherVolume: its series number, or the number its
-		// title gives, is not the title's): the opening volume's bare title
-		// matches a numbered sequel's folder ("Road to Craft" on "Road to
-		// Craft 3") and, the sequel not owned, would be its only claim.
-		if claimed[c.Path] == 1 && b.ASIN == "" && titles[i].State != link.AudiblePreorder && !importjob.OtherVolume(rec, b) &&
+		// can't tell the copies apart. (A title of another volume kept no
+		// match above.)
+		if claimed[c.Path] == 1 && b.ASIN == "" && titles[i].State != link.AudiblePreorder &&
 			!importjob.SpanMismatch(rec, b) && !twins[b.Path] {
 			hits = append(hits, hit{path: b.Path, asin: rec.ASIN})
 		}

@@ -428,14 +428,25 @@ func (m *BookMatcher) best(q match.Query, position string) (int, float64, bool) 
 }
 
 // Claim is one record's match: the book's path, the match's score, the
-// record's work (WorkKey) and whether the record's series position agrees or
-// disagrees with the book's (PositionAgrees).
+// record's work (WorkKey), whether the record's series position agrees with
+// the book's (PositionAgrees), whether the record is another volume than the
+// book (Disagrees: the positions disagree, or OtherVolume says so) and
+// whether OtherVolume refuses a match no ASIN made (Other: the title is not
+// that book, so it is not reported on it and stays a title to back up).
 type Claim struct {
 	Path      string
 	Score     float64
 	Work      string
 	Agrees    bool
 	Disagrees bool
+	Other     bool
+}
+
+// NewClaim is rec's claim on b, matched with score (MatchScored).
+func NewClaim(rec source.Record, b link.LibraryBook, score float64) Claim {
+	agrees, disagrees := PositionAgrees(rec, b)
+	other := score < match.ScoreASIN && OtherVolume(rec, b)
+	return Claim{Path: b.Path, Score: score, Work: WorkKey(rec), Agrees: agrees, Disagrees: disagrees || other, Other: other}
 }
 
 // PositionAgrees compares rec's series position with b's: agrees when both are
@@ -475,7 +486,7 @@ func PositionAgrees(rec source.Record, b link.LibraryBook) (agrees, disagrees bo
 
 // OtherVolume reports whether rec names another volume of its series than
 // the one b holds, so b takes no ASIN from it (the poll's enrichment and
-// joinedBooks). Their series numbers disagree (PositionAgrees), unless both
+// joinedBooks) and the poll reports rec unmatched (NewClaim's Other). Their series numbers disagree (PositionAgrees), unless both
 // titles name the same book ("New Spring" at 0 on Audible and 0.5 in the
 // library). Or b's title is rec's series name and a number ("Iron Vale 3")
 // that is not rec's: its position, else 1 for a title that is the series name.
@@ -740,7 +751,8 @@ func SpanMismatch(rec source.Record, b link.LibraryBook) bool {
 //   - when the best is no ASIN match (match.ScoreASIN) and some claims' series
 //     position agrees with the book's (Claim.Agrees), only those compete: the
 //     number tells the volumes of a series apart, even against a higher score
-//     (the title words of two volumes often match one folder equally);
+//     (the title words of two volumes often match one folder equally); else,
+//     when some claims are not another volume (Claim.Disagrees), only those;
 //   - the single best score keeps its match, and a tie for the best keeps none
 //     (the matcher can't tell which is the book, so none is called "on this
 //     server"), unless every tied claim is the same work (WorkKey: one book
@@ -785,14 +797,20 @@ func keeper(claims []Claim, at []int) int {
 		return b
 	}
 	if claims[best(at)].Score < match.ScoreASIN {
-		var agree []int
+		var agree, maybe []int
 		for _, i := range at {
 			if claims[i].Agrees {
 				agree = append(agree, i)
 			}
+			if !claims[i].Disagrees {
+				maybe = append(maybe, i)
+			}
 		}
-		if len(agree) > 0 {
+		switch {
+		case len(agree) > 0:
 			at = agree
+		case len(maybe) > 0:
+			at = maybe
 		}
 	}
 	b := best(at)
