@@ -423,6 +423,28 @@ func TestPlannerSeriesAlone(t *testing.T) {
 			book("Author A/Foo/F01 - One", "Author A", "Foo", "1"),
 		}, rec("Foo", 3, "Author A"), "",
 			"Author A/Foo/F03 - Third/Third.m4b", placement.SeriesExisting, 1, nil},
+		{"a genre folder joins only the books sharing a credit", []link.LibraryBook{
+			book("Fantasy/Author B/Foo/F02 - Two", "Author B", "Foo", "2"),
+			book("Fantasy/Author A/Foo/F01 - One", "Author A", "Foo", "1"),
+		}, rec("Foo", 3, "Author C", "Author A"), "",
+			"Fantasy/Author A/Foo/F03 - Third/Third.m4b", placement.SeriesExisting, 1, nil},
+		{"a prefix folder is no template's author", []link.LibraryBook{
+			book("Audiobooks/Real Author/Moon Saga/MS01 - One", "Real Author", "Moon Saga", "1"),
+		}, rec("Moon Saga", 3, "Co Writer", "Real Author"), "Audiobooks/{Author}/{Series}/{Title}/{OriginalFilename}",
+			"Audiobooks/Real Author/Moon Saga/Third/Third.m4b", placement.SeriesExisting, 1, nil},
+		{"non-Latin series that reduce alike never meet", []link.LibraryBook{
+			book("Ivanov/Война/В01 - One", "Ivanov", "Война", "1"),
+		}, rec("Звезда", 3, "Sidorov"), "",
+			"Sidorov/Звезда/X03 - Third/Third.m4b", placement.SeriesNew, 0, nil},
+		{"a non-Latin series is found by its whole name", []link.LibraryBook{
+			book("Ivanov/Война/В01 - One", "Ivanov", "Война", "1"),
+			book("Pen/Звезда/З01 - One", "Pen", "Звезда", "1"),
+		}, rec("Звезда", 3, "Sidorov"), "",
+			"Sidorov/Звезда/X03 - Third/Third.m4b", placement.SeriesNew, 0, []string{"Pen/Звезда"}},
+		{"the folder the plan goes into is not elsewhere", []link.LibraryBook{
+			book("R.J. Okonkwo/Ninefold/NI01 - One", "Okonkwo, R.J.", "Ninefold", "1"),
+		}, rec("Ninefold", 3, "R.J. Okonkwo"), "",
+			"R.J. Okonkwo/Ninefold/N03 - Third/Third.m4b", placement.SeriesNew, 0, nil},
 	} {
 		mode := placement.ModeAuto
 		if c.template != "" {

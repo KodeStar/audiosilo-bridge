@@ -4239,13 +4239,18 @@ internal/
             which only tests used); with none, Planner.anchor looks the series
             up alone (bridge#67): exactly one author folder holding it whose
             books share any credit with any of the record's Authors (a co-author
-            credited first) is joined, series_existing, with that folder as the
-            record's author (a template's {Author} too); several folders, or one
-            with no credit in common (a pen name, an unrelated author's
-            same-named series), are never merged: the plan stays as it was and
-            SeriesElsewhere names their series folders (path.Dir of each book,
-            sorted, at most MaxSeriesElsewhere 5; books at the library's root
-            count for neither); Expect(recs) names a batch, so the records
+            credited first) is joined, series_existing, beside the books of it
+            that share one (a genre folder above the authors' holds others'),
+            with that folder as the record's author when its name is one of the
+            record's credits, else the first credit they share (a template's
+            {Author} too); several folders, or one with no credit in common (a
+            pen name, an unrelated author's same-named series), are never
+            merged: the plan stays as it was and SeriesElsewhere names their
+            series folders (path.Dir of each book, sorted, at most
+            MaxSeriesElsewhere 5, less the one the plan goes into; books at the
+            library's root count for neither; a series name match.Normalize
+            drops letters of, non-Latin or accented, is compared whole by
+            match.Fold); Expect(recs) names a batch, so the records
             of a series the library has none of (one author by the sibling
             rule, none anchored by the series alone) are planned beside each other, the first by position as its
             series' first and each other one beside the ones before it (as a
