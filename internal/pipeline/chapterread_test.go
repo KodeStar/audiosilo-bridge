@@ -202,6 +202,24 @@ func TestChapterReadIsTriedAgain(t *testing.T) {
 	}
 }
 
+// A stop during the wait for the last chapter's raw is the stop, never a finished stage
+// that settled for the transcript the chapter had.
+func TestSanitizeStoppedWaitingForARawIsNotDone(t *testing.T) {
+	work := t.TempDir()
+	seedNormalized(t, work, transcript.Transcript{Schema: transcript.Schema, Chapter: 1, Segments: []transcript.Segment{{End: 1, Text: " THE OLD"}}})
+	blockRead(t, seedRaw(t, work, 1, rawChapter(" THE NEW", 1)))
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	onReadWait(t, func(ctx context.Context, _ time.Duration) error { cancel(); return ctx.Err() })
+	_, err := NewExecutor(Config{Fallback: scheduler.NewStubExecutor(0, 0)}).Execute(ctx, store.Book{ID: 1, WorkDir: work}, state.Sanitizing, scheduler.StageReport{})
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want the cancel", err)
+	}
+	if scheduler.SentinelExists(work, string(state.Sanitizing)) {
+		t.Error("the stopped stage is marked done")
+	}
+}
+
 // A missing file and one that holds no transcript are answers: never read again.
 func TestChapterReadAnswersAreNotTriedAgain(t *testing.T) {
 	waits := onReadWait(t, func(context.Context, time.Duration) error { return nil })

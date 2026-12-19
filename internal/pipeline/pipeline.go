@@ -1120,6 +1120,11 @@ func writeChapterLayers(workDir string, tr transcript.Transcript) error {
 // errReadChapter.
 func sanitizedChapter(ctx context.Context, workDir string, prov asrProvenance, chapter int) (tr transcript.Transcript, found bool, err error) {
 	raw, err := readChapterFile(ctx, filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter)))
+	if cerr := ctx.Err(); cerr != nil && readFailed(err) {
+		// A stop cut the tries short: the raw may be whole, so the transcript the
+		// chapter has is never settled for on that.
+		return transcript.Transcript{}, true, fmt.Errorf("%w %d: %w", errReadChapter, chapter, cerr)
+	}
 	complete := err == nil && transcript.Complete(raw)
 	missing := false
 	if !complete {
