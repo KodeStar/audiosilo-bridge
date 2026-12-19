@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -262,12 +263,25 @@ func TestReadNormalizedRejectsWrongSchema(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, JSONName(2)), []byte(`{"schema":"other/v9","chapter":2}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadNormalized(dir, 2); err == nil {
-		t.Fatal("ReadNormalized should reject a non-v1 schema")
+	if _, err := ReadNormalized(dir, 2); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("a non-v1 schema: %v, want ErrMalformed", err)
 	}
-	// A missing file surfaces its read error.
-	if _, err := ReadNormalized(dir, 99); err == nil {
-		t.Fatal("ReadNormalized should error on a missing file")
+	if err := os.WriteFile(filepath.Join(dir, JSONName(3)), []byte(`{not json`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadNormalized(dir, 3); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("a file that isn't JSON: %v, want ErrMalformed", err)
+	}
+	// A missing file, or one that can't be read (a directory here), surfaces its
+	// read error, never as malformed.
+	if _, err := ReadNormalized(dir, 99); !errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrMalformed) {
+		t.Fatalf("a missing file: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, JSONName(4)), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadNormalized(dir, 4); err == nil || errors.Is(err, ErrMalformed) {
+		t.Fatalf("a file that can't be read: %v, want the read's own error", err)
 	}
 }
 

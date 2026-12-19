@@ -22,6 +22,7 @@ package transcript
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -409,9 +410,15 @@ func WriteNormalized(jsonDir string, t Transcript) error {
 	return fsutil.WriteFileAtomic(filepath.Join(jsonDir, JSONName(t.Chapter)), append(out, '\n'), 0o644)
 }
 
+// ErrMalformed is a normalized transcript that was read but isn't one: not JSON, or
+// another schema's. Unlike a failed read (the disk, too many open files), reading it
+// again gives the same answer.
+var ErrMalformed = errors.New("not a normalized transcript")
+
 // ReadNormalized reads jsonDir/chNNN.json into a Transcript. It is the inverse of
 // WriteNormalized and rejects a document whose Schema is not the current Schema const
-// (a stale or foreign layer must not be silently read as audiosilo-transcript/v1).
+// (a stale or foreign layer must not be silently read as audiosilo-transcript/v1):
+// ErrMalformed, where any other error is the read's own.
 func ReadNormalized(jsonDir string, chapter int) (Transcript, error) {
 	raw, err := os.ReadFile(filepath.Join(jsonDir, JSONName(chapter))) //nolint:gosec // path derives from the book's own work dir
 	if err != nil {
@@ -419,10 +426,10 @@ func ReadNormalized(jsonDir string, chapter int) (Transcript, error) {
 	}
 	var t Transcript
 	if err := json.Unmarshal(raw, &t); err != nil {
-		return Transcript{}, fmt.Errorf("parse %s: %w", JSONName(chapter), err)
+		return Transcript{}, fmt.Errorf("%w: parse %s: %w", ErrMalformed, JSONName(chapter), err)
 	}
 	if t.Schema != Schema {
-		return Transcript{}, fmt.Errorf("transcript %s: schema %q, want %q", JSONName(chapter), t.Schema, Schema)
+		return Transcript{}, fmt.Errorf("%w: %s: schema %q, want %q", ErrMalformed, JSONName(chapter), t.Schema, Schema)
 	}
 	return t, nil
 }

@@ -242,6 +242,9 @@ type Executor struct {
 	// inject a fake so the retranscribing tail-clip path needs no real ffmpeg). nil in
 	// production - the retranscribing stage builds repair.FFmpegClipCutter.
 	clipCutter repair.ClipCutter
+	// adoptStep, when non-nil, runs after each step of adoptRaw (a test stops an
+	// adoption there). nil in production.
+	adoptStep func(step string) error
 	// backoff, when non-nil, overrides the agent rate-limit backoff schedule runAgent
 	// uses; nil uses agent.DefaultBackoff. A test injects a tiny schedule so a
 	// rate-limit retry path does not sleep for real minutes.
@@ -1122,6 +1125,11 @@ func sanitizedChapter(workDir string, prov asrProvenance, chapter int) (tr trans
 			return tr, true, nil
 		}
 		missing = errors.Is(jerr, os.ErrNotExist)
+		if !missing && !errors.Is(jerr, transcript.ErrMalformed) {
+			// A transcript the disk wouldn't hand over may be whole: never written
+			// over with what is left of the raw.
+			return transcript.Transcript{}, true, fmt.Errorf("read chapter %d transcript: %w", chapter, jerr)
+		}
 	}
 	if err != nil {
 		return transcript.Transcript{}, true, fmt.Errorf("read chapter %d: %w", chapter, err)
@@ -1225,7 +1233,7 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 // where the manifest has none); a missing manifest or no transcripts at all (with no
 // whole raw layer to rebuild them from) point at an out-of-order run, so they are loud
 // errors naming the stage that must precede this one. A missing chapter transcript is
-// rebuilt from the raw layer before the sweep, and an unreadable one after it, then swept
+// rebuilt from the raw layer before the sweep, and a malformed one after it, then swept
 // again (readChapterTranscript: a continued run reaches this stage without sanitizing
 // first). The detectors are fast and fully in-memory, so only the rebuild of missing
 // chapters and the measuring check ctx as they go.
@@ -1279,7 +1287,7 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		_, found, err := e.readChapterTranscript("qa_sweep", book.WorkDir, ch)
+		_, found, err := e.readChapterTranscript(r, "qa_sweep", book.WorkDir, ch)
 		if err != nil {
 			return scheduler.StageResult{}, err
 		}
@@ -1299,11 +1307,11 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 	in := qa.Input{WorkDir: book.WorkDir, Durations: durations}
 	rep, err := qa.Run(in)
 	if err != nil {
-		// A chapter transcript that can't be read is rebuilt from the raw layer
+		// A chapter transcript that is malformed is rebuilt from the raw layer
 		// (readChapterTranscript, as the repair and aligning stages do) and the sweep
 		// runs once more; one the raw can't rebuild fails naming both.
 		for _, ch := range manifest.Chapters {
-			if _, _, rerr := e.readChapterTranscript("qa_sweep", book.WorkDir, ch.Chapter); rerr != nil {
+			if _, _, rerr := e.readChapterTranscript(r, "qa_sweep", book.WorkDir, ch.Chapter); rerr != nil {
 				return scheduler.StageResult{}, rerr
 			}
 		}

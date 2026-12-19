@@ -1278,7 +1278,7 @@ internal/
             server's files book-relative in its order with their durations, the Bridge
             version), composes the timeline from the manifest (files style by
             Rel(manifest.Source, file), the single-file styles by start), reads
-            transcripts-json/ only (readChapterTranscript, below: a missing or unreadable
+            transcripts-json/ only (readChapterTranscript, below: a missing or malformed
             chapter is rebuilt from the raw; a missing one with no complete raw is skipped),
             cuts again every chapter FLAC a purge took (splitWithRetries on the manifest),
             opens the EPUB (its sentences as the job's
@@ -1309,7 +1309,15 @@ internal/
             CountStageSuccesses. A continue from sanitizing retires that success,
             then on to aligning clean or not with a note naming the chapters left.
             retranscribeChapter cuts a missing chapter FLAC again (resplitChapter, any
-            goal). A fresh raw must pass transcript.Complete before either adoption
+            goal). An adoption writes retranscribe/chNNN.adopt first (the re-run's
+            sha256), then adoptRaw replaces the raw, drops the repaired and corrected
+            text and writes the layers. A resumed stage that finds the marker finishes
+            the adoption from the raw it names (the fresh one, else the chapter's own;
+            resumeAdopt) and reports "adopted": judged again, the half-replaced chapter
+            reads as kept, a round with no progress. A marker naming neither is dropped.
+            All go just before the stage's sentinel (dropAdoptMarkers), so a later round
+            never finishes one over a clip repair made since; not .json, which
+            ensureRetranscribeDecodeParams deletes. A fresh raw must pass transcript.Complete before either adoption
             rule runs; one that doesn't is recorded as outcome "incomplete" (counted
             kept, the original stands). The next qa_adjudicating accepts such a
             chapter with no agent (autoAcceptIncompleteRepairs), so the book
@@ -1329,16 +1337,19 @@ internal/
             runs past the round cap and the stall guard (qaAutoAccepts, computed
             before the guards).
             The original for either kind of repair comes from readChapterTranscript:
-            missing or unreadable is rebuilt from the raw through sanitize's own
+            missing, or read and malformed (transcript.ErrMalformed), is rebuilt from the
+            raw through sanitize's own
             normalizeRaw + writeChapterLayers (the text, then the JSON, so a rebuild
-            stopped between them runs again; an unreadable file kept aside as
-            chNNN.json.unreadable first, a hard link or else a copy, never moved, so
-            no crash leaves the chapter missing). Missing with no complete raw is
+            stopped between them runs again), with a note naming the chapter in the
+            book's log; any other read error (EIO, a permission, too many open files)
+            fails the stage for a retry, the file maybe whole (sanitizedChapter too).
+            A malformed file is kept aside as chNNN.json.unreadable first (a hard link
+            or else a copy, never moved, so no crash leaves the chapter missing). Missing with no complete raw is
             judged as empty (clipChapter fails, readalong_aligning skips the chapter);
             otherwise a raw that is unreadable or incomplete fails the stage, read
             before any cut or decode. qa_sweep rebuilds a missing chapter before it
             sweeps (none left at all: only when every chapter has a complete raw), and
-            every unreadable one when qa.Run fails (every manifest chapter through
+            every malformed one when qa.Run fails (every manifest chapter through
             readChapterTranscript, then one more sweep): a continued run reaches it
             without sanitizing. A raw that isn't complete never replaces the
             transcript its chapter has (sanitizedChapter). When sanitizing can only

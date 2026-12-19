@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -452,7 +451,7 @@ func TestRebuiltOriginalMatchesSanitize(t *testing.T) {
 	if err := os.Remove(textPath); err != nil {
 		t.Fatal(err)
 	}
-	tr, found, err := exe.readChapterTranscript("retranscribing", work, 2)
+	tr, found, err := exe.readChapterTranscript(scheduler.StageReport{}, "retranscribing", work, 2)
 	if err != nil || !found {
 		t.Fatalf("readChapterTranscript = found %v, %v", found, err)
 	}
@@ -485,7 +484,7 @@ func TestRebuildCopiesAsideWithoutHardLinks(t *testing.T) {
 	seedRaw(t, work, 2, rawChapter(" ORIGINAL KEEP ME", 1))
 	jsonPath := seedUnreadableJSON(t, work, 2)
 	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: ASRSetup{}, Fallback: scheduler.NewStubExecutor(0, 0)})
-	tr, found, err := exe.readChapterTranscript("retranscribing", work, 2)
+	tr, found, err := exe.readChapterTranscript(scheduler.StageReport{}, "retranscribing", work, 2)
 	if err != nil || !found || !strings.Contains(transcript.PlainText(tr), "ORIGINAL KEEP ME") {
 		t.Fatalf("readChapterTranscript = %q, found %v, %v", transcript.PlainText(tr), found, err)
 	}
@@ -496,49 +495,265 @@ func TestRebuildCopiesAsideWithoutHardLinks(t *testing.T) {
 		t.Errorf("chapter transcript not rebuilt: %q (%v)", transcript.PlainText(got), err)
 	}
 
-	if os.Geteuid() == 0 || runtime.GOOS == "windows" {
-		return // root reads a mode-0 file (Windows has no mode 0), so the copy can't be refused
-	}
 	jsonPath = seedUnreadableJSON(t, work, 2)
-	if err := os.Remove(jsonPath + unreadableSuffix); err != nil {
+	aside := jsonPath + unreadableSuffix
+	if err := os.Remove(aside); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(jsonPath, 0); err != nil {
+	// A folder with something in it in the copy's place: it can't be written.
+	if err := os.MkdirAll(filepath.Join(aside, "x"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := exe.readChapterTranscript("retranscribing", work, 2); err == nil || !strings.Contains(err.Error(), "aside") {
+	if _, _, err := exe.readChapterTranscript(scheduler.StageReport{}, "retranscribing", work, 2); err == nil || !strings.Contains(err.Error(), "aside") {
 		t.Fatalf("err = %v, want the refused keep-aside named", err)
-	}
-	if err := os.Chmod(jsonPath, 0o644); err != nil {
-		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(jsonPath); err != nil || string(b) != "{not json" {
 		t.Errorf("original replaced without a copy kept aside: %q (%v)", b, err)
 	}
 }
 
-// An original the OS won't read (a file left with no read permission) is kept aside
-// and rebuilt like a corrupt one.
-func TestRebuildKeepsAsideAnOriginalItCannotRead(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root reads a mode-0 file")
+// A chapter transcript the disk won't hand over (a permission here, an I/O error or
+// too many open files elsewhere) may be whole: it is never rebuilt from the raw layer.
+// The stage fails, to be tried again, and the next read that works finds it as it was.
+// One that was read and is no transcript is rebuilt, and the book's log says so; so is
+// a missing one.
+func TestReadChapterTranscriptRebuildsOnlyBadContent(t *testing.T) {
+	setup := func(t *testing.T) (work, jsonPath string, exe *Executor, r scheduler.StageReport, notes *[]string) {
+		work = t.TempDir()
+		seedRaw(t, work, 2, rawChapter(" THE RAW", 1))
+		notes = &[]string{}
+		return work, filepath.Join(work, transcript.JSONDir, transcript.JSONName(2)),
+			NewExecutor(Config{DataDir: t.TempDir(), ASR: ASRSetup{}, Fallback: scheduler.NewStubExecutor(0, 0)}),
+			scheduler.StageReport{Note: func(m string) { *notes = append(*notes, m) }}, notes
 	}
+	t.Run("a failed read", func(t *testing.T) {
+		work, jsonPath, exe, r, notes := setup(t)
+		// Repaired since, so another text than the raw's: a rebuild would lose it.
+		writeNormalizedText(t, work, 2, " THE REPAIRED")
+		whole, err := os.ReadFile(jsonPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A folder in its place: the open works and the read fails, as root too.
+		moved := jsonPath + ".moved"
+		if err := os.Rename(jsonPath, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(jsonPath, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err = exe.readChapterTranscript(r, "qa_sweep", work, 2)
+		if err == nil || !strings.Contains(err.Error(), "qa_sweep: read chapter 2 transcript") || strings.Contains(err.Error(), "raw layer") {
+			t.Fatalf("err = %v, want the failed read alone", err)
+		}
+		if _, err := os.Stat(jsonPath + unreadableSuffix); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("set aside for a failed read: %v", err)
+		}
+		if err := os.Remove(jsonPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(moved, jsonPath); err != nil {
+			t.Fatal(err)
+		}
+		if tr, _, err := exe.readChapterTranscript(r, "qa_sweep", work, 2); err != nil || transcript.PlainText(tr) != "THE REPAIRED" {
+			t.Fatalf("the next read: %q, %v", transcript.PlainText(tr), err)
+		}
+		if got, err := os.ReadFile(jsonPath); err != nil || !bytes.Equal(got, whole) || len(*notes) != 0 {
+			t.Errorf("transcript rewritten (%v), notes %q", err, *notes)
+		}
+	})
+	for _, tc := range []struct{ name, content, note string }{
+		{"not JSON", "{not json", "damaged"},
+		{"another schema", `{"schema":"other/v9","chapter":2}`, "damaged"},
+		{"missing", "", "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			work, jsonPath, exe, r, notes := setup(t)
+			if tc.content != "" {
+				seedUnreadableJSON(t, work, 2)
+				if err := os.WriteFile(jsonPath, []byte(tc.content), 0o644); err != nil { //nolint:gosec // test artifact
+					t.Fatal(err)
+				}
+			}
+			tr, found, err := exe.readChapterTranscript(r, "qa_sweep", work, 2)
+			if err != nil || !found || transcript.PlainText(tr) != "THE RAW" {
+				t.Fatalf("readChapterTranscript = %q, found %v, %v", transcript.PlainText(tr), found, err)
+			}
+			if len(*notes) != 1 || !strings.Contains((*notes)[0], "chapter 2's transcript was "+tc.note) {
+				t.Errorf("notes %q", *notes)
+			}
+		})
+	}
+}
+
+// Sanitizing never writes what is left of a cut-short raw over a transcript the disk
+// won't hand over: the stage fails, to be tried again.
+func TestSanitizeKeepsATranscriptItCannotRead(t *testing.T) {
 	work := t.TempDir()
-	seedRaw(t, work, 2, rawChapter(" ORIGINAL KEEP ME", 1))
-	jsonPath := seedUnreadableJSON(t, work, 2)
-	if err := os.Chmod(jsonPath, 0); err != nil {
+	seedRaw(t, work, 2, []byte(`{"language":"en","segments":[{"id":0,"start":0,"end":1,"text":" PARTIAL","words":[]}]}`))
+	jsonPath := filepath.Join(work, transcript.JSONDir, transcript.JSONName(2))
+	if err := os.MkdirAll(jsonPath, 0o750); err != nil { // a folder: the read fails
 		t.Fatal(err)
 	}
-	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: ASRSetup{}, Fallback: scheduler.NewStubExecutor(0, 0)})
-	tr, found, err := exe.readChapterTranscript("retranscribing", work, 2)
-	if err != nil || !found || !strings.Contains(transcript.PlainText(tr), "ORIGINAL KEEP ME") {
-		t.Fatalf("readChapterTranscript = %q, found %v, %v", transcript.PlainText(tr), found, err)
+	_, _, err := sanitizedChapter(work, asrProvenance{}, 2)
+	if err == nil || !strings.Contains(err.Error(), "read chapter 2 transcript") {
+		t.Fatalf("err = %v, want the transcript's failed read", err)
 	}
-	if _, err := os.Stat(jsonPath + unreadableSuffix); err != nil {
-		t.Errorf("unreadable original not kept aside: %v", err)
+}
+
+// writeNormalizedText writes a chapter's layers with one segment of text.
+func writeNormalizedText(t *testing.T, work string, chapter int, text string) {
+	t.Helper()
+	if err := writeChapterLayers(work, transcript.Transcript{Schema: transcript.Schema, Chapter: chapter,
+		Segments: []transcript.Segment{{End: 1, Text: text}}}); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := transcript.ReadNormalized(filepath.Dir(jsonPath), 2); err != nil {
-		t.Errorf("chapter transcript not rebuilt: %v", err)
+}
+
+// An adoption stopped after any of its steps is finished by the resumed stage, under
+// both adoption rules: it says adopted (so the round counts as progress, never towards
+// a stall), transcribes nothing again and leaves no text of the old transcript, nor a
+// marker. So too where the chapter was lost (no transcript and no raw to judge by), and where the re-run
+// itself is gone by then.
+func TestRetranscribeStoppedAdoptionIsFinished(t *testing.T) {
+	stopped := errors.New("stopped")
+	type variant struct{ lost, freshGone bool }
+	for _, goal := range []string{state.GoalReadalong, ""} {
+		for _, step := range []string{"marked", "raw", "derived", "text", "layers"} {
+			for _, v := range []variant{{}, {lost: true}, {freshGone: true}} {
+				if v.freshGone && step == "marked" {
+					continue // nothing replaced and nothing to replace it with: judged anew
+				}
+				t.Run(fmt.Sprintf("goal %s after %s %+v", goal, step, v), func(t *testing.T) {
+					work := t.TempDir()
+					writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: 1, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: 1, Duration: 1}}})
+					if !v.lost {
+						seedRaw(t, work, 2, rawChapter(" word", 1))
+						seedNormalized(t, work, oneWordTranscript(2))
+					}
+					seedFLACs(t, work, 2)
+					seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "collapse"})
+					for _, dir := range chapterDerivedDirs {
+						if err := transcript.WriteText(filepath.Join(work, dir), 2, "stale"); err != nil {
+							t.Fatal(err)
+						}
+					}
+					fake := newFakeBackend()
+					exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(fake), Fallback: scheduler.NewStubExecutor(0, 0)})
+					run := func() (scheduler.StageResult, error) {
+						return exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work, Goal: goal}, state.Retranscribing, scheduler.StageReport{})
+					}
+					jsonPath := filepath.Join(work, transcript.JSONDir, transcript.JSONName(2))
+					old, _ := os.ReadFile(jsonPath) // none for a lost chapter
+					exe.adoptStep = func(s string) error {
+						if s == step || step == "text" && s == "layers" {
+							return stopped
+						}
+						return nil
+					}
+					if _, err := run(); !errors.Is(err, stopped) {
+						t.Fatalf("first run: %v, want the stop", err)
+					}
+					if step == "text" {
+						// Stopped between the two layers: the JSON is still the old one, or none.
+						err := os.WriteFile(jsonPath, old, 0o644) //nolint:gosec // test artifact
+						if v.lost {
+							err = os.Remove(jsonPath)
+						}
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					if v.freshGone {
+						if err := os.Remove(filepath.Join(work, repair.RetranscribeDir, transcript.RawName(2))); err != nil {
+							t.Fatal(err)
+						}
+					}
+					exe.adoptStep = nil
+					res, err := run()
+					if err != nil {
+						t.Fatalf("resumed: %v", err)
+					}
+					assertRetranscribeMetrics(t, res.Metrics, map[string]int{"retranscribed": 1, "adopted": 1, "kept": 0})
+					if retranscribeStalledCount(work) != 0 {
+						t.Error("a finished adoption counted as a round with no progress")
+					}
+					if oc := loadRepairOutcomes(work)[2]; oc.Outcome != outcomeAdopted {
+						t.Errorf("recorded outcome %q", oc.Outcome)
+					}
+					if fake.count(2) != 1 {
+						t.Errorf("chapter transcribed %d times, want 1", fake.count(2))
+					}
+					if hasChapterDerived(work, 2) {
+						t.Error("the old transcript's repaired or corrected text was left")
+					}
+					tr, err := transcript.ReadNormalized(filepath.Dir(jsonPath), 2)
+					text, terr := os.ReadFile(filepath.Join(work, transcript.TextDir, transcript.TextName(2)))
+					if err != nil || terr != nil || !strings.Contains(transcript.PlainText(tr), "fake chapter 2") || !strings.Contains(string(text), "fake chapter 2") {
+						t.Errorf("layers %q / %q (%v, %v), want the re-run's", transcript.PlainText(tr), text, err, terr)
+					}
+					if raw, err := os.ReadFile(filepath.Join(work, transcript.RawDir, transcript.RawName(2))); err != nil || !strings.Contains(string(raw), "fake chapter 2") {
+						t.Errorf("raw %q (%v), want the re-run's", raw, err)
+					}
+					if _, err := os.Stat(adoptMarkerPath(work, 2)); !errors.Is(err, os.ErrNotExist) {
+						t.Errorf("marker left after the stage ended: %v", err)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A marker that names neither the re-run nor the chapter's raw (both replaced since) is
+// dropped, and the chapter is judged as if there were none.
+func TestRetranscribeForeignAdoptMarkerDropped(t *testing.T) {
+	work := t.TempDir()
+	writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: 60, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: 60, Duration: 60}}})
+	seedNormalized(t, work, oneWordTranscript(2))
+	seedFLACs(t, work, 2)
+	seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "check"})
+	marker := adoptMarkerPath(work, 2)
+	if err := fsutil.WriteFileAtomic(marker, []byte(hexSHA256([]byte("another raw"))+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
+	res, err := exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work}, state.Retranscribing, scheduler.StageReport{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 3 words over 60 s: implausible, so kept.
+	assertRetranscribeMetrics(t, res.Metrics, map[string]int{"retranscribed": 1, "adopted": 0, "kept": 1})
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("foreign marker left: %v", err)
+	}
+}
+
+// A chapter adopted in one round and clip-repaired in a later one keeps the clip's text
+// when a further round re-plans it: the adoption's marker went as its stage ended, so it
+// is never finished a second time over the repair.
+func TestRetranscribeAdoptionIsNotFinishedOverALaterRepair(t *testing.T) {
+	work := t.TempDir()
+	writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: 1, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: 1, Duration: 1}}})
+	seedNormalized(t, work, oneWordTranscript(2))
+	seedFLACs(t, work, 2)
+	seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "collapse"})
+	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
+	run := func() scheduler.StageResult {
+		t.Helper()
+		res, err := exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work}, state.Retranscribing, scheduler.StageReport{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	assertRetranscribeMetrics(t, run().Metrics, map[string]int{"adopted": 1})
+	// The clip repair's text, as a splice writes it.
+	if err := transcript.WriteText(filepath.Join(work, transcript.RepairedDir), 2, "spliced"); err != nil {
+		t.Fatal(err)
+	}
+	assertRetranscribeMetrics(t, run().Metrics, map[string]int{"adopted": 0, "kept": 1})
+	if got, err := os.ReadFile(filepath.Join(work, transcript.RepairedDir, transcript.TextName(2))); err != nil || string(got) != "spliced\n" {
+		t.Fatalf("the later repair's text: %q, %v", got, err)
 	}
 }
 

@@ -39,7 +39,7 @@ import (
 // between aligned neighbours and every clip-repaired loop, aligns once more with
 // those words spliced in, moves each sentence's start to its speech onset and
 // writes readalong/map.json for the readalong.align job to save into the library.
-// The transcripts are read first (an unreadable one rebuilt from the raw layer),
+// The transcripts are read first (a malformed one rebuilt from the raw layer),
 // then the chapter FLACs a purge took are cut again: the heal and the onset snap
 // need the 16 kHz audio.
 
@@ -245,7 +245,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	start := time.Now()
 	rep := ReadalongReport{}
 
-	// The transcripts are read before any cut: a missing or unreadable one is rebuilt
+	// The transcripts are read before any cut: a missing or malformed one is rebuilt
 	// from the raw layer, and one that can't be fails the stage with nothing cut (one
 	// with no transcript and no complete raw is left out).
 	var loops []readalong.Window
@@ -257,7 +257,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		tr, found, err := e.readChapterTranscript("readalong_aligning", book.WorkDir, c.Chapter)
+		tr, found, err := e.readChapterTranscript(r, "readalong_aligning", book.WorkDir, c.Chapter)
 		if err != nil {
 			return scheduler.StageResult{}, err
 		}
