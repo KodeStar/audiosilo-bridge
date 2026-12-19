@@ -246,7 +246,7 @@ func (e *Executor) chapterDetect(ctx context.Context, book store.Book, r schedul
 		return scheduler.StageResult{}, fmt.Errorf("chapter_detecting: %w", err)
 	}
 	tl, err := loadWindowTimeline(layer.manifest.Chapters, func(w audio.Chapter) ([]byte, error) {
-		return os.ReadFile(filepath.Join(layer.rawDir, transcript.RawName(w.Chapter))) //nolint:gosec // the book's work dir
+		return readChapterFile(ctx, filepath.Join(layer.rawDir, transcript.RawName(w.Chapter)))
 	})
 	if err != nil {
 		return scheduler.StageResult{}, fmt.Errorf("chapter_detecting: %w", err)

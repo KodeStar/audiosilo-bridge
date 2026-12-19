@@ -5,12 +5,15 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/kodestar/audiosilo-bridge/internal/asr"
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
+	"github.com/kodestar/audiosilo-bridge/internal/qa"
 	"github.com/kodestar/audiosilo-bridge/internal/repair"
 	"github.com/kodestar/audiosilo-bridge/internal/scheduler"
 	"github.com/kodestar/audiosilo-bridge/internal/state"
@@ -222,4 +225,86 @@ func TestChapterReadAnswersAreNotTriedAgain(t *testing.T) {
 	if *waits != 0 {
 		t.Errorf("%d waits, want none", *waits)
 	}
+}
+
+// blockedRawBackend makes the read of each raw it decodes fail, until onHeal's func runs.
+type blockedRawBackend struct {
+	asr.Backend
+	t      *testing.T
+	onHeal func(heal func())
+}
+
+func (b blockedRawBackend) Transcribe(ctx context.Context, job asr.Job) error {
+	if err := b.Backend.Transcribe(ctx, job); err != nil {
+		return err
+	}
+	b.onHeal(blockRead(b.t, filepath.Join(job.OutDir, asr.RawOutputName(job.Audio))))
+	return nil
+}
+
+// A raw just decoded (a chapter's, a repair's, a clip's, a heal window's), and a window's
+// behind the chapter detection, is read again too before its stage fails on it.
+func TestDecodedRawReadIsTriedAgain(t *testing.T) {
+	repairing := func(entry qa.PlanEntry) func(*testing.T) (store.Book, state.State) {
+		return func(t *testing.T) (store.Book, state.State) {
+			work := t.TempDir()
+			orig, dur := midSegLoopTranscript(2)
+			writeManifestStruct(t, work, audio.Manifest{Style: audio.StyleMarkers, Chapters: []audio.Chapter{{Chapter: 2, Duration: dur}}})
+			seedNormalized(t, work, orig)
+			seedFLACs(t, work, 2)
+			entry.Chapter = 2
+			seedPlan(t, work, entry)
+			return store.Book{ID: 1, WorkDir: work}, state.Retranscribing
+		}
+	}
+	ffmpeg, _ := exec.LookPath("ffmpeg")
+	for _, tc := range []struct {
+		name    string
+		backend asr.Backend
+		ffmpeg  bool
+		seed    func(t *testing.T) (store.Book, state.State)
+	}{
+		{"a chapter", newFakeBackend(), false, func(t *testing.T) (store.Book, state.State) {
+			work := t.TempDir()
+			writeManifest(t, work, 1)
+			seedFLACs(t, work, 1)
+			return store.Book{ID: 1, WorkDir: work}, state.ASR
+		}},
+		{"a re-transcription", newFakeBackend(), false, repairing(qa.PlanEntry{Action: qa.ActionRetranscribe})},
+		{"a clip", newFakeBackend(), false, repairing(qa.PlanEntry{Action: qa.ActionMidClip, ClipStartSec: 12, ClipEndSec: 28})},
+		{"a heal window", &healBackend{}, true, func(t *testing.T) (store.Book, state.State) {
+			book, _ := raFixture(t, ffmpeg)
+			return book, state.ReadalongAligning
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.ffmpeg && ffmpeg == "" {
+				t.Skip("ffmpeg not installed")
+			}
+			book, stage := tc.seed(t)
+			var heal func()
+			waits := onReadWait(t, func(context.Context, time.Duration) error { heal(); return nil })
+			b := blockedRawBackend{tc.backend, t, func(h func()) { heal = h }}
+			exe := NewExecutor(Config{DataDir: t.TempDir(), FFmpeg: ffmpeg, ASR: fakeASR(b), Fallback: scheduler.NewStubExecutor(0, 0)})
+			exe.clipCutter = func(_ context.Context, _, dst string, _, _ float64) error {
+				return os.WriteFile(dst, []byte("clip"), 0o600)
+			}
+			if _, err := exe.Execute(t.Context(), book, stage, scheduler.StageReport{}); err != nil || *waits != 1 {
+				t.Fatalf("after %d waits: %v", *waits, err)
+			}
+		})
+	}
+	t.Run("a detection window", func(t *testing.T) {
+		if ffmpeg == "" {
+			t.Skip("ffmpeg not installed")
+		}
+		book := chapterlessFixture(t, ffmpeg, 20,
+			owJSON("Chapter@0.5 One@0.9 it_began@2.2", "and@4 on@4.5"),
+			owJSON("Chapter@2.5 Two@2.9 it_ended@4.2"))
+		heal := blockRead(t, filepath.Join(book.WorkDir, transcript.RawDir, transcript.RawName(1)))
+		waits := onReadWait(t, func(context.Context, time.Duration) error { heal(); return nil })
+		if _, err := NewExecutor(Config{FFmpeg: ffmpeg}).Execute(t.Context(), book, state.ChapterDetecting, scheduler.StageReport{}); err != nil || *waits != 1 {
+			t.Fatalf("after %d waits: %v", *waits, err)
+		}
+	})
 }

@@ -1355,9 +1355,9 @@ internal/
             stopped between them runs again), with a note naming the chapter in the
             book's log. Any other read error (EIO, a permission, too many open files) is
             tried 3 times, a second apart (retryRead, chapterread.go: every such read here,
-            in sanitizing, in an adoption's resume and in Generate's restore; a missing or
-            malformed file is an answer, never read again), then fails the stage, the file
-            maybe whole. Nothing runs a failed stage again by itself: the job following the
+            in sanitizing, in an adoption's resume, in Generate's restore, of a raw just
+            decoded and of chapter_detecting's windows; a missing or malformed file is an
+            answer, never read again), then fails the stage, the file maybe whole. Nothing runs a failed stage again by itself: the job following the
             book ends with it, and at retention 0 its transcripts go.
             A malformed file is kept aside as chNNN.json.unreadable first (a hard link
             or else a copy, never moved, so no crash leaves the chapter missing). Missing with no complete raw is

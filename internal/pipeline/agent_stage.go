@@ -2510,7 +2510,7 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 			return "", fmt.Errorf("retranscribing: transcribe chapter %d: %w", chapter, terr)
 		}
 	}
-	freshRaw, err := os.ReadFile(freshRawPath) //nolint:gosec // path derives from the book's work dir
+	freshRaw, err := readChapterFile(ctx, freshRawPath)
 	if err != nil {
 		return "", fmt.Errorf("retranscribing: read fresh chapter %d: %w", chapter, err)
 	}
@@ -2811,7 +2811,7 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 		if terr != nil {
 			return nil, terr
 		}
-		raw, err := os.ReadFile(filepath.Join(outDir, asr.RawOutputName(clipPath))) //nolint:gosec // path derives from the book's work dir
+		raw, err := readChapterFile(ctx, filepath.Join(outDir, asr.RawOutputName(clipPath)))
 		if err != nil {
 			return nil, err
 		}

@@ -557,7 +557,7 @@ func (e *Executor) healWindows(ctx context.Context, book store.Book, r scheduler
 			}
 		}
 		_ = os.Remove(clip)
-		raw, err := os.ReadFile(rawPath) //nolint:gosec // the book's work dir
+		raw, err := readChapterFile(ctx, rawPath)
 		if err != nil {
 			return nil, nil, fmt.Errorf("readalong_aligning: read heal window %d: %w", k+1, err)
 		}

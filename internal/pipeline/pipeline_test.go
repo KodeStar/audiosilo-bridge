@@ -1399,11 +1399,11 @@ func TestASREmptyThenNonEmptyRetried(t *testing.T) {
 	if fake.count(1) != 2 {
 		t.Errorf("chapter transcribed %d times, want 2 (empty then retry)", fake.count(1))
 	}
-	empty, err := rawIsEmpty(filepath.Join(work, transcript.RawDir, transcript.RawName(1)))
+	raw, err := os.ReadFile(filepath.Join(work, transcript.RawDir, transcript.RawName(1))) //nolint:gosec // test path
 	if err != nil {
 		t.Fatal(err)
 	}
-	if empty {
+	if rawIsEmpty(raw) {
 		t.Error("final raw is empty; want the retried non-empty transcript")
 	}
 	if prov := readASRProvenance(work); len(prov.EmptyChapters) != 0 {

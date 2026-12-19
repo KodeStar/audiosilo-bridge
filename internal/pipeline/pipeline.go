@@ -1076,14 +1076,14 @@ func (e *Executor) transcribeChapter(ctx context.Context, r scheduler.StageRepor
 		if !decoded.Remote && decoded.Seconds == 0 {
 			decoded.Seconds = time.Since(started).Seconds()
 		}
-		if !rawComplete(rawPath) {
+		raw, rerr := readChapterFile(ctx, rawPath)
+		if readFailed(rerr) {
+			return false, fmt.Errorf("asr: read chapter %d's transcript: %w", chapter, rerr)
+		}
+		if rerr != nil || !transcript.Complete(raw) {
 			return false, fmt.Errorf("asr: chapter %d produced an incomplete transcript", chapter)
 		}
-		isEmpty, cerr := rawIsEmpty(rawPath)
-		if cerr != nil {
-			return false, fmt.Errorf("asr: chapter %d check empty transcript: %w", chapter, cerr)
-		}
-		if !isEmpty {
+		if !rawIsEmpty(raw) {
 			return false, nil
 		}
 		if !emptyRetried {
@@ -1452,16 +1452,9 @@ func rawComplete(path string) bool {
 // transcription that still passes the structural Complete check. A normalize error
 // is NOT treated as empty (it is a different, non-empty failure); the caller only
 // uses this to trigger the empty-retry path.
-func rawIsEmpty(path string) (bool, error) {
-	raw, err := os.ReadFile(path) //nolint:gosec // path derives from the book's work dir
-	if err != nil {
-		return false, err
-	}
-	tr, nerr := transcript.Normalize(raw, transcript.Meta{})
-	if nerr != nil {
-		return false, nil
-	}
-	return len(tr.Segments) == 0, nil
+func rawIsEmpty(raw []byte) bool {
+	tr, err := transcript.Normalize(raw, transcript.Meta{})
+	return err == nil && len(tr.Segments) == 0
 }
 
 // hexSHA256 returns the hex-encoded sha256 over the concatenation of parts (one digest
