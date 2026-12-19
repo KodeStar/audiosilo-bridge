@@ -116,11 +116,11 @@ type chainSkip struct {
 }
 
 // skipForChain records that the end of job (of the book at rel) left its engine
-// book's transcripts to a read-along (retention 0 only), and purges them chainPurgeAfter later
-// unless a read-along job of the book ended first (chainEnded). While one is
-// claimed here then (waiting for the engine, parked or running), the purge is
-// left to its end and looked at again chainPurgeAfter on, so a read-along
-// still queued never has to transcribe the book again.
+// book's transcripts to a read-along (retention 0 only), and purges them
+// chainPurgeAfter later unless a read-along job of the book ended first
+// (chainEnded). While one is claimed here then (waiting for the engine, parked or
+// running), the purge is left to its end and looked at again chainPurgeAfter on, so
+// a claimed read-along never has to transcribe the book again.
 func (h *Handler) skipForChain(job jobs.Job, bookID int64, rel string) {
 	if h.o.RetentionDays != 0 || job.LibraryID == nil {
 		return

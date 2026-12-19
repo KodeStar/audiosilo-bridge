@@ -183,7 +183,8 @@ type Handler struct {
 	compare func(mount string, files []link.BookFile) ([]mapping.FileCheck, bool, string, error)
 	probe   func(dir string) error
 	// chainSkips are the engine books whose retention-0 purge a job's end left to a
-	// read-along, chained to it or claimed here already (skipForChain), guarded by mu; chainWait, a seam (tests), is chainPurgeAfter.
+	// read-along, chained to it or claimed here already (skipForChain), guarded by
+	// mu; chainWait, a seam (tests), is chainPurgeAfter.
 	chainSkips map[int64]chainSkip
 	chainWait  time.Duration
 }

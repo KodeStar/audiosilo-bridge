@@ -712,6 +712,11 @@ func TestRetranscribeForeignAdoptMarkerDropped(t *testing.T) {
 	seedNormalized(t, work, oneWordTranscript(2))
 	seedFLACs(t, work, 2)
 	seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "check"})
+	raw, err := transcript.EncodeOpenAI(oneWordTranscript(2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedRaw(t, work, 2, raw)
 	marker := adoptMarkerPath(work, 2)
 	if err := fsutil.WriteFileAtomic(marker, []byte(hexSHA256([]byte("another raw"))+"\n"), 0o644); err != nil {
 		t.Fatal(err)
