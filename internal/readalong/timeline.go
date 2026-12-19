@@ -163,15 +163,14 @@ func (tl Timeline) BookWords(words map[int][]Word, patches []Patch) []Word {
 				continue
 			}
 			spaced := slices.ContainsFunc(words[c.Chapter], func(w Word) bool { return narration.StartsWithSpace(w.W) })
-			var dropped *Word // the piece before this one, when the patch replaced it
-			for k := range words[c.Chapter] {
-				w := &words[c.Chapter][k]
+			var dropped Word // the piece before this one when the patch replaced it, else zero
+			for _, w := range words[c.Chapter] {
 				inFile := c.Start + w.Start
-				if inPatch(own, inFile) || spaced && dropped != nil && wordTail(*dropped, *w) {
+				if inPatch(own, inFile) || spaced && wordTail(dropped, w) {
 					dropped = w
 					continue
 				}
-				dropped = nil
+				dropped = Word{}
 				fileWords = append(fileWords, Word{W: w.W, Start: base + inFile, End: base + c.Start + w.End})
 			}
 		}
@@ -195,13 +194,15 @@ func (tl Timeline) BookWords(words map[int][]Word, patches []Patch) []Word {
 }
 
 // wordTail reports whether a recognised piece goes on with the word before it was part
-// of (whisper.cpp's sub-word tokens, "acher" after " pre"): no space before it, in it
-// or as a piece of its own, and no pause. Past the end of a patch it would be joined to
-// the patch's last word. In a script written without spaces a piece with none before it
-// is as likely a word of its own, and stays. Only for a chapter whose pieces carry
-// their spaces (some start with one).
+// of (whisper.cpp's sub-word tokens, "acher" after " pre"), by the rule that joins
+// pieces into words (narration.Continues): past the end of a patch it would be joined
+// to the patch's last word. Never after a piece of whitespace alone, or none. In a
+// script written without spaces a piece with none before it is as likely a word of its
+// own, and stays. Only for a chapter whose pieces carry their spaces (some start with
+// one).
 func wordTail(before, w Word) bool {
-	return !narration.StartsWithSpace(w.W) && strings.TrimSpace(before.W) != "" && w.Start-before.End < narration.SentencePause &&
+	return strings.TrimSpace(before.W) != "" &&
+		narration.Continues(strings.TrimSpace(w.W), narration.StartsWithSpace(w.W), w.Start-before.End) &&
 		!unspacedScript(before.W) && !unspacedScript(w.W)
 }
 

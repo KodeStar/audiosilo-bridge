@@ -396,6 +396,7 @@ func TestBookWordsDropsTheRestOfACutWord(t *testing.T) {
 	}{
 		{"its pieces and its comma", []Word{{" pre", 9.6, 9.9}, {"ach", 10, 10.1}, {"er", 10.1, 10.2}, {",", 10.2, 10.2}, {" said", 10.4, 10.7}, {"ing", 10.7, 10.9}},
 			" the preacher saiding"},
+		{"its comma, spaced", []Word{{" pre", 9.6, 9.9}, {" ,", 10.2, 10.2}, {" said", 10.4, 10.7}}, " the preacher said"},
 		{"the next word", []Word{{" he", 9.6, 9.9}, {" said", 10.1, 10.4}}, " the preacher said"},
 		{"a piece after a pause", []Word{{" he", 9.6, 9.9}, {"said", 11.9, 12.2}, {" so", 12.3, 12.5}}, " the preachersaid so"},
 		{"a space of its own", []Word{{" ", 9.8, 9.9}, {"said", 10.1, 10.4}}, " the preachersaid"},
