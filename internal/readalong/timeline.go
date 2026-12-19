@@ -6,6 +6,10 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
+	"unicode"
+
+	"github.com/kodestar/audiosilo-bridge/internal/narration"
 )
 
 // Whole-book time (decision 10): a transcript's times are chapter-relative and the
@@ -141,7 +145,8 @@ type Patch struct {
 
 // BookWords lays the chapters' words (chapter-relative, by chapter number) on the
 // whole-book timeline, file by file: a patch's window replaces the words that
-// start inside it, and each file's words are sorted by start.
+// start inside it, with the rest of one it cuts in two (wordTail), and each file's
+// words are sorted by start.
 func (tl Timeline) BookWords(words map[int][]Word, patches []Patch) []Word {
 	var out []Word
 	for f := range tl.Files {
@@ -157,11 +162,16 @@ func (tl Timeline) BookWords(words map[int][]Word, patches []Patch) []Word {
 			if c.File != f {
 				continue
 			}
-			for _, w := range words[c.Chapter] {
+			spaced := slices.ContainsFunc(words[c.Chapter], func(w Word) bool { return narration.StartsWithSpace(w.W) })
+			var dropped *Word // the piece before this one, when the patch replaced it
+			for k := range words[c.Chapter] {
+				w := &words[c.Chapter][k]
 				inFile := c.Start + w.Start
-				if inPatch(own, inFile) {
+				if inPatch(own, inFile) || spaced && dropped != nil && wordTail(*dropped, *w) {
+					dropped = w
 					continue
 				}
+				dropped = nil
 				fileWords = append(fileWords, Word{W: w.W, Start: base + inFile, End: base + c.Start + w.End})
 			}
 		}
@@ -182,6 +192,25 @@ func (tl Timeline) BookWords(words map[int][]Word, patches []Patch) []Word {
 		out = append(out, fileWords...)
 	}
 	return out
+}
+
+// wordTail reports whether a recognised piece goes on with the word before it was part
+// of (whisper.cpp's sub-word tokens, "acher" after " pre"): no space before it, in it
+// or as a piece of its own, and no pause. Past the end of a patch it would be joined to
+// the patch's last word. In a script written without spaces a piece with none before it
+// is as likely a word of its own, and stays. Only for a chapter whose pieces carry
+// their spaces (some start with one).
+func wordTail(before, w Word) bool {
+	return !narration.StartsWithSpace(w.W) && strings.TrimSpace(before.W) != "" && w.Start-before.End < narration.SentencePause &&
+		!unspacedScript(before.W) && !unspacedScript(w.W)
+}
+
+// unspacedScript reports text in a script written without spaces between words.
+func unspacedScript(s string) bool {
+	return strings.ContainsFunc(s, func(r rune) bool {
+		return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai, unicode.Lao, unicode.Khmer,
+			unicode.Myanmar, unicode.Tibetan)
+	})
 }
 
 func inPatch(patches []Patch, t float64) bool {

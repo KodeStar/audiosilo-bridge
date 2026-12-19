@@ -304,10 +304,10 @@ func joinTokens(words []Word) []Word {
 	for _, w := range words {
 		text := clean(w.W)
 		if text == "" {
-			space = space || startsWithSpace(w.W)
+			space = space || StartsWithSpace(w.W)
 			continue
 		}
-		spaced := space || startsWithSpace(w.W)
+		spaced := space || StartsWithSpace(w.W)
 		space = false
 		if glue && (!spaced || closingPunct(text)) && w.Start-out[len(out)-1].End < SentencePause {
 			last := &out[len(out)-1]
@@ -321,8 +321,8 @@ func joinTokens(words []Word) []Word {
 	return out
 }
 
-// startsWithSpace reports a piece that starts with whitespace.
-func startsWithSpace(s string) bool {
+// StartsWithSpace reports a piece that starts with whitespace, and so starts a word.
+func StartsWithSpace(s string) bool {
 	r, _ := utf8.DecodeRuneInString(s)
 	return unicode.IsSpace(r)
 }

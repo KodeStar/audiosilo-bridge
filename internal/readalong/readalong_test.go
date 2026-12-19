@@ -381,6 +381,40 @@ func TestBookWordsSplicesPatches(t *testing.T) {
 	}
 }
 
+// A word a patch's end cuts in two loses its rest as well: past the patch it would be
+// joined to the patch's last word. Only a piece that goes on with a dropped one goes.
+func TestBookWordsDropsTheRestOfACutWord(t *testing.T) {
+	tl, err := Compose(StyleFiles, []ManifestChapter{{Chapter: 1, FilePath: "a"}}, []AudioFile{{"a", 60}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := []Patch{{File: 0, Start: 0, End: 10, Words: []Word{{" the", 8, 8.4}, {" preacher", 8.5, 10.2}}}}
+	for _, tc := range []struct {
+		name  string
+		words []Word
+		want  string
+	}{
+		{"its pieces and its comma", []Word{{" pre", 9.6, 9.9}, {"ach", 10, 10.1}, {"er", 10.1, 10.2}, {",", 10.2, 10.2}, {" said", 10.4, 10.7}, {"ing", 10.7, 10.9}},
+			" the preacher saiding"},
+		{"the next word", []Word{{" he", 9.6, 9.9}, {" said", 10.1, 10.4}}, " the preacher said"},
+		{"a piece after a pause", []Word{{" he", 9.6, 9.9}, {"said", 11.9, 12.2}, {" so", 12.3, 12.5}}, " the preachersaid so"},
+		{"a space of its own", []Word{{" ", 9.8, 9.9}, {"said", 10.1, 10.4}}, " the preachersaid"},
+		{"a piece after a kept word", []Word{{" he", 8, 8.2}, {" s", 10.1, 10.2}, {"aid", 10.2, 10.4}}, " the preacher said"},
+		// Words of their own with no space before them: a transcript that marks none,
+		// and a script written without any.
+		{"no spaces marked", []Word{{"he", 9.6, 9.9}, {"said", 10.1, 10.4}}, " the preachersaid"},
+		{"Japanese", []Word{{" 私", 9.6, 9.9}, {"は", 10.1, 10.2}, {"行く", 10.2, 10.4}}, " the preacherは行く"},
+	} {
+		var b strings.Builder
+		for _, w := range tl.BookWords(map[int][]Word{1: tc.words}, patch) {
+			b.WriteString(w.W)
+		}
+		if b.String() != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, b.String(), tc.want)
+		}
+	}
+}
+
 func TestHealWindows(t *testing.T) {
 	tl, err := Compose(StyleFiles, []ManifestChapter{{Chapter: 1, FilePath: "a"}, {Chapter: 2, FilePath: "b"}},
 		[]AudioFile{{"a", 100}, {"b", 100}})
