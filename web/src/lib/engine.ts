@@ -44,6 +44,6 @@ export function budgetPercent(e: Engine): number | null {
 
 // retentionText words the transcript retention.
 export function retentionText(days: number): string {
-  if (days <= 0) return 'Deleted as soon as the job ends';
+  if (days <= 0) return 'Deleted when the job ends, or a read-along that still needs them';
   return `Kept ${days === 1 ? '1 day' : `${days} days`} after the job ends, then deleted`;
 }

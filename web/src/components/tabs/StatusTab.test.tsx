@@ -194,7 +194,9 @@ describe('StatusTab', () => {
       'aria-valuenow',
       '40',
     );
-    expect(within(card).getByText('Deleted as soon as the job ends')).toBeInTheDocument();
+    expect(
+      within(card).getByText('Deleted when the job ends, or a read-along that still needs them'),
+    ).toBeInTheDocument();
     expect(
       within(card).getByText(
         /monthly budget is set on the Settings tab, where a change applies straight away/,
