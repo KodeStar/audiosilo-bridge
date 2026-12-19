@@ -534,14 +534,7 @@ func TestReadChapterTranscriptRebuildsOnlyBadContent(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// A folder in its place: the open works and the read fails, as root too.
-		moved := jsonPath + ".moved"
-		if err := os.Rename(jsonPath, moved); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Mkdir(jsonPath, 0o750); err != nil {
-			t.Fatal(err)
-		}
+		heal := blockRead(t, jsonPath)
 		_, _, err = exe.readChapterTranscript(t.Context(), r, "qa_sweep", work, 2)
 		if err == nil || !strings.Contains(err.Error(), "qa_sweep: read chapter 2 transcript") || strings.Contains(err.Error(), "raw layer") {
 			t.Fatalf("err = %v, want the failed read alone", err)
@@ -549,12 +542,7 @@ func TestReadChapterTranscriptRebuildsOnlyBadContent(t *testing.T) {
 		if _, err := os.Stat(jsonPath + unreadableSuffix); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("set aside for a failed read: %v", err)
 		}
-		if err := os.Remove(jsonPath); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Rename(moved, jsonPath); err != nil {
-			t.Fatal(err)
-		}
+		heal()
 		if tr, _, err := exe.readChapterTranscript(t.Context(), r, "qa_sweep", work, 2); err != nil || transcript.PlainText(tr) != "THE REPAIRED" {
 			t.Fatalf("the next read: %q, %v", transcript.PlainText(tr), err)
 		}

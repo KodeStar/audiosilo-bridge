@@ -36,7 +36,8 @@ func onReadWait(t *testing.T, f func(ctx context.Context, d time.Duration) error
 }
 
 // blockRead makes reads of path fail, as root too, with a link to a folder in its place
-// (the open works, the read doesn't; the stages skip a folder), until the returned func puts the file back.
+// (the open works, the read doesn't; the stages skip a folder), until the returned func
+// puts the file back.
 func blockRead(t *testing.T, path string) (heal func()) {
 	t.Helper()
 	aside := filepath.Join(t.TempDir(), "aside")
@@ -202,29 +203,23 @@ func TestChapterReadIsTriedAgain(t *testing.T) {
 func TestChapterReadAnswersAreNotTriedAgain(t *testing.T) {
 	waits := onReadWait(t, func(context.Context, time.Duration) error { return nil })
 	work := t.TempDir()
-	reads := 0
-	for _, want := range []error{os.ErrNotExist, transcript.ErrMalformed} {
-		if want == transcript.ErrMalformed { //nolint:errorlint // the table's own value
-			p := filepath.Join(work, transcript.JSONDir, transcript.JSONName(1))
-			if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(p, []byte("{not json"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := readTranscript(t.Context(), work, 1); !errors.Is(err, want) {
-			t.Errorf("read: %v, want %v", err, want)
-		}
-		_, err := retryRead(t.Context(), func() (int, error) { reads++; return 0, want })
-		if !errors.Is(err, want) {
-			t.Errorf("retryRead: %v, want %v", err, want)
-		}
+	if _, err := readTranscript(t.Context(), work, 1); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a missing transcript: %v", err)
 	}
 	if _, err := readChapterFile(t.Context(), filepath.Join(work, "none")); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("a missing file: %v", err)
 	}
-	if reads != 2 || *waits != 0 {
-		t.Errorf("%d reads of 2 answers, %d waits", reads, *waits)
+	jsonDir := filepath.Join(work, transcript.JSONDir)
+	if err := os.MkdirAll(jsonDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(jsonDir, transcript.JSONName(1)), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readTranscript(t.Context(), work, 1); !errors.Is(err, transcript.ErrMalformed) {
+		t.Errorf("a malformed transcript: %v", err)
+	}
+	if *waits != 0 {
+		t.Errorf("%d waits, want none", *waits)
 	}
 }
