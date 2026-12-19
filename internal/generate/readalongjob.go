@@ -124,7 +124,7 @@ type ReadalongResult struct {
 func (c *ReadalongJob) Run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (any, error) {
 	h := c.h
 	// However it ends (short of resuming later), the transcripts a retention-0
-	// generate or chapters end left to it go (skipForChain).
+	// end left to it go (skipForChain).
 	defer func() {
 		if job.Path != nil && (ctx.Err() == nil || !jobs.Resumes(ctx)) {
 			h.chainEnded(context.WithoutCancel(ctx), job, *job.Path, rep.Path())

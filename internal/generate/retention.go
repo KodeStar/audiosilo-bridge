@@ -149,7 +149,7 @@ func (h *Handler) skipForChain(job jobs.Job, bookID int64, rel string) {
 			if s, ok := h.skipOf(bookID); !ok || !mine(bookID, s) {
 				return
 			}
-			if !h.readalongClaimed(ctx, job.ServerID(), skip.libraryID, jobs.Job{}, skip.rel) {
+			if !h.readalongClaimed(ctx, job.ServerID(), *job.LibraryID, jobs.Job{}, rel) {
 				h.purgeSkipped(ctx, mine)
 				return
 			}

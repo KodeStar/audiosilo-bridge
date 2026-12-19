@@ -397,18 +397,7 @@ func TestSweepTranscripts(t *testing.T) {
 	now := time.Date(2026, 10, 15, 12, 0, 0, 0, time.UTC)
 	h := New(Options{DB: db, WorkRoot: root, Now: func() time.Time { return now }})
 	mk := func(job int64, name, st, status string, ended time.Time) store.Book {
-		wd := filepath.Join(root, name)
-		mustWrite(t, filepath.Join(wd, "transcripts-raw", "ch001.json"), "x")
-		b, err := db.CreateBook(ctx, store.NewBook{SourcePath: "/lib/" + name, WorkDir: wd, Title: name})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = db.SetBookState(ctx, b.ID, st, status, "", "")
-		_ = db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: job, BookID: &b.ID, LibraryID: 1, RelPath: name})
-		if !ended.IsZero() {
-			_ = db.EndGenerateBook(ctx, store.StopGuard{JobID: job, Attempt: 1}, ended)
-		}
-		return b
+		return endedBook(t, db, root, job, name, st, status, ended)
 	}
 	old := mk(1, "old", "done", "", now.Add(-31*24*time.Hour))
 	recent := mk(2, "recent", "done", "", now.Add(-time.Hour))
@@ -452,16 +441,7 @@ func TestPurgeEndedIsTheJobsBookOnly(t *testing.T) {
 	root := t.TempDir()
 	h := New(Options{DB: db, WorkRoot: root})
 	mk := func(job int64, name, st string) store.Book {
-		wd := filepath.Join(root, name)
-		mustWrite(t, filepath.Join(wd, "transcripts-raw", "ch001.json"), "x")
-		b, err := db.CreateBook(ctx, store.NewBook{SourcePath: "/lib/" + name, WorkDir: wd, Title: name})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = db.SetBookState(ctx, b.ID, st, "", "", "")
-		_ = db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: job, BookID: &b.ID, LibraryID: 1, RelPath: name})
-		_ = db.EndGenerateBook(ctx, store.StopGuard{JobID: job, Attempt: 1}, time.Now().Add(-time.Hour))
-		return b
+		return endedBook(t, db, root, job, name, st, "", time.Now().Add(-time.Hour))
 	}
 	own := mk(1, "own", "done")
 	other := mk(2, "other", "done")
@@ -481,8 +461,32 @@ func TestPurgeEndedIsTheJobsBookOnly(t *testing.T) {
 	}
 }
 
-// sweepBooks is a retention-0 handler over an empty store, and mk: a done engine book
-// with a transcript on disk, mapped to job (open with no ended).
+// endedBook is an engine book at st (with status) with a transcript on disk under
+// root, mapped to job, which ended at ended (still open when zero).
+func endedBook(t *testing.T, db *store.DB, root string, job int64, name, st, status string, ended time.Time) store.Book {
+	t.Helper()
+	ctx := context.Background()
+	wd := filepath.Join(root, name)
+	mustWrite(t, filepath.Join(wd, "transcripts-raw", "ch001.json"), "x")
+	b, err := db.CreateBook(ctx, store.NewBook{SourcePath: "/lib/" + name, WorkDir: wd, Title: name})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.SetBookState(ctx, b.ID, st, status, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: job, BookID: &b.ID, LibraryID: 1, RelPath: name}); err != nil {
+		t.Fatal(err)
+	}
+	if !ended.IsZero() {
+		if err := db.EndGenerateBook(ctx, store.StopGuard{JobID: job, Attempt: 1}, ended); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b
+}
+
+// sweepBooks is a retention-0 handler over an empty store, and mk: a done endedBook.
 func sweepBooks(t *testing.T, now func() time.Time) (*Handler, *store.DB, func(job int64, name string, ended time.Time) store.Book) {
 	t.Helper()
 	db, err := store.Open(context.Background(), ":memory:")
@@ -490,26 +494,12 @@ func sweepBooks(t *testing.T, now func() time.Time) (*Handler, *store.DB, func(j
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
-	ctx := context.Background()
 	root := t.TempDir()
 	eng := holdEngine{held: map[int64]bool{}}
 	h := New(Options{DB: db, WorkRoot: root, Now: now, Engine: func() Engine { return eng }, Poll: time.Millisecond})
 	return h, db, func(job int64, name string, ended time.Time) store.Book {
 		t.Helper()
-		wd := filepath.Join(root, name)
-		mustWrite(t, filepath.Join(wd, "transcripts-raw", "ch001.json"), "x")
-		b, err := db.CreateBook(ctx, store.NewBook{SourcePath: "/lib/" + name, WorkDir: wd, Title: name})
-		if err != nil {
-			t.Fatal(err)
-		}
-		_ = db.SetBookState(ctx, b.ID, "done", "", "", "")
-		_ = db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: job, BookID: &b.ID, LibraryID: 1, RelPath: name})
-		if !ended.IsZero() {
-			if err := db.EndGenerateBook(ctx, store.StopGuard{JobID: job, Attempt: 1}, ended); err != nil {
-				t.Fatal(err)
-			}
-		}
-		return b
+		return endedBook(t, db, root, job, name, "done", "", ended)
 	}
 }
 

@@ -555,24 +555,10 @@ func TestCapHeld(t *testing.T) {
 // its chained read-along: that job's end, or the skip's wait, purges them.
 func TestSweepLeavesAChainSkippedBook(t *testing.T) {
 	t.Parallel()
-	db, err := store.Open(context.Background(), ":memory:")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = db.Close() })
 	ctx := context.Background()
-	root := t.TempDir()
-	eng := holdEngine{held: map[int64]bool{}}
-	h := New(Options{DB: db, WorkRoot: root, Engine: func() Engine { return eng }, Poll: time.Millisecond})
-	wd := filepath.Join(root, "chained")
-	mustWrite(t, filepath.Join(wd, "transcripts-raw", "ch001.json"), "x")
-	b, err := db.CreateBook(ctx, store.NewBook{SourcePath: "/lib/chained", WorkDir: wd, Title: "chained"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	_ = db.SetBookState(ctx, b.ID, "done", "", "", "")
-	_ = db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: 1, BookID: &b.ID, LibraryID: 1, RelPath: "chained"})
-	_ = db.EndGenerateBook(ctx, store.StopGuard{JobID: 1, Attempt: 1}, time.Now().Add(-time.Hour))
+	h, _, mk := sweepBooks(t, time.Now)
+	b := mk(1, "chained", time.Now().Add(-time.Hour))
+	wd := b.WorkDir
 	h.chainSkips = map[int64]chainSkip{b.ID: {job: jobs.Job{ID: 1, Attempt: 1}, libraryID: 1, rel: "chained"}}
 	if n, err := h.SweepTranscripts(ctx, 0); err != nil || n != 0 || !present(wd) {
 		t.Fatalf("a chain-skipped book: swept %d, %v, present %v", n, err, present(wd))

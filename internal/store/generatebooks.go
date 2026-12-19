@@ -423,6 +423,12 @@ type SweepBook struct {
 	JobState string
 }
 
+// endedBooksSQL is the unswept engine books whose jobs all ended, each once, with when
+// the last did.
+const endedBooksSQL = `(SELECT book_id, MAX(ended_at) AS last FROM generate_books
+		          WHERE book_id IS NOT NULL AND swept_at = ''
+		          GROUP BY book_id HAVING MIN(ended_at) != '') e`
+
 // latestMappingSQL is the server job of engine book e.book_id that ended last.
 const latestMappingSQL = `(SELECT server_job_id FROM generate_books WHERE book_id = e.book_id
 		         ORDER BY ended_at DESC, server_job_id DESC LIMIT 1)`
@@ -435,12 +441,11 @@ func (db *DB) UnsweptGenerateBooks(ctx context.Context, cutoff time.Time) ([]Swe
 	rows, err := db.sql.QueryContext(ctx,
 		`SELECT b.id, b.work_dir, b.kind, b.state, b.status, g.server_id, g.library_id, g.rel_path, e.last,
 		        COALESCE(j.kind, ''), COALESCE(j.state, '')
-		   FROM (SELECT book_id, MAX(ended_at) AS last FROM generate_books
-		          WHERE book_id IS NOT NULL AND swept_at = ''
-		          GROUP BY book_id HAVING MIN(ended_at) != '' AND MAX(ended_at) <= ?) e
+		   FROM `+endedBooksSQL+`
 		   JOIN books b ON b.id = e.book_id
 		   JOIN generate_books g ON g.server_job_id = `+latestMappingSQL+`
 		   LEFT JOIN server_jobs j ON j.id = g.server_job_id AND j.server_id = g.server_id
+		  WHERE e.last <= ?
 		  ORDER BY b.id`, timestamp(cutoff))
 	if err != nil {
 		return nil, err
@@ -487,12 +492,10 @@ func (db *DB) HeldTranscripts(ctx context.Context, serverID string, cutoff time.
 	}
 	rows, err := db.sql.QueryContext(ctx,
 		`SELECT g.library_id, g.rel_path, e.last, b.state, b.status
-		   FROM (SELECT book_id, MAX(ended_at) AS last FROM generate_books
-		          WHERE book_id IS NOT NULL AND swept_at = ''
-		          GROUP BY book_id HAVING MIN(ended_at) != '' AND MAX(ended_at) > ?) e
+		   FROM `+endedBooksSQL+`
 		   JOIN books b ON b.id = e.book_id
 		   JOIN generate_books g ON g.server_job_id = `+latestMappingSQL+`
-		  WHERE b.kind = 'audio' AND g.server_id = ?
+		  WHERE e.last > ? AND b.kind = 'audio' AND g.server_id = ?
 		  ORDER BY g.library_id, g.rel_path`, timestamp(cutoff), serverID)
 	if err != nil {
 		return nil, err

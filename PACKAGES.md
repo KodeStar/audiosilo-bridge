@@ -4722,7 +4722,8 @@ internal/
             store.ErrSettled; a cancel that fails is tried stopTries (3) times, a
             poll apart, then the book is kept local, no_share_job, so a book that
             runs on alone never files),
-            and retention 0 purges its transcripts now; another claim of the job's
+            and retention 0 purges its transcripts now, unless a read-along still needs
+            them (purgeUnlessClaimed, skipForChain); another claim of the job's
             id holding its row (claimMoved: a later attempt running here, or,
             BR-LINK-RULE-2, another server's or pairing's claim of the same id and
             attempt, of a kind that follows an engine book: a podcast.fetch under
