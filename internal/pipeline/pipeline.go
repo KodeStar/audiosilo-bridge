@@ -1112,22 +1112,20 @@ func writeChapterLayers(workDir string, tr transcript.Transcript) error {
 	return nil
 }
 
-// errReadChapter marks sanitizedChapter's failed read of a file that may be whole: the
-// next try may read it.
-var errReadChapter = errors.New("read chapter")
-
 // sanitizedChapter is the transcript sanitize gives a chapter: its raw's (normalizeRaw),
 // or the one it has where the raw isn't complete (cut short or damaged since asr, which
 // leaves none). found is false for a chapter with no transcript whose raw is cut short
 // past normalizing: it is lost, as readChapterTranscript has it, and qa_sweep names it.
-func sanitizedChapter(workDir string, prov asrProvenance, chapter int) (tr transcript.Transcript, found bool, err error) {
-	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
+// A read that keeps failing (retryRead) where the file would have decided is
+// errReadChapter.
+func sanitizedChapter(ctx context.Context, workDir string, prov asrProvenance, chapter int) (tr transcript.Transcript, found bool, err error) {
+	raw, err := readChapterFile(ctx, filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter)))
 	complete := err == nil && transcript.Complete(raw)
 	missing := false
 	if !complete {
-		tr, jerr := transcript.ReadNormalized(filepath.Join(workDir, transcript.JSONDir), chapter)
+		tr, jerr := readTranscript(ctx, workDir, chapter)
 		if jerr == nil {
-			if tr.FromIncompleteRaw && err != nil && !errors.Is(err, os.ErrNotExist) {
+			if tr.FromIncompleteRaw && readFailed(err) {
 				// The whole raw may be back behind a read that failed: never settled
 				// for part of the text on that.
 				return transcript.Transcript{}, true, fmt.Errorf("%w %d: %w", errReadChapter, chapter, err)
@@ -1135,11 +1133,14 @@ func sanitizedChapter(workDir string, prov asrProvenance, chapter int) (tr trans
 			return tr, true, nil
 		}
 		missing = errors.Is(jerr, os.ErrNotExist)
-		if !missing && !errors.Is(jerr, transcript.ErrMalformed) {
+		if readFailed(jerr) {
 			// A transcript the disk wouldn't hand over may be whole: never written
 			// over with what is left of the raw.
 			return transcript.Transcript{}, true, fmt.Errorf("%w %d transcript: %w", errReadChapter, chapter, jerr)
 		}
+	}
+	if readFailed(err) {
+		return transcript.Transcript{}, true, fmt.Errorf("%w %d: %w", errReadChapter, chapter, err)
 	}
 	if err != nil {
 		return transcript.Transcript{}, true, fmt.Errorf("read chapter %d: %w", chapter, err)
@@ -1209,7 +1210,7 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		tr, found, err := sanitizedChapter(book.WorkDir, prov, chNum)
+		tr, found, err := sanitizedChapter(ctx, book.WorkDir, prov, chNum)
 		if err != nil {
 			return scheduler.StageResult{}, fmt.Errorf("sanitize: %w", err)
 		}
@@ -1297,7 +1298,7 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		_, found, err := e.readChapterTranscript(r, "qa_sweep", book.WorkDir, ch)
+		_, found, err := e.readChapterTranscript(ctx, r, "qa_sweep", book.WorkDir, ch)
 		if err != nil {
 			return scheduler.StageResult{}, err
 		}
@@ -1321,7 +1322,7 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 		// (readChapterTranscript, as the repair and aligning stages do) and the sweep
 		// runs once more; one the raw can't rebuild fails naming both.
 		for _, ch := range manifest.Chapters {
-			if _, _, rerr := e.readChapterTranscript(r, "qa_sweep", book.WorkDir, ch.Chapter); rerr != nil {
+			if _, _, rerr := e.readChapterTranscript(ctx, r, "qa_sweep", book.WorkDir, ch.Chapter); rerr != nil {
 				return scheduler.StageResult{}, rerr
 			}
 		}

@@ -1353,8 +1353,12 @@ internal/
             raw through sanitize's own
             normalizeRaw + writeChapterLayers (the text, then the JSON, so a rebuild
             stopped between them runs again), with a note naming the chapter in the
-            book's log; any other read error (EIO, a permission, too many open files)
-            fails the stage for a retry, the file maybe whole (sanitizedChapter too).
+            book's log. Any other read error (EIO, a permission, too many open files) is
+            tried 3 times, a second apart (retryRead, chapterread.go: every such read here,
+            in sanitizing, in an adoption's resume and in Generate's restore; a missing or
+            malformed file is an answer, never read again), then fails the stage, the file
+            maybe whole. Nothing runs a failed stage again by itself: the job following the
+            book ends with it, and at retention 0 its transcripts go.
             A malformed file is kept aside as chNNN.json.unreadable first (a hard link
             or else a copy, never moved, so no crash leaves the chapter missing). Missing with no complete raw is
             judged as empty (clipChapter fails, readalong_aligning skips the chapter);
@@ -1365,7 +1369,7 @@ internal/
             readChapterTranscript, then one more sweep): a continued run reaches it
             without sanitizing. A raw that isn't complete never replaces the
             transcript its chapter has (sanitizedChapter); behind a transcript marked
-            partial, a raw whose read fails is an error (errReadChapter) in sanitizing,
+            partial, a raw whose read keeps failing is an error (errReadChapter) in sanitizing,
             aligning and Generate's restore: the whole text may be back. When sanitizing can only
             use an incomplete raw, it marks the normalized transcript
             from_incomplete_raw. For an older unmarked adoption, QA and alignment

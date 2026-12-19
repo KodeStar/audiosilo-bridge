@@ -257,7 +257,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		tr, found, err := e.readChapterTranscript(r, "readalong_aligning", book.WorkDir, c.Chapter)
+		tr, found, err := e.readChapterTranscript(ctx, r, "readalong_aligning", book.WorkDir, c.Chapter)
 		if err != nil {
 			return scheduler.StageResult{}, err
 		}
@@ -265,7 +265,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		// read-along flow makes those again, so one that has them aligns as it is
 		// and is named in the warning (Generate's restore drops and rebuilds them).
 		if found && tr.FromIncompleteRaw && !hasChapterDerived(book.WorkDir, c.Chapter) {
-			tr, err = restorePartialChapter(book.WorkDir, prov, c.Chapter, tr)
+			tr, err = restorePartialChapter(ctx, book.WorkDir, prov, c.Chapter, tr)
 			if errors.Is(err, errReadChapter) {
 				return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: restore a partial transcript: %w", err)
 			}

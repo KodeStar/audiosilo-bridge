@@ -371,7 +371,7 @@ func TestRetranscribeRebuildsUnreadableOriginalFromRaw(t *testing.T) {
 		if unreadable {
 			jsonPath = seedUnreadableJSON(t, work, 2)
 		} else {
-			tr, _, err := sanitizedChapter(work, readASRProvenance(work), 2)
+			tr, _, err := sanitizedChapter(t.Context(), work, readASRProvenance(work), 2)
 			if err == nil {
 				err = writeChapterLayers(work, tr)
 			}
@@ -451,7 +451,7 @@ func TestRebuiltOriginalMatchesSanitize(t *testing.T) {
 	if err := os.Remove(textPath); err != nil {
 		t.Fatal(err)
 	}
-	tr, found, err := exe.readChapterTranscript(scheduler.StageReport{}, "retranscribing", work, 2)
+	tr, found, err := exe.readChapterTranscript(t.Context(), scheduler.StageReport{}, "retranscribing", work, 2)
 	if err != nil || !found {
 		t.Fatalf("readChapterTranscript = found %v, %v", found, err)
 	}
@@ -484,7 +484,7 @@ func TestRebuildCopiesAsideWithoutHardLinks(t *testing.T) {
 	seedRaw(t, work, 2, rawChapter(" ORIGINAL KEEP ME", 1))
 	jsonPath := seedUnreadableJSON(t, work, 2)
 	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: ASRSetup{}, Fallback: scheduler.NewStubExecutor(0, 0)})
-	tr, found, err := exe.readChapterTranscript(scheduler.StageReport{}, "retranscribing", work, 2)
+	tr, found, err := exe.readChapterTranscript(t.Context(), scheduler.StageReport{}, "retranscribing", work, 2)
 	if err != nil || !found || !strings.Contains(transcript.PlainText(tr), "ORIGINAL KEEP ME") {
 		t.Fatalf("readChapterTranscript = %q, found %v, %v", transcript.PlainText(tr), found, err)
 	}
@@ -504,7 +504,7 @@ func TestRebuildCopiesAsideWithoutHardLinks(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(aside, "x"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := exe.readChapterTranscript(scheduler.StageReport{}, "retranscribing", work, 2); err == nil || !strings.Contains(err.Error(), "aside") {
+	if _, _, err := exe.readChapterTranscript(t.Context(), scheduler.StageReport{}, "retranscribing", work, 2); err == nil || !strings.Contains(err.Error(), "aside") {
 		t.Fatalf("err = %v, want the refused keep-aside named", err)
 	}
 	if b, err := os.ReadFile(jsonPath); err != nil || string(b) != "{not json" {
@@ -542,7 +542,7 @@ func TestReadChapterTranscriptRebuildsOnlyBadContent(t *testing.T) {
 		if err := os.Mkdir(jsonPath, 0o750); err != nil {
 			t.Fatal(err)
 		}
-		_, _, err = exe.readChapterTranscript(r, "qa_sweep", work, 2)
+		_, _, err = exe.readChapterTranscript(t.Context(), r, "qa_sweep", work, 2)
 		if err == nil || !strings.Contains(err.Error(), "qa_sweep: read chapter 2 transcript") || strings.Contains(err.Error(), "raw layer") {
 			t.Fatalf("err = %v, want the failed read alone", err)
 		}
@@ -555,7 +555,7 @@ func TestReadChapterTranscriptRebuildsOnlyBadContent(t *testing.T) {
 		if err := os.Rename(moved, jsonPath); err != nil {
 			t.Fatal(err)
 		}
-		if tr, _, err := exe.readChapterTranscript(r, "qa_sweep", work, 2); err != nil || transcript.PlainText(tr) != "THE REPAIRED" {
+		if tr, _, err := exe.readChapterTranscript(t.Context(), r, "qa_sweep", work, 2); err != nil || transcript.PlainText(tr) != "THE REPAIRED" {
 			t.Fatalf("the next read: %q, %v", transcript.PlainText(tr), err)
 		}
 		if got, err := os.ReadFile(jsonPath); err != nil || !bytes.Equal(got, whole) || len(*notes) != 0 {
@@ -574,7 +574,7 @@ func TestReadChapterTranscriptRebuildsOnlyBadContent(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			tr, found, err := exe.readChapterTranscript(r, "qa_sweep", work, 2)
+			tr, found, err := exe.readChapterTranscript(t.Context(), r, "qa_sweep", work, 2)
 			if err != nil || !found || transcript.PlainText(tr) != "THE RAW" {
 				t.Fatalf("readChapterTranscript = %q, found %v, %v", transcript.PlainText(tr), found, err)
 			}
@@ -586,7 +586,7 @@ func TestReadChapterTranscriptRebuildsOnlyBadContent(t *testing.T) {
 }
 
 // Sanitizing never writes what is left of a cut-short raw over a transcript the disk
-// won't hand over: the stage fails, to be tried again.
+// won't hand over: the stage fails.
 func TestSanitizeKeepsATranscriptItCannotRead(t *testing.T) {
 	work := t.TempDir()
 	seedRaw(t, work, 2, []byte(`{"language":"en","segments":[{"id":0,"start":0,"end":1,"text":" PARTIAL","words":[]}]}`))
@@ -594,7 +594,7 @@ func TestSanitizeKeepsATranscriptItCannotRead(t *testing.T) {
 	if err := os.MkdirAll(jsonPath, 0o750); err != nil { // a folder: the read fails
 		t.Fatal(err)
 	}
-	_, _, err := sanitizedChapter(work, asrProvenance{}, 2)
+	_, _, err := sanitizedChapter(t.Context(), work, asrProvenance{}, 2)
 	if err == nil || !strings.Contains(err.Error(), "read chapter 2 transcript") {
 		t.Fatalf("err = %v, want the transcript's failed read", err)
 	}

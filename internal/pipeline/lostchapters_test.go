@@ -347,7 +347,7 @@ func TestPartialChapterFailedReadIsAnError(t *testing.T) {
 			if tc.content != "" {
 				return
 			}
-			if _, _, err := sanitizedChapter(work, asrProvenance{}, 1); (err != nil) != tc.wantErr {
+			if _, _, err := sanitizedChapter(t.Context(), work, asrProvenance{}, 1); (err != nil) != tc.wantErr {
 				t.Errorf("sanitizing: %v, want an error %v", err, tc.wantErr)
 			}
 			if tr, err := transcript.ReadNormalized(jsonDir, 1); tc.name != "transcript" && (err != nil || !tr.FromIncompleteRaw) {

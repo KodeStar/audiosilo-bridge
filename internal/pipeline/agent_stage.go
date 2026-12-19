@@ -2461,7 +2461,7 @@ func removeWithExt(dir, ext string) error {
 // (never weighed, so the chapter is left as it was and the repair isn't spent).
 func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageReport, setup ASRSetup, book store.Book, durationSec float64, chapter int) (string, error) {
 	meta := transcript.Meta{Chapter: chapter, Backend: setup.Backend.ID(), Model: setup.Model, Language: setup.Language}
-	if done, err := e.resumeAdopt(book.WorkDir, meta); err != nil {
+	if done, err := e.resumeAdopt(ctx, book.WorkDir, meta); err != nil {
 		return "", err
 	} else if done {
 		return outcomeAdopted, nil
@@ -2469,7 +2469,7 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	// Only a chapter with no transcript and no complete raw is judged against an
 	// empty original (see readChapterTranscript). Read first: one that can't be
 	// rebuilt fails the stage before a cut or a full-chapter decode.
-	origT, _, err := e.readChapterTranscript(r, "retranscribing", book.WorkDir, chapter)
+	origT, _, err := e.readChapterTranscript(ctx, r, "retranscribing", book.WorkDir, chapter)
 	if err != nil {
 		return "", err
 	}
@@ -2585,9 +2585,9 @@ func writeRepairPlan(workDir string, plan *qa.Plan) error {
 // the raw its marker names: the fresh one, or the chapter's own where the fresh one is
 // gone (its decode parameters changed) after it was put in place. It reports whether it
 // did; a marker that names neither is dropped and the chapter judged anew.
-func (e *Executor) resumeAdopt(workDir string, meta transcript.Meta) (bool, error) {
+func (e *Executor) resumeAdopt(ctx context.Context, workDir string, meta transcript.Meta) (bool, error) {
 	marker := adoptMarkerPath(workDir, meta.Chapter)
-	want, err := os.ReadFile(marker) //nolint:gosec // path derives from the book's work dir
+	want, err := readChapterFile(ctx, marker)
 	if errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
@@ -2595,7 +2595,7 @@ func (e *Executor) resumeAdopt(workDir string, meta transcript.Meta) (bool, erro
 		return false, fmt.Errorf("retranscribing: read chapter %d's adoption marker: %w", meta.Chapter, err)
 	}
 	for _, dir := range []string{repair.RetranscribeDir, transcript.RawDir} {
-		raw, err := os.ReadFile(filepath.Join(workDir, dir, transcript.RawName(meta.Chapter))) //nolint:gosec // as above
+		raw, err := readChapterFile(ctx, filepath.Join(workDir, dir, transcript.RawName(meta.Chapter)))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -2670,21 +2670,20 @@ var errIncompleteClip = errors.New("incomplete clip transcript")
 // (transcript.ErrMalformed), is rebuilt from the chapter's immutable raw layer the way
 // sanitize derives it, with a note in the book's log; a malformed file is kept aside as
 // chNNN.json.unreadable (a hard link, a copy where links aren't supported). A read that
-// fails any other way (the disk, a permission, too many open files) fails the stage, to
-// be tried again: the file may be whole. found is false only when there is no transcript
-// and no complete raw (the caller decides what that means); otherwise a raw that can't
-// be read or normalized, or is incomplete, fails and nothing is written.
-func (e *Executor) readChapterTranscript(r scheduler.StageReport, stage, workDir string, chapter int) (tr transcript.Transcript, found bool, err error) {
-	jsonDir := filepath.Join(workDir, transcript.JSONDir)
-	tr, oerr := transcript.ReadNormalized(jsonDir, chapter)
+// keeps failing any other way (retryRead) fails the stage: the file may be whole. found
+// is false only when there is no transcript and no complete raw (the caller decides what
+// that means); otherwise a raw that can't be read or normalized, or is incomplete, fails
+// and nothing is written.
+func (e *Executor) readChapterTranscript(ctx context.Context, r scheduler.StageReport, stage, workDir string, chapter int) (tr transcript.Transcript, found bool, err error) {
+	tr, oerr := readTranscript(ctx, workDir, chapter)
 	if oerr == nil {
 		return tr, true, nil
 	}
-	missing := errors.Is(oerr, os.ErrNotExist)
-	if !missing && !errors.Is(oerr, transcript.ErrMalformed) {
+	if readFailed(oerr) {
 		return transcript.Transcript{}, true, fmt.Errorf("%s: read chapter %d transcript: %w", stage, chapter, oerr)
 	}
-	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
+	missing := errors.Is(oerr, os.ErrNotExist)
+	raw, err := readChapterFile(ctx, filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter)))
 	complete := err == nil && transcript.Complete(raw)
 	if missing && !complete && (err == nil || errors.Is(err, os.ErrNotExist)) {
 		return transcript.Transcript{}, false, nil
@@ -2710,7 +2709,7 @@ func (e *Executor) readChapterTranscript(r scheduler.StageReport, stage, workDir
 		// Kept aside by a hard link (a copy where links aren't supported), never moved:
 		// writeChapterLayers replaces chNNN.json atomically, so no crash or failed write
 		// leaves the chapter with no transcript.
-		jsonPath := filepath.Join(jsonDir, transcript.JSONName(chapter))
+		jsonPath := filepath.Join(workDir, transcript.JSONDir, transcript.JSONName(chapter))
 		aside := jsonPath + unreadableSuffix
 		_ = os.Remove(aside)
 		if lerr := linkAside(jsonPath, aside); lerr != nil {
@@ -2788,7 +2787,7 @@ func (e *Executor) clipChapter(ctx context.Context, r scheduler.StageReport, set
 	if versionCurrent && tailClipAlreadyDone(book.WorkDir, chapter, verdicts) {
 		return repair.ClipResult{Chapter: chapter, Spliced: true}, nil // a prior run already spliced this chapter
 	}
-	origT, found, err := e.readChapterTranscript(r, "retranscribing", book.WorkDir, chapter)
+	origT, found, err := e.readChapterTranscript(ctx, r, "retranscribing", book.WorkDir, chapter)
 	if err == nil && !found {
 		err = fmt.Errorf("retranscribing: read chapter %d transcript: %s: %w", chapter, transcript.JSONName(chapter), os.ErrNotExist)
 	}
@@ -2880,7 +2879,7 @@ func (e *Executor) clipSource(ctx context.Context, r scheduler.StageReport, book
 // chapter, which clipChapter fails on.
 func (e *Executor) clipEnd(ctx context.Context, r scheduler.StageReport, book store.Book, entry qa.PlanEntry) (float64, error) {
 	chapter := entry.Chapter
-	origT, found, err := e.readChapterTranscript(r, "retranscribing", book.WorkDir, chapter)
+	origT, found, err := e.readChapterTranscript(ctx, r, "retranscribing", book.WorkDir, chapter)
 	if err != nil || !found {
 		return 0, err
 	}

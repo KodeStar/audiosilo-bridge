@@ -162,21 +162,21 @@ func settingDiffers(recorded, want string) bool {
 // RestorePartialTranscripts lets Generate recover a read-along's marked chapters
 // before QA, dropping their repaired and corrected text (the QA rounds find any
 // loop again). The sweep handles missing and malformed transcripts itself; a read that
-// fails any other way is an error, the chapter maybe one to restore.
+// keeps failing any other way (retryRead) is an error, the chapter maybe one to restore.
 func RestorePartialTranscripts(ctx context.Context, workDir string, m audio.Manifest) error {
 	prov := readASRProvenance(workDir)
 	for _, c := range m.Chapters {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		tr, err := transcript.ReadNormalized(filepath.Join(workDir, transcript.JSONDir), c.Chapter)
-		if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, transcript.ErrMalformed) {
+		tr, err := readTranscript(ctx, workDir, c.Chapter)
+		if readFailed(err) {
 			return fmt.Errorf("read chapter %d transcript: %w", c.Chapter, err)
 		}
 		if err != nil || !tr.FromIncompleteRaw {
 			continue
 		}
-		if _, err := restorePartialChapter(workDir, prov, c.Chapter, tr); err != nil {
+		if _, err := restorePartialChapter(ctx, workDir, prov, c.Chapter, tr); err != nil {
 			return err
 		}
 	}
@@ -184,11 +184,11 @@ func RestorePartialTranscripts(ctx context.Context, workDir string, m audio.Mani
 }
 
 // restorePartialChapter rebuilds the layers of a marked chapter if its full raw
-// is back. Until the JSON is committed, a retry still sees the mark. A failed read is
-// errReadChapter, to be tried again; a raw that was read and can't be used leaves
+// is back. Until the JSON is committed, a retry still sees the mark. A read that
+// keeps failing is errReadChapter; a raw that was read and can't be used leaves
 // the chapter as it is.
-func restorePartialChapter(workDir string, prov asrProvenance, chapter int, tr transcript.Transcript) (transcript.Transcript, error) {
-	full, found, err := sanitizedChapter(workDir, prov, chapter)
+func restorePartialChapter(ctx context.Context, workDir string, prov asrProvenance, chapter int, tr transcript.Transcript) (transcript.Transcript, error) {
+	full, found, err := sanitizedChapter(ctx, workDir, prov, chapter)
 	if errors.Is(err, errReadChapter) {
 		return tr, err
 	}
