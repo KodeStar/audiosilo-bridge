@@ -321,7 +321,7 @@ func adaptWhisperCpp(sanitized []byte, meta Meta) (Transcript, error) {
 		words := make([]Word, 0, len(s.Tokens))
 		for _, tk := range s.Tokens {
 			if isSpecialToken(tk.Text) {
-				continue // whisper.cpp emits [_BEG_]/timestamp control tokens; skip them
+				continue // whisper.cpp emits [_BEG_]/timestamp/end-of-text control tokens; skip them
 			}
 			words = append(words, Word{
 				W:     tk.Text,
@@ -349,9 +349,11 @@ func adaptWhisperCpp(sanitized []byte, meta Meta) (Transcript, error) {
 }
 
 // isSpecialToken reports whether a whisper.cpp token is a control/special token
-// (e.g. "[_BEG_]", "[_TT_123]") rather than spoken text.
+// (e.g. "[_BEG_]", "[_TT_123]", and the "<|endoftext|>" that ends a window closed
+// with no timestamp) rather than spoken text.
 func isSpecialToken(text string) bool {
-	return strings.HasPrefix(strings.TrimSpace(text), "[_")
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "[_") || strings.HasPrefix(text, "<|") && strings.HasSuffix(text, "|>")
 }
 
 func msToSec(ms int) float64 { return float64(ms) / 1000.0 }

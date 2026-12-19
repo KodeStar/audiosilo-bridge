@@ -152,6 +152,33 @@ func TestNormalizeWhisperCppFixture(t *testing.T) {
 	}
 }
 
+// whisper.cpp 1.9.1's tokens for a last window it ended with no timestamp: the
+// end-of-text token is in the tokens and never in the segment's text, so it is no
+// word (the narration's text and the alignment are made from the words).
+func TestNormalizeWhisperCppEndOfText(t *testing.T) {
+	raw := []byte(`{"result":{"language":"en"},"transcription":[{"offsets":{"from":0,"to":900},"text":" don't care.","tokens":[
+		{"text":"[_BEG_]","offsets":{"from":0,"to":0}},{"text":" don","offsets":{"from":0,"to":200}},
+		{"text":"'t","offsets":{"from":200,"to":300}},{"text":" care","offsets":{"from":300,"to":800}},
+		{"text":".","offsets":{"from":800,"to":900}},{"text":"<|endoftext|>","offsets":{"from":900,"to":900}}]}]}`)
+	tr, err := Normalize(raw, Meta{Chapter: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, w := range tr.Segments[0].Words {
+		got = append(got, w.W)
+	}
+	if strings.Join(got, "|") != " don|'t| care|." {
+		t.Fatalf("words %q", got)
+	}
+	// Spoken text is never a control token.
+	for _, text := range []string{" <", "|", " [laughs]", " |>"} {
+		if isSpecialToken(text) {
+			t.Errorf("%q taken for a control token", text)
+		}
+	}
+}
+
 func TestCompleteRejectsMalformed(t *testing.T) {
 	cases := map[string][]byte{
 		"truncated":      []byte(`{"text": " partial", "segm`),
