@@ -358,11 +358,14 @@ internal/
             the Bridge's engine runs every Job through workers.Router.
   transcript/ the normalized transcript contract (audiosilo-transcript/v1) + Sanitize
             (NaN/Infinity->null, string-aware) + format-detecting adapters (openai-whisper
-            /mlx AND whisper.cpp -ojf) + Complete (resume/skip test, ports
+            /mlx AND whisper.cpp -ojf; its special tokens, [_..._] and <|...|>, are no
+            words) + Complete (resume/skip test, ports
             transcript_is_complete) + writers (transcripts-json/ normalized,
             transcripts-text/ concatenated text). NEVER writes transcripts-raw/.
             The optional from_incomplete_raw (bridge#165) marks a transcript sanitizing
             derived from an incomplete raw; a document without it still reads.
+            ReadNormalized's ErrMalformed is a file that was read and holds no transcript
+            (a rebuild may replace it), never a read that failed.
             Phase 1d: EncodeOpenAI, the openai adapter's inverse through its own
             types (round-trip tested): chapter_detecting renders its re-timed raws
             with it (the pipeline writes them, not this package).
@@ -5058,8 +5061,9 @@ internal/
             coverage (the report's body_coverage, else the map's text coverage) it
             fails ("the ebook and the narration don't match: N% lined
             up", words the server's console matches; the report's lost-chapter
-            warning, when present, is the failed job's result {warning}, shown on
-            the Jobs tab), an ebook whose sha256 now differs from the map's fails ("the ebook
+            warning, when present, is in the failed job's result {warning}, shown on
+            the Jobs tab, with from_narration: true for a narration read-along, warning or
+            not), an ebook whose sha256 now differs from the map's fails ("the ebook
             changed while aligning; run it again"), else readalong.json
             (<stem>.readalong.json) is saved where the book is now (save:
             book_not_writable park until it can), bridge.json untouched, then

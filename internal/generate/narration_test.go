@@ -157,6 +157,32 @@ func TestReadalongFromNarrationRefusals(t *testing.T) {
 	}
 }
 
+// A narration read-along under the coverage floor says in its result that the ebook
+// was one made from the narration, with any warning: the error's words are fixed (the
+// server's console matches them), and blame an ebook the book doesn't have.
+func TestReadalongFromNarrationPoorMatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ report, result string }{
+		{`{}`, `{"from_narration":true}`},
+		{`{"warning":"lost chapter 2"}`, `{"warning":"lost chapter 2","from_narration":true}`},
+	} {
+		hr := narrationHarness(t)
+		hr.exec.alignCoverage = 0.31
+		hr.exec.afterAlign = func(b store.Book) { mustWrite(t, filepath.Join(b.WorkDir, readalong.ReportPath), tc.report) }
+		stop := hr.runner(hr.h, hr.h.ReadalongJob())
+		hr.srv.addKind(312, ReadalongKind, "Author/Book", `{}`)
+		hr.failedWith(312, "31%")
+		stop()
+		const want = "the ebook and the narration don't match: 31% lined up"
+		if _, final := hr.srv.final(312); *final.Error != want || string(final.Result) != tc.result {
+			t.Errorf("refusal = %q, result %s, want %q, %s", *final.Error, final.Result, want, tc.result)
+		}
+		if _, err := os.Stat(filepath.Join(hr.root, "Author", "Book", AttachDir)); err == nil {
+			t.Error("a poor match wrote into the book")
+		}
+	}
+}
+
 // A real ebook that comes while the save waits in a book_not_writable park still
 // ends the job writing nothing once the folder can be written.
 func TestReadalongFromNarrationRealEbookDuringAPark(t *testing.T) {

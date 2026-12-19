@@ -67,10 +67,13 @@ func errNoMatch(coverage float64) error {
 	return describeFailure(fmt.Sprintf("the ebook and the narration don't match: %d%% lined up", int(math.Floor(100*coverage+1e-9))))
 }
 
-// readalongRefusal is a refused read-along job's result when chapters lost text:
-// the warning naming them, shown on the Bridge's Jobs tab beside the error.
+// readalongRefusal is the result of a read-along job refused by errNoMatch: the
+// warning naming the chapters that lost text, shown on the Bridge's Jobs tab beside
+// the error, and whether the ebook was one made from the narration, so a console can
+// say what its fixed words can't (no ebook to blame). Nothing to tell is no result.
 type readalongRefusal struct {
-	Warning string `json:"warning"`
+	Warning       string `json:"warning,omitempty"`
+	FromNarration bool   `json:"from_narration,omitempty"`
 }
 
 // ReadalongJob runs readalong.align. It shares the generate handler's parts: the
@@ -635,20 +638,20 @@ func (h *Handler) finishReadalong(ctx context.Context, r *run, b store.Book) (an
 	if rep.BodyCoverage != nil {
 		decide = *rep.BodyCoverage
 	}
+	req, reqErr := pipeline.ReadReadalongRequest(b.WorkDir)
+	narrated := reqErr == nil && req.Narration != nil
 	if decide < minReadalongCoverage {
-		if rep.Warning != "" {
-			return readalongRefusal{Warning: rep.Warning}, errNoMatch(decide)
+		if rep.Warning != "" || narrated {
+			return readalongRefusal{Warning: rep.Warning, FromNarration: narrated}, errNoMatch(decide)
 		}
 		return nil, errNoMatch(decide)
 	}
 	if len(raw) > readalong.MaxMapBytes {
 		return nil, readalong.ErrMapTooBig
 	}
-	req, err := pipeline.ReadReadalongRequest(b.WorkDir)
-	if err != nil {
-		return nil, fmt.Errorf("the engine kept no read-along request for the book: %w", err)
+	if reqErr != nil {
+		return nil, fmt.Errorf("the engine kept no read-along request for the book: %w", reqErr)
 	}
-	narrated := req.Narration != nil
 	var epub []byte
 	var still func(context.Context) error
 	if narrated {
