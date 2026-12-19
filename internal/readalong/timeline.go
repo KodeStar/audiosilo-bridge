@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/kodestar/audiosilo-bridge/internal/narration"
 )
@@ -145,8 +146,8 @@ type Patch struct {
 
 // BookWords lays the chapters' words (chapter-relative, by chapter number) on the
 // whole-book timeline, file by file: a patch's window replaces the words that
-// start inside it, with the rest of one it cuts in two (wordTail), and each file's
-// words are sorted by start.
+// start inside it, with the rest of one it cuts in two (wordTail; never a word a dash
+// joins to it), and each file's words are sorted by start.
 func (tl Timeline) BookWords(words map[int][]Word, patches []Patch) []Word {
 	var out []Word
 	for f := range tl.Files {
@@ -169,6 +170,9 @@ func (tl Timeline) BookWords(words map[int][]Word, patches []Patch) []Word {
 				if inPatch(own, inFile) || spaced && wordTail(dropped, w) {
 					dropped = w
 					continue
+				}
+				if spaced && afterDash(dropped, w) {
+					w.W = " " + w.W // its dash went with the patch: never joined to the patch's last word
 				}
 				dropped = Word{}
 				fileWords = append(fileWords, Word{W: w.W, Start: base + inFile, End: base + c.Start + w.End})
@@ -198,12 +202,28 @@ func (tl Timeline) BookWords(words map[int][]Word, patches []Patch) []Word {
 // pieces into words (narration.Continues): past the end of a patch it would be joined
 // to the patch's last word. Never after a piece of whitespace alone, or none. In a
 // script written without spaces a piece with none before it is as likely a word of its
-// own, and stays. Only for a chapter whose pieces carry their spaces (some start with
-// one).
+// own, and stays. So does a word a dash joins to the one before it ("-five" after
+// " twenty"): it is spoken on its own, past the patch's audio. Only for a chapter whose
+// pieces carry their spaces (some start with one).
 func wordTail(before, w Word) bool {
 	return strings.TrimSpace(before.W) != "" &&
 		narration.Continues(strings.TrimSpace(w.W), narration.StartsWithSpace(w.W), w.Start-before.End) &&
-		!unspacedScript(before.W) && !unspacedScript(w.W)
+		!unspacedScript(before.W) && !unspacedScript(w.W) &&
+		!startsWithDash(w.W) && !afterDash(before, w)
+}
+
+// startsWithDash reports a piece that starts with a dash or hyphen.
+func startsWithDash(s string) bool {
+	r, _ := utf8.DecodeRuneInString(strings.TrimSpace(s))
+	return unicode.Is(unicode.Pd, r)
+}
+
+// afterDash reports a piece with a letter or digit, no space before it, after one that
+// ends with a dash or hyphen.
+func afterDash(before, w Word) bool {
+	r, _ := utf8.DecodeLastRuneInString(before.W)
+	return unicode.Is(unicode.Pd, r) && !narration.StartsWithSpace(w.W) && !unspacedScript(w.W) &&
+		strings.ContainsFunc(w.W, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 }
 
 // unspacedScript reports text in a script written without spaces between words.

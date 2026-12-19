@@ -401,6 +401,13 @@ func TestBookWordsDropsTheRestOfACutWord(t *testing.T) {
 		{"a piece after a pause", []Word{{" he", 9.6, 9.9}, {"said", 11.9, 12.2}, {" so", 12.3, 12.5}}, " the preachersaid so"},
 		{"a space of its own", []Word{{" ", 9.8, 9.9}, {"said", 10.1, 10.4}}, " the preachersaid"},
 		{"a piece after a kept word", []Word{{" he", 8, 8.2}, {" s", 10.1, 10.2}, {"aid", 10.2, 10.4}}, " the preacher said"},
+		// A dash joins words that are each spoken: the one past the patch is in neither
+		// the patch's audio nor its words, so it stays.
+		{"a hyphenated pair", []Word{{" twenty", 9.6, 9.9}, {"-", 10.1, 10.1}, {"five", 10.1, 10.4}, {" men", 10.5, 10.8}}, " the preacher-five men"},
+		{"a hyphen on its word", []Word{{" twenty", 9.6, 9.9}, {"-five", 10.1, 10.4}}, " the preacher-five"},
+		{"a dash after a cut word", []Word{{" pre", 9.6, 9.9}, {"acher", 10, 10.2}, {"—", 10.2, 10.2}, {"he", 10.3, 10.4}}, " the preacher—he"},
+		{"a dash the patch replaced", []Word{{" said", 9.6, 9.9}, {"—", 9.9, 9.9}, {"he", 10.1, 10.2}, {"ard", 10.2, 10.4}}, " the preacher heard"},
+		{"a quote closed after a dash", []Word{{" said", 9.6, 9.9}, {"—", 9.9, 9.9}, {"”", 10, 10}, {" he", 10.2, 10.4}}, " the preacher he"},
 		// Words of their own with no space before them: a transcript that marks none,
 		// and a script written without any.
 		{"no spaces marked", []Word{{"he", 9.6, 9.9}, {"said", 10.1, 10.4}}, " the preachersaid"},

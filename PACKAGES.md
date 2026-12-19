@@ -462,7 +462,9 @@ internal/
             + the in-file chapter start + the word time, never the manifest's cross-file
             starts; a heal's patch replaces the words starting in its window, with the
             pieces that go on with the last of them by the rule that makes words
-            (wordTail, narration.Continues; not in a script written without spaces)),
+            (wordTail, narration.Continues; not in a script written without spaces, nor
+            a word a dash joins to it, "-five" after " twenty": it is spoken past the
+            window)),
             HealWindows ([prev.end - 0.5, next.start + 0.5] per unaligned run,
             2-600 s; a section's TRAILING run from prev.end - 0.5 for its text at 10
             characters a second + 10 s, never past its chapter's end nor the next
