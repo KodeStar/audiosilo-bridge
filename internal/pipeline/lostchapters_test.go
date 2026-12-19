@@ -304,6 +304,59 @@ func TestQASweepRecognizesLegacyPartial(t *testing.T) {
 	}
 }
 
+// A partial chapter is left partial only where its raw is gone or cut short: a read that
+// fails (a folder in the file's place, as root too) is an error, in Generate's restore
+// and the stages alike, so the next try finds the whole text.
+func TestPartialChapterFailedReadIsAnError(t *testing.T) {
+	partial := transcript.Transcript{Schema: transcript.Schema, Chapter: 1, Segments: []transcript.Segment{{Text: " cut short", End: 1}}, FromIncompleteRaw: true}
+	for _, tc := range []struct {
+		name    string
+		folder  func(work string) string // the path a folder takes
+		content string                   // the transcript's, when not partial's
+		wantErr bool
+	}{
+		{name: "raw", folder: func(w string) string { return filepath.Join(w, transcript.RawDir, transcript.RawName(1)) }, wantErr: true},
+		{name: "transcript", folder: func(w string) string { return filepath.Join(w, transcript.JSONDir, transcript.JSONName(1)) }, wantErr: true},
+		{name: "raw gone"},
+		{name: "transcript malformed", content: "{not json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			book, _ := lostFixture(t, 1)
+			work := book.WorkDir
+			jsonDir := filepath.Join(work, transcript.JSONDir)
+			jsonPath := filepath.Join(jsonDir, transcript.JSONName(1))
+			if err := transcript.WriteNormalized(jsonDir, partial); err != nil {
+				t.Fatal(err)
+			}
+			if tc.content != "" {
+				if err := os.WriteFile(jsonPath, []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.folder != nil {
+				p := tc.folder(work)
+				_ = os.Remove(p)
+				if err := os.MkdirAll(p, 0o750); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := RestorePartialTranscripts(t.Context(), work, audio.Manifest{Chapters: []audio.Chapter{{Chapter: 1}}})
+			if (err != nil) != tc.wantErr {
+				t.Errorf("restore: %v, want an error %v", err, tc.wantErr)
+			}
+			if tc.content != "" {
+				return
+			}
+			if _, _, err := sanitizedChapter(work, asrProvenance{}, 1); (err != nil) != tc.wantErr {
+				t.Errorf("sanitizing: %v, want an error %v", err, tc.wantErr)
+			}
+			if tr, err := transcript.ReadNormalized(jsonDir, 1); tc.name != "transcript" && (err != nil || !tr.FromIncompleteRaw) {
+				t.Errorf("the partial transcript = %+v, %v", tr, err)
+			}
+		})
+	}
+}
+
 // Generate's restore of a partial chapter whose complete raw is back goes on past a
 // removal that leaves nothing a reader takes (a directory at the repaired path), but a
 // stale repaired file that can't be removed keeps the chapter marked partial, so the

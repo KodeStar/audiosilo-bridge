@@ -1364,7 +1364,9 @@ internal/
             every malformed one when qa.Run fails (every manifest chapter through
             readChapterTranscript, then one more sweep): a continued run reaches it
             without sanitizing. A raw that isn't complete never replaces the
-            transcript its chapter has (sanitizedChapter). When sanitizing can only
+            transcript its chapter has (sanitizedChapter); behind a transcript marked
+            partial, a raw whose read fails is an error (errReadChapter) in sanitizing,
+            aligning and Generate's restore: the whole text may be back. When sanitizing can only
             use an incomplete raw, it marks the normalized transcript
             from_incomplete_raw. For an older unmarked adoption, QA and alignment
             check that the incomplete raw reproduces the saved transcript exactly.

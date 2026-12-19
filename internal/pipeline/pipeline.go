@@ -1112,6 +1112,10 @@ func writeChapterLayers(workDir string, tr transcript.Transcript) error {
 	return nil
 }
 
+// errReadChapter marks sanitizedChapter's failed read of a file that may be whole: the
+// next try may read it.
+var errReadChapter = errors.New("read chapter")
+
 // sanitizedChapter is the transcript sanitize gives a chapter: its raw's (normalizeRaw),
 // or the one it has where the raw isn't complete (cut short or damaged since asr, which
 // leaves none). found is false for a chapter with no transcript whose raw is cut short
@@ -1123,13 +1127,18 @@ func sanitizedChapter(workDir string, prov asrProvenance, chapter int) (tr trans
 	if !complete {
 		tr, jerr := transcript.ReadNormalized(filepath.Join(workDir, transcript.JSONDir), chapter)
 		if jerr == nil {
+			if tr.FromIncompleteRaw && err != nil && !errors.Is(err, os.ErrNotExist) {
+				// The whole raw may be back behind a read that failed: never settled
+				// for part of the text on that.
+				return transcript.Transcript{}, true, fmt.Errorf("%w %d: %w", errReadChapter, chapter, err)
+			}
 			return tr, true, nil
 		}
 		missing = errors.Is(jerr, os.ErrNotExist)
 		if !missing && !errors.Is(jerr, transcript.ErrMalformed) {
 			// A transcript the disk wouldn't hand over may be whole: never written
 			// over with what is left of the raw.
-			return transcript.Transcript{}, true, fmt.Errorf("read chapter %d transcript: %w", chapter, jerr)
+			return transcript.Transcript{}, true, fmt.Errorf("%w %d transcript: %w", errReadChapter, chapter, jerr)
 		}
 	}
 	if err != nil {

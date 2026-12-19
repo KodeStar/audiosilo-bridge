@@ -266,6 +266,9 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		// and is named in the warning (Generate's restore drops and rebuilds them).
 		if found && tr.FromIncompleteRaw && !hasChapterDerived(book.WorkDir, c.Chapter) {
 			tr, err = restorePartialChapter(book.WorkDir, prov, c.Chapter, tr)
+			if errors.Is(err, errReadChapter) {
+				return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: restore a partial transcript: %w", err)
+			}
 			if err != nil {
 				e.log.Warn("read-along: could not restore the partial chapter", "chapter", c.Chapter, "err", err)
 			}
