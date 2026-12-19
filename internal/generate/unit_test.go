@@ -481,6 +481,38 @@ func TestPurgeEndedIsTheJobsBookOnly(t *testing.T) {
 	}
 }
 
+// sweepBooks is a retention-0 handler over an empty store, and mk: a done engine book
+// with a transcript on disk, mapped to job (open with no ended).
+func sweepBooks(t *testing.T, now func() time.Time) (*Handler, *store.DB, func(job int64, name string, ended time.Time) store.Book) {
+	t.Helper()
+	db, err := store.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	ctx := context.Background()
+	root := t.TempDir()
+	eng := holdEngine{held: map[int64]bool{}}
+	h := New(Options{DB: db, WorkRoot: root, Now: now, Engine: func() Engine { return eng }, Poll: time.Millisecond})
+	return h, db, func(job int64, name string, ended time.Time) store.Book {
+		t.Helper()
+		wd := filepath.Join(root, name)
+		mustWrite(t, filepath.Join(wd, "transcripts-raw", "ch001.json"), "x")
+		b, err := db.CreateBook(ctx, store.NewBook{SourcePath: "/lib/" + name, WorkDir: wd, Title: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = db.SetBookState(ctx, b.ID, "done", "", "", "")
+		_ = db.PutGenerateBook(ctx, store.GenerateBook{ServerJobID: job, BookID: &b.ID, LibraryID: 1, RelPath: name})
+		if !ended.IsZero() {
+			if err := db.EndGenerateBook(ctx, store.StopGuard{JobID: job, Attempt: 1}, ended); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return b
+	}
+}
+
 // holdEngine is an engine whose holds are refused for the books in held.
 type holdEngine struct {
 	Engine

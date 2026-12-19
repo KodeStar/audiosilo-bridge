@@ -412,7 +412,20 @@ type SweepBook struct {
 	Kind    string
 	State   string
 	Status  string
+	// The latest job's mapping: the server's book, the server and when it ended.
+	ServerID  string
+	LibraryID int64
+	RelPath   string
+	EndedAt   time.Time
+	// JobKind and JobState are that job's as its server_jobs row has them ("" with
+	// the row gone, or another claim's now).
+	JobKind  string
+	JobState string
 }
+
+// latestMappingSQL is the server job of engine book e.book_id that ended last.
+const latestMappingSQL = `(SELECT server_job_id FROM generate_books WHERE book_id = e.book_id
+		         ORDER BY ended_at DESC, server_job_id DESC LIMIT 1)`
 
 // UnsweptGenerateBooks returns the engine books whose jobs all ended, the last at or
 // before cutoff, and whose transcripts weren't swept yet (the retention sweep's work
@@ -420,11 +433,15 @@ type SweepBook struct {
 // mappings: its retention counts from the later job's end, never the chapters job's.
 func (db *DB) UnsweptGenerateBooks(ctx context.Context, cutoff time.Time) ([]SweepBook, error) {
 	rows, err := db.sql.QueryContext(ctx,
-		`SELECT id, work_dir, kind, state, status FROM books WHERE id IN (
-		     SELECT book_id FROM generate_books
-		      WHERE book_id IS NOT NULL AND swept_at = ''
-		      GROUP BY book_id HAVING MIN(ended_at) != '' AND MAX(ended_at) <= ?)
-		 ORDER BY id`, timestamp(cutoff))
+		`SELECT b.id, b.work_dir, b.kind, b.state, b.status, g.server_id, g.library_id, g.rel_path, e.last,
+		        COALESCE(j.kind, ''), COALESCE(j.state, '')
+		   FROM (SELECT book_id, MAX(ended_at) AS last FROM generate_books
+		          WHERE book_id IS NOT NULL AND swept_at = ''
+		          GROUP BY book_id HAVING MIN(ended_at) != '' AND MAX(ended_at) <= ?) e
+		   JOIN books b ON b.id = e.book_id
+		   JOIN generate_books g ON g.server_job_id = `+latestMappingSQL+`
+		   LEFT JOIN server_jobs j ON j.id = g.server_job_id AND j.server_id = g.server_id
+		  ORDER BY b.id`, timestamp(cutoff))
 	if err != nil {
 		return nil, err
 	}
@@ -432,8 +449,13 @@ func (db *DB) UnsweptGenerateBooks(ctx context.Context, cutoff time.Time) ([]Swe
 	var out []SweepBook
 	for rows.Next() {
 		var b SweepBook
-		if err := rows.Scan(&b.ID, &b.WorkDir, &b.Kind, &b.State, &b.Status); err != nil {
+		var ended string
+		if err := rows.Scan(&b.ID, &b.WorkDir, &b.Kind, &b.State, &b.Status, &b.ServerID, &b.LibraryID, &b.RelPath, &ended,
+			&b.JobKind, &b.JobState); err != nil {
 			return nil, err
+		}
+		if b.EndedAt, err = time.Parse(timeLayout, ended); err != nil {
+			return nil, fmt.Errorf("generate_books.ended_at %q: %w", ended, err)
 		}
 		out = append(out, b)
 	}
@@ -469,9 +491,7 @@ func (db *DB) HeldTranscripts(ctx context.Context, serverID string, cutoff time.
 		          WHERE book_id IS NOT NULL AND swept_at = ''
 		          GROUP BY book_id HAVING MIN(ended_at) != '' AND MAX(ended_at) > ?) e
 		   JOIN books b ON b.id = e.book_id
-		   JOIN generate_books g ON g.server_job_id = (
-		        SELECT server_job_id FROM generate_books WHERE book_id = e.book_id
-		         ORDER BY ended_at DESC, server_job_id DESC LIMIT 1)
+		   JOIN generate_books g ON g.server_job_id = `+latestMappingSQL+`
 		  WHERE b.kind = 'audio' AND g.server_id = ?
 		  ORDER BY g.library_id, g.rel_path`, timestamp(cutoff), serverID)
 	if err != nil {

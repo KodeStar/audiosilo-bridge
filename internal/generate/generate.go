@@ -182,9 +182,8 @@ type Handler struct {
 	// mapping.ProbeWritable, each bounded by mapping.LookTimeout.
 	compare func(mount string, files []link.BookFile) ([]mapping.FileCheck, bool, string, error)
 	probe   func(dir string) error
-	// chainSkips are the engine books whose retention-0 purge a done generate or
-	// chapters job left to the chained narration read-along (skipForChain),
-	// guarded by mu; chainWait, a seam (tests), is chainPurgeAfter.
+	// chainSkips are the engine books whose retention-0 purge a job's end left to a
+	// read-along, chained to it or claimed here already (skipForChain), guarded by mu; chainWait, a seam (tests), is chainPurgeAfter.
 	chainSkips map[int64]chainSkip
 	chainWait  time.Duration
 }
@@ -898,12 +897,12 @@ func (h *Handler) end(ctx context.Context, r *run, res any, err error) (any, err
 		endCtx := context.WithoutCancel(ctx)
 		// A done generate or chapters job of a book the server makes a read-along
 		// for from the narration next (Phase 3d's chain) leaves the transcripts to
-		// that job, whose end purges them (or an hour later: skipForChain).
+		// that job, whose end purges them (or chainPurgeAfter later: skipForChain).
 		if h.release(endCtx, r.job, r.bookID, err != nil) {
 			if err == nil && h.readalongFollows(r) {
-				h.skipForChain(r)
+				h.skipForChain(r.job, r.bookID, r.rel)
 			} else {
-				h.purgeAtEnd(endCtx, r.job, r.bookID)
+				h.purgeUnlessClaimed(endCtx, r.job, r.bookID, r.rel)
 			}
 		}
 		h.transcriptsChanged()
@@ -947,7 +946,7 @@ func (h *Handler) Abandon(ctx context.Context, job jobs.Job) {
 	ended := h.release(ctx, job, bookID, true)
 	if engineUp {
 		if ended {
-			h.purgeAtEnd(ctx, job, bookID)
+			h.purgeUnlessClaimed(ctx, job, bookID, m.RelPath)
 		}
 		return
 	}
@@ -963,7 +962,7 @@ func (h *Handler) Abandon(ctx context.Context, job jobs.Job) {
 // cancelled books included): the engine's guarded cancel, which also keeps a dispatch
 // pass that read the book before the store's cancel from starting a stage on it
 // afterwards. The transcripts of a book whose retention is 0 days go only now
-// (purgeAtEnd): with no engine nothing held the book against such a stage. Another
+// (purgeUnlessClaimed): with no engine nothing held the book against such a stage. Another
 // claim of the job's id that follows the book now (a later attempt already running
 // here, which release left the book to, one handed out since, whose attach
 // reopened the job's mapping, or another server's claim of the same id) keeps it,
@@ -977,13 +976,14 @@ func (h *Handler) stopStartedStage(ctx context.Context, job jobs.Job, bookID int
 			return
 		}
 	}
-	if m, err := h.ownMapping(ctx, job); err != nil || m.EndedAt == "" {
+	m, err := h.ownMapping(ctx, job)
+	if err != nil || m.EndedAt == "" {
 		return
 	}
 	if h.stopBook(ctx, stopGuard(job, true), bookID, true) {
 		return
 	}
-	h.purgeAtEnd(ctx, job, bookID)
+	h.purgeUnlessClaimed(ctx, job, bookID, m.RelPath)
 	h.transcriptsChanged()
 }
 
@@ -991,7 +991,7 @@ func (h *Handler) stopStartedStage(ctx context.Context, job jobs.Job, bookID int
 // the book (nothing follows it any more), then the end is recorded (the
 // transcript retention counts from it, and the supervisor leaves a book no job
 // follows alone); the caller then deletes the transcripts of a book whose
-// retention is 0 days (purgeAtEnd), once the engine is up. The stop
+// retention is 0 days (purgeUnlessClaimed), once the engine is up. The stop
 // comes first so a job waiting for this one's end (awaitOpenJobEnd) starts only
 // once the engine's cancel has returned. A stop left to another open job is
 // tried again once this end is recorded: two jobs on the book ending at once
@@ -1023,6 +1023,17 @@ func (h *Handler) release(ctx context.Context, job jobs.Job, bookID int64, stop 
 	}
 	h.signalEnd()
 	return true
+}
+
+// purgeUnlessClaimed is purgeAtEnd as job (of the book at rel) ends, unless another
+// read-along of the book is claimed here: the transcripts are left to that job's
+// end, as a chained one's are (skipForChain).
+func (h *Handler) purgeUnlessClaimed(ctx context.Context, job jobs.Job, bookID int64, rel string) {
+	if h.o.RetentionDays == 0 && job.LibraryID != nil && h.readalongClaimed(ctx, job.ServerID(), *job.LibraryID, job, rel) {
+		h.skipForChain(job, bookID, rel)
+		return
+	}
+	h.purgeAtEnd(ctx, job, bookID)
 }
 
 // purgeAtEnd deletes the transcripts of a job's engine book as the job ends, when

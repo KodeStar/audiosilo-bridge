@@ -92,7 +92,7 @@ func (c *ReadalongJob) Lane() string { return jobs.LanePipeline }
 func (c *ReadalongJob) Abandon(ctx context.Context, job jobs.Job) {
 	c.h.Abandon(ctx, job)
 	if job.Path != nil {
-		c.h.chainEnded(ctx, job.LibraryID, *job.Path)
+		c.h.chainEnded(ctx, job, *job.Path)
 	}
 }
 
@@ -124,7 +124,7 @@ func (c *ReadalongJob) Run(ctx context.Context, job jobs.Job, rep *jobs.Reporter
 	// generate or chapters end left to it go (skipForChain).
 	defer func() {
 		if job.Path != nil && (ctx.Err() == nil || !jobs.Resumes(ctx)) {
-			h.chainEnded(context.WithoutCancel(ctx), job.LibraryID, *job.Path, rep.Path())
+			h.chainEnded(context.WithoutCancel(ctx), job, *job.Path, rep.Path())
 		}
 	}()
 	if err := parseObjectParams(job.Params); err != nil {

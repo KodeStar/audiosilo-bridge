@@ -1781,7 +1781,8 @@ internal/
             the same transaction. FinishedBooks leaves goal-chapters books out (no
             agent spend to average). UnsweptGenerateBooks counts a book's retention
             from its LAST job's end (a continued book has the chapters job's mapping
-            and the generate job's).
+            and the generate job's) and carries that job's book, server, kind and state
+            (the sweep's awaitsReadalong).
             0006 (Phase 2b, accounts.go): accounts (provider PK: github | agent |
             agent/<kind>, the last keeping when that agent credential was set;
             login, signed_in_at, last_ok_at, refused_at, last_error), what the
@@ -5093,12 +5094,17 @@ internal/
             read-along reads the transcript (skipForChain, in memory): the purge
             runs as any read-along job of that book ends, however it ends
             (chainEnded, from ReadalongJob's Run and Abandon), or chainPurgeAfter
-            (1 h) after the skip when none did and none is claimed here unended
-            (store.RunningBookJob: its server's readalong.align of the book, running
-            or parked; while one is, the purge waits for its end and is looked at
-            again every chainPurgeAfter) (that skip's own: a later skip of the
-            same engine book waits its own hour; the daily sweep leaves a skipped
-            book; a restart leaves it to the sweep);
+            (24 h) after the skip when none did. While one is claimed here unended
+            (readalongClaimed on store.RunningBookJob: its server's readalong.align of
+            the book, running or parked; a store error counts as one) nothing purges:
+            chainEnded and any job's end on the book (purgeUnlessClaimed) leave the
+            transcripts to the other claim's end, the asking claim excepted by id and
+            attempt, and the timer looks again every chainPurgeAfter (its own skip's
+            only: a later skip of the same engine book has its own wait). The skips
+            are in memory, so the sweep (at start and daily) leaves a skipped book and
+            also asks the store (awaitsReadalong): a book with a claimed read-along is
+            left at any retention, and one whose last job is a generate or chapters job
+            done under 24 h ago, too;
             HeldTranscripts lists the finished audio books' until (ended_at +
             retention, latest first past either of the server's bounds: 20000 rows
             or a 16 MiB body, capHeld; paths over 4096 left out) of the link's

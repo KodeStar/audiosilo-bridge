@@ -100,35 +100,36 @@ func (h *Handler) purgeEnded(ctx context.Context, job jobs.Job, bookID int64) er
 }
 
 // chainPurgeAfter is how long the transcripts a retention-0 end left to a chained
-// narration read-along (chainSkip) wait for it: past it, with no such job ended,
-// they go.
-const chainPurgeAfter = time.Hour
+// narration read-along (chainSkip) wait for it: past it, with no such job claimed
+// here, they go. A day: the server queues that job at once, but it may wait behind
+// other books' for hours.
+const chainPurgeAfter = 24 * time.Hour
 
-// chainSkip is an engine book whose retention-0 purge a done generate or chapters
-// job left to the narration read-along the server chains to it (end): that job's
-// claim (the purge's ending) and its book.
+// chainSkip is an engine book whose retention-0 purge its job's end left to a
+// read-along of the book: the narration one the server chains to a done generate or
+// chapters job (end), or one claimed here already (purgeUnlessClaimed). It holds the
+// ended job's claim (the purge's ending) and its book.
 type chainSkip struct {
 	job       jobs.Job
 	libraryID int64
 	rel       string
 }
 
-// skipForChain records that r's end left its engine book's transcripts to the
-// chained read-along (retention 0 only), and purges them chainPurgeAfter later
+// skipForChain records that the end of job (of the book at rel) left its engine
+// book's transcripts to a read-along (retention 0 only), and purges them chainPurgeAfter later
 // unless a read-along job of the book ended first (chainEnded). While one is
 // claimed here then (waiting for the engine, parked or running), the purge is
 // left to its end and looked at again chainPurgeAfter on, so a read-along
 // still queued never has to transcribe the book again.
-func (h *Handler) skipForChain(r *run) {
-	if h.o.RetentionDays != 0 || r.job.LibraryID == nil {
+func (h *Handler) skipForChain(job jobs.Job, bookID int64, rel string) {
+	if h.o.RetentionDays != 0 || job.LibraryID == nil {
 		return
 	}
-	bookID, job := r.bookID, r.job
 	h.mu.Lock()
 	if h.chainSkips == nil {
 		h.chainSkips = map[int64]chainSkip{}
 	}
-	skip := chainSkip{job: job, libraryID: *job.LibraryID, rel: r.rel}
+	skip := chainSkip{job: job, libraryID: *job.LibraryID, rel: rel}
 	h.chainSkips[bookID] = skip
 	h.mu.Unlock()
 	wait := h.chainWait
@@ -136,7 +137,7 @@ func (h *Handler) skipForChain(r *run) {
 		wait = chainPurgeAfter
 	}
 	// This skip's own: a later job's end on the same engine book (a generate
-	// job that continued a chapters run) waits its own hour.
+	// job that continued a chapters run) has its own wait.
 	mine := func(id int64, s chainSkip) bool {
 		return id == bookID && s.job.ID == job.ID && s.job.Attempt == job.Attempt
 	}
@@ -148,7 +149,7 @@ func (h *Handler) skipForChain(r *run) {
 			if s, ok := h.skipOf(bookID); !ok || !mine(bookID, s) {
 				return
 			}
-			if !h.readalongClaimed(ctx, skip) {
+			if !h.readalongClaimed(ctx, job.ServerID(), skip.libraryID, jobs.Job{}, skip.rel) {
 				h.purgeSkipped(ctx, mine)
 				return
 			}
@@ -164,26 +165,34 @@ func (h *Handler) skipOf(bookID int64) (chainSkip, bool) {
 	return s, ok
 }
 
-// readalongClaimed reports whether a read-along job of s's book, of the
-// server s's job came from, is claimed here and not ended. A store error
-// counts as none: the fallback purges as before.
-func (h *Handler) readalongClaimed(ctx context.Context, s chainSkip) bool {
-	claimed, err := h.o.DB.RunningBookJob(ctx, s.job.ServerID(), ReadalongKind, s.libraryID, s.rel)
-	if err != nil {
-		h.o.Log.Warn("generate: looking for the chained read-along failed", "err", err)
+// readalongClaimed reports whether a read-along job of server's book at (libraryID,
+// one of paths), other than ending (a claim that asks as it ends; none when zero), is
+// claimed here and not ended. A store error counts as one: transcripts are only
+// deleted once nothing is known to need them, and the wait or the sweep asks again.
+func (h *Handler) readalongClaimed(ctx context.Context, server string, libraryID int64, ending jobs.Job, paths ...string) bool {
+	for _, p := range paths {
+		claimed, err := h.o.DB.RunningBookJob(ctx, server, ReadalongKind, libraryID, p, ending.ID, ending.Attempt)
+		if err != nil {
+			h.o.Log.Warn("generate: looking for a claimed read-along failed", "err", err)
+		}
+		if err != nil || claimed {
+			return true
+		}
 	}
-	return err == nil && claimed
+	return false
 }
 
 // chainEnded purges the transcripts a retention-0 end left to a read-along of the
-// book at (libraryID, one of paths) as that read-along job ends, however it ends
-// (it reused them, or never got as far).
-func (h *Handler) chainEnded(ctx context.Context, libraryID *int64, paths ...string) {
-	if libraryID == nil {
+// book at one of paths as that read-along, job, ends, however it ends (it reused
+// them, or never got as far). Another read-along of the book still claimed here (the
+// server queued it again after a lost or cancelled one) keeps them: they go as that
+// one ends, or by skipForChain's wait when the two end at once.
+func (h *Handler) chainEnded(ctx context.Context, job jobs.Job, paths ...string) {
+	if h.o.RetentionDays != 0 || job.LibraryID == nil || h.readalongClaimed(ctx, job.ServerID(), *job.LibraryID, job, paths...) {
 		return
 	}
 	h.purgeSkipped(ctx, func(_ int64, s chainSkip) bool {
-		return s.libraryID == *libraryID && slices.Contains(paths, s.rel)
+		return s.libraryID == *job.LibraryID && slices.Contains(paths, s.rel)
 	})
 }
 
@@ -218,8 +227,8 @@ func (h *Handler) dropSkip(bookID int64) {
 	h.mu.Unlock()
 }
 
-// chainPending reports a book whose transcripts a retention-0 end left to its
-// chained read-along (skipForChain), not purged yet.
+// chainPending reports a book whose transcripts a retention-0 end left to a
+// read-along (skipForChain), not purged yet.
 func (h *Handler) chainPending(bookID int64) bool {
 	_, ok := h.skipOf(bookID)
 	return ok
@@ -227,8 +236,10 @@ func (h *Handler) chainPending(bookID int64) bool {
 
 // SweepTranscripts deletes the transcripts of every finished engine book whose
 // job ended at least retention ago and that wasn't swept yet (one the engine
-// holds is left for the next sweep, and one left to its chained read-along to
-// that job's end or chainPurgeAfter), and returns how many it swept.
+// holds is left for the next sweep, and one left to a read-along to that job's
+// end or chainPurgeAfter), and returns how many it swept. The skips are in memory,
+// so after a restart the store says which books a read-along may still need
+// (awaitsReadalong).
 func (h *Handler) SweepTranscripts(ctx context.Context, retention time.Duration) (int, error) {
 	defer h.transcriptsChanged()
 	books, err := h.o.DB.UnsweptGenerateBooks(ctx, h.now().Add(-retention))
@@ -244,6 +255,14 @@ func (h *Handler) SweepTranscripts(ctx context.Context, retention time.Duration)
 		if !finished(b.State, b.Status) || h.chainPending(b.ID) {
 			continue
 		}
+		waits, err := h.awaitsReadalong(ctx, b)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if waits {
+			continue
+		}
 		swept, err := h.purge(ctx, b)
 		if err != nil {
 			errs = append(errs, err)
@@ -254,6 +273,20 @@ func (h *Handler) SweepTranscripts(ctx context.Context, retention time.Duration)
 		}
 	}
 	return n, errors.Join(errs...)
+}
+
+// awaitsReadalong reports a due book whose transcripts a read-along may still need:
+// one of the book is claimed here and not ended, or its last job is a generate or
+// chapters job done less than chainPurgeAfter ago (due already, so at retention 0),
+// whose chained read-along may be queued at the server. Such an end purges at once
+// when nothing follows, so a book found here unswept was left to one, or the engine
+// held it then and it waits up to a day longer.
+func (h *Handler) awaitsReadalong(ctx context.Context, b store.SweepBook) (bool, error) {
+	if (b.JobKind == Kind || b.JobKind == ChaptersKind) && b.JobState == store.JobDone &&
+		h.now().Sub(b.EndedAt) < chainPurgeAfter {
+		return true, nil
+	}
+	return h.o.DB.RunningBookJob(ctx, b.ServerID, ReadalongKind, b.LibraryID, b.RelPath, 0, 0)
 }
 
 // maxHeldPath is the longest book path the server takes in the held list.

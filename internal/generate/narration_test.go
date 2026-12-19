@@ -288,7 +288,7 @@ func TestRetentionZeroKeepsTranscriptsForTheChain(t *testing.T) {
 
 // retention_days 0: the transcripts a done generate job left to the chained
 // read-along go when a read-along job of the book ends, however it ends (here
-// refused at once, its params bad), or an hour after the skip when none ran.
+// refused at once, its params bad), or chainPurgeAfter after the skip when none ran.
 func TestRetentionZeroChainPurge(t *testing.T) {
 	t.Parallel()
 	for _, readalongEnds := range []bool{true, false} {
@@ -317,7 +317,7 @@ func TestRetentionZeroChainPurge(t *testing.T) {
 	}
 }
 
-// retention_days 0: the hour after the skip never purges while the chained
+// retention_days 0: the wait after the skip never purges while the chained
 // read-along is claimed here and not ended (still waiting for the engine, so
 // it would transcribe again): it looks again later and purges once that claim
 // ended.
@@ -354,6 +354,121 @@ func TestRetentionZeroChainPurgeWaitsForAClaimedReadalong(t *testing.T) {
 		g, err := hr.db.GetGenerateBook(ctx, 340)
 		return err == nil && g.SweptAt != ""
 	})
+}
+
+// retention_days 0: a read-along that ends while the book's other claim is open (the
+// server queued it again: a new job, or the same one's next attempt) leaves the
+// transcripts to that one, whether a generate end left them (chainEnded) or the
+// ending job's own engine book holds them (end, Abandon). The last one's end purges.
+func TestRetentionZeroKeepsTranscriptsForAnotherClaim(t *testing.T) {
+	t.Parallel()
+	lib, path := int64(1), "chained"
+	for _, tc := range []struct {
+		name       string
+		id         int64 // the other claim's
+		attempt    int
+		ownMapping bool // the ending read-along (id 2) has the engine book, not a generate job
+		other      string
+		kept       bool
+	}{
+		{"a new job", 3, 1, false, ReadalongKind, true},
+		{"the next attempt", 2, 2, false, ReadalongKind, true},
+		{"a new job, the ending one's own book", 3, 1, true, ReadalongKind, true},
+		// Denied: no other claim but one of another kind, or the ending one's own row.
+		{"a generate job", 3, 1, false, Kind, false},
+		{"only its own claim", 2, 1, false, ReadalongKind, false},
+		{"only its own claim, its own book", 2, 1, true, ReadalongKind, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			h, db, mk := sweepBooks(t, time.Now)
+			h.o.Background = func(func(context.Context)) {}
+			mapped := int64(1)
+			if tc.ownMapping {
+				mapped = 2
+			}
+			b := mk(mapped, path, time.Time{})
+			if err := db.RecordClaim(ctx, store.ServerJob{ID: tc.id, Kind: tc.other, LibraryID: &lib, Path: &path, Attempt: tc.attempt}); err != nil {
+				t.Fatal(err)
+			}
+			ending := jobs.Job{ID: 2, Kind: ReadalongKind, Attempt: 1, LibraryID: &lib, Path: &path}
+			if !tc.ownMapping {
+				if !h.release(ctx, jobs.Job{ID: 1, Attempt: 1}, b.ID, false) {
+					t.Fatal("the generate job's end was refused")
+				}
+				h.skipForChain(jobs.Job{ID: 1, Attempt: 1, LibraryID: &lib}, b.ID, path)
+			}
+			h.ReadalongJob().Abandon(ctx, ending)
+			if present(b.WorkDir) != tc.kept {
+				t.Fatalf("after the first end: transcripts present %v, want %v", !tc.kept, tc.kept)
+			}
+			if !tc.kept {
+				return
+			}
+			h.ReadalongJob().Abandon(ctx, jobs.Job{ID: tc.id, Kind: tc.other, Attempt: tc.attempt, LibraryID: &lib, Path: &path})
+			if present(b.WorkDir) {
+				t.Fatal("the last claim's end left the transcripts")
+			}
+		})
+	}
+}
+
+// After a restart nothing in memory says which books wait for a read-along: the
+// sweep asks the store. It leaves one whose read-along is claimed, at any retention,
+// and at retention 0 one whose generate job was done less than 24 h ago
+// (the server may not have handed the chained one out yet).
+func TestSweepAfterARestartLeavesAChainedBook(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	start := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	now := start
+	h, db, mk := sweepBooks(t, func() time.Time { return now })
+	lib := int64(1)
+	claim := func(id int64, kind, path, state string) {
+		t.Helper()
+		if err := db.RecordClaim(ctx, store.ServerJob{ID: id, Kind: kind, LibraryID: &lib, Path: &path, Attempt: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if state != store.JobRunning {
+			if err := db.FinishServerJob(ctx, id, 1, state, nil, ""); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	sweep := func(retention time.Duration, want ...store.Book) {
+		t.Helper()
+		if n, err := h.SweepTranscripts(ctx, retention); err != nil || n != len(want) {
+			t.Fatalf("swept %d, %v; want %d", n, err, len(want))
+		}
+		for _, b := range want {
+			if present(b.WorkDir) {
+				t.Fatalf("%s's transcripts stayed", b.Title)
+			}
+		}
+	}
+	ended := start.Add(-time.Hour)
+	claim(1, Kind, "claimed", store.JobDone)
+	claimed := mk(1, "claimed", ended)
+	claim(11, ReadalongKind, "claimed", store.JobRunning)
+	claim(2, ChaptersKind, "unclaimed", store.JobDone)
+	unclaimed := mk(2, "unclaimed", ended)
+	claim(3, Kind, "failed", store.JobFailed)
+	failed := mk(3, "failed", ended)
+	claim(4, ReadalongKind, "aligned", store.JobDone)
+	aligned := mk(4, "aligned", ended)
+
+	sweep(0, failed, aligned)
+	now = ended.Add(23 * time.Hour)
+	sweep(0)
+	now = ended.Add(24 * time.Hour)
+	sweep(0, unclaimed)
+	now = ended.Add(40 * 24 * time.Hour)
+	sweep(30 * 24 * time.Hour)
+	if err := db.FinishServerJob(ctx, 11, 1, store.JobLost, nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	sweep(30*24*time.Hour, claimed)
 }
 
 func fileSHA(t *testing.T, p string) string {
@@ -411,7 +526,7 @@ func TestCapHeld(t *testing.T) {
 }
 
 // The retention sweep leaves a book whose transcripts a retention-0 end left to
-// its chained read-along: that job's end, or the skip's hour, purges them.
+// its chained read-along: that job's end, or the skip's wait, purges them.
 func TestSweepLeavesAChainSkippedBook(t *testing.T) {
 	t.Parallel()
 	db, err := store.Open(context.Background(), ":memory:")
@@ -442,7 +557,7 @@ func TestSweepLeavesAChainSkippedBook(t *testing.T) {
 	}
 }
 
-// A skip's hour ends only that skip: a later job's end on the same engine book
+// A skip's wait ends only that skip: a later job's end on the same engine book
 // (a generate job that continued a chapters run) waits its own.
 func TestChainSkipTimerEndsOnlyItsOwnSkip(t *testing.T) {
 	t.Parallel()
@@ -450,12 +565,12 @@ func TestChainSkipTimerEndsOnlyItsOwnSkip(t *testing.T) {
 	h := New(Options{Engine: func() Engine { return eng }})
 	h.chainWait = 10 * time.Millisecond
 	lib := int64(1)
-	h.skipForChain(&run{job: jobs.Job{ID: 1, Attempt: 1, LibraryID: &lib}, bookID: 5, rel: "A"})
+	h.skipForChain(jobs.Job{ID: 1, Attempt: 1, LibraryID: &lib}, 5, "A")
 	h.mu.Lock()
 	h.chainSkips[5] = chainSkip{job: jobs.Job{ID: 2, Attempt: 1, LibraryID: &lib}, libraryID: lib, rel: "A"}
 	h.mu.Unlock()
 	time.Sleep(100 * time.Millisecond)
 	if !h.chainPending(5) {
-		t.Fatal("the first skip's hour ended the later one")
+		t.Fatal("the first skip's wait ended the later one")
 	}
 }

@@ -260,12 +260,16 @@ func (db *DB) EarlierBookJobs(ctx context.Context, server, kind string, library 
 }
 
 // RunningBookJob reports whether server's job of kind for the book at (library,
-// path) is claimed here and not ended (running, parked included).
-func (db *DB) RunningBookJob(ctx context.Context, server, kind string, library int64, path string) (bool, error) {
+// path) is claimed here and not ended (running, parked included), except claim
+// exceptAttempt of job exceptID: a job asking as it ends still reads running, and the
+// same job claimed again since is another claim. 0, 0 excepts none.
+func (db *DB) RunningBookJob(ctx context.Context, server, kind string, library int64, path string, exceptID int64,
+	exceptAttempt int) (bool, error) {
 	var running bool
 	err := db.sql.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM server_jobs
-        WHERE state = 'running' AND server_id = ? AND kind = ? AND library_id = ? AND path = ?)`,
-		server, kind, library, path).Scan(&running)
+        WHERE state = 'running' AND server_id = ? AND kind = ? AND library_id = ? AND path = ?
+          AND NOT (id = ? AND attempt = ?))`,
+		server, kind, library, path, exceptID, exceptAttempt).Scan(&running)
 	return running, err
 }
 
