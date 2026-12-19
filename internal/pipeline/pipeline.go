@@ -242,8 +242,8 @@ type Executor struct {
 	// inject a fake so the retranscribing tail-clip path needs no real ffmpeg). nil in
 	// production - the retranscribing stage builds repair.FFmpegClipCutter.
 	clipCutter repair.ClipCutter
-	// adoptStep, when non-nil, runs after each step of adoptRaw (a test stops an
-	// adoption there). nil in production.
+	// adoptStep runs at each point an adoption can be stopped at (marked, raw, derived,
+	// layers: adoptRaw), for a test to stop it there. A no-op in production.
 	adoptStep func(step string) error
 	// backoff, when non-nil, overrides the agent rate-limit backoff schedule runAgent
 	// uses; nil uses agent.DefaultBackoff. A test injects a tiny schedule so a
@@ -271,6 +271,7 @@ func NewExecutor(cfg Config) *Executor {
 		cfg.MonthlyBudget = func() float64 { return budget }
 	}
 	e := &Executor{
+		adoptStep:             func(string) error { return nil },
 		db:                    cfg.DB,
 		ffmpeg:                cfg.FFmpeg,
 		ffprobe:               cfg.FFprobe,

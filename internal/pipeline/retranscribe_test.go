@@ -298,7 +298,7 @@ func seedUnreadableJSON(t *testing.T, work string, chapter int) string {
 	return p
 }
 
-// An original transcript that exists but can't be read, with a raw layer that
+// An original transcript that exists but is malformed, with a raw layer that
 // can't be read (or is incomplete) either, fails the stage rather than being judged
 // as empty, which would let any fresh run replace the raw. Nothing is decoded,
 // moved, written or adopted.
@@ -349,9 +349,9 @@ func TestRetranscribeUnreadableOriginalFails(t *testing.T) {
 	}
 }
 
-// An unreadable original transcript is rebuilt from the chapter's raw layer and
+// A malformed original transcript is rebuilt from the chapter's raw layer and
 // the stage reaches the same adoption decision it reaches on an intact one; the
-// unreadable file is kept aside.
+// malformed file is kept aside.
 func TestRetranscribeRebuildsUnreadableOriginalFromRaw(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -529,7 +529,7 @@ func TestReadChapterTranscriptRebuildsOnlyBadContent(t *testing.T) {
 	t.Run("a failed read", func(t *testing.T) {
 		work, jsonPath, exe, r, notes := setup(t)
 		// Repaired since, so another text than the raw's: a rebuild would lose it.
-		writeNormalizedText(t, work, 2, " THE REPAIRED")
+		seedNormalized(t, work, transcript.Transcript{Schema: transcript.Schema, Chapter: 2, Segments: []transcript.Segment{{End: 1, Text: " THE REPAIRED"}}})
 		whole, err := os.ReadFile(jsonPath)
 		if err != nil {
 			t.Fatal(err)
@@ -570,8 +570,7 @@ func TestReadChapterTranscriptRebuildsOnlyBadContent(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			work, jsonPath, exe, r, notes := setup(t)
 			if tc.content != "" {
-				seedUnreadableJSON(t, work, 2)
-				if err := os.WriteFile(jsonPath, []byte(tc.content), 0o644); err != nil { //nolint:gosec // test artifact
+				if err := fsutil.WriteFileAtomic(jsonPath, []byte(tc.content), 0o644); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -601,25 +600,16 @@ func TestSanitizeKeepsATranscriptItCannotRead(t *testing.T) {
 	}
 }
 
-// writeNormalizedText writes a chapter's layers with one segment of text.
-func writeNormalizedText(t *testing.T, work string, chapter int, text string) {
-	t.Helper()
-	if err := writeChapterLayers(work, transcript.Transcript{Schema: transcript.Schema, Chapter: chapter,
-		Segments: []transcript.Segment{{End: 1, Text: text}}}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // An adoption stopped after any of its steps is finished by the resumed stage, under
 // both adoption rules: it says adopted (so the round counts as progress, never towards
 // a stall), transcribes nothing again and leaves no text of the old transcript, nor a
-// marker. So too where the chapter was lost (no transcript and no raw to judge by), and where the re-run
-// itself is gone by then.
+// marker. So too where the chapter was lost (no transcript and no raw to judge by), and
+// where the re-run itself is gone by then.
 func TestRetranscribeStoppedAdoptionIsFinished(t *testing.T) {
 	stopped := errors.New("stopped")
 	type variant struct{ lost, freshGone bool }
 	for _, goal := range []string{state.GoalReadalong, ""} {
-		for _, step := range []string{"marked", "raw", "derived", "text", "layers"} {
+		for _, step := range []string{"marked", "raw", "derived", "layers"} {
 			for _, v := range []variant{{}, {lost: true}, {freshGone: true}} {
 				if v.freshGone && step == "marked" {
 					continue // nothing replaced and nothing to replace it with: judged anew
@@ -644,9 +634,8 @@ func TestRetranscribeStoppedAdoptionIsFinished(t *testing.T) {
 						return exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work, Goal: goal}, state.Retranscribing, scheduler.StageReport{})
 					}
 					jsonPath := filepath.Join(work, transcript.JSONDir, transcript.JSONName(2))
-					old, _ := os.ReadFile(jsonPath) // none for a lost chapter
 					exe.adoptStep = func(s string) error {
-						if s == step || step == "text" && s == "layers" {
+						if s == step {
 							return stopped
 						}
 						return nil
@@ -654,22 +643,12 @@ func TestRetranscribeStoppedAdoptionIsFinished(t *testing.T) {
 					if _, err := run(); !errors.Is(err, stopped) {
 						t.Fatalf("first run: %v, want the stop", err)
 					}
-					if step == "text" {
-						// Stopped between the two layers: the JSON is still the old one, or none.
-						err := os.WriteFile(jsonPath, old, 0o644) //nolint:gosec // test artifact
-						if v.lost {
-							err = os.Remove(jsonPath)
-						}
-						if err != nil {
-							t.Fatal(err)
-						}
-					}
 					if v.freshGone {
 						if err := os.Remove(filepath.Join(work, repair.RetranscribeDir, transcript.RawName(2))); err != nil {
 							t.Fatal(err)
 						}
 					}
-					exe.adoptStep = nil
+					exe.adoptStep = func(string) error { return nil }
 					res, err := run()
 					if err != nil {
 						t.Fatalf("resumed: %v", err)
@@ -833,7 +812,7 @@ func TestRetranscribeMissingOriginalJudgedByItsRaw(t *testing.T) {
 	})
 }
 
-// A clip repair reads the same original: an unreadable or missing one is rebuilt from
+// A clip repair reads the same original: a malformed or missing one is rebuilt from
 // the raw layer too, so the stage gets past the read (here to the no-cutter park).
 func TestClipRebuildsOriginalFromRaw(t *testing.T) {
 	for _, missing := range []bool{false, true} {

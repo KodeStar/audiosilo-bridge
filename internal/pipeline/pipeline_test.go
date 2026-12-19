@@ -1591,7 +1591,7 @@ func TestQASweepMissingTranscriptsErrors(t *testing.T) {
 	}
 }
 
-// TestQASweepRebuildsAnUnreadableTranscript: a chapter transcript that can't be read
+// TestQASweepRebuildsAnUnreadableTranscript: a malformed chapter transcript
 // is rebuilt from its raw layer (the bad file kept aside) and the sweep runs over it;
 // with the raw missing too, the stage fails naming both and leaves the file as it was.
 func TestQASweepRebuildsAnUnreadableTranscript(t *testing.T) {

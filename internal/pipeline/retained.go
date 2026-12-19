@@ -161,7 +161,7 @@ func settingDiffers(recorded, want string) bool {
 
 // RestorePartialTranscripts lets Generate recover a read-along's marked chapters
 // before QA, dropping their repaired and corrected text (the QA rounds find any
-// loop again). The sweep handles missing and unreadable transcripts itself.
+// loop again). The sweep handles missing and malformed transcripts itself.
 func RestorePartialTranscripts(ctx context.Context, workDir string, m audio.Manifest) error {
 	prov := readASRProvenance(workDir)
 	for _, c := range m.Chapters {

@@ -1324,7 +1324,7 @@ internal/
             the adoption from the raw it names (the fresh one, else the chapter's own;
             resumeAdopt) and reports "adopted": judged again, the half-replaced chapter
             reads as kept, a round with no progress. A marker naming neither is dropped.
-            All go just before the stage's sentinel (dropAdoptMarkers), so a later round
+            All go just before the stage's sentinel, so a later round
             never finishes one over a clip repair made since; not .json, which
             ensureRetranscribeDecodeParams deletes. A fresh raw must pass transcript.Complete before either adoption
             rule runs; one that doesn't is recorded as outcome "incomplete" (counted
