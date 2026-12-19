@@ -1420,7 +1420,7 @@ func (e *Executor) qaAdjudicate(ctx context.Context, book store.Book, r schedule
 		return scheduler.StageResult{}, fmt.Errorf("qa_adjudicating: write accepted ledger: %w", err)
 	}
 
-	if err := qa.WritePlan(book.WorkDir, plan); err != nil {
+	if err := writeRepairPlan(book.WorkDir, plan); err != nil {
 		return scheduler.StageResult{}, fmt.Errorf("qa_adjudicating: write plan: %w", err)
 	}
 	if r.Progress != nil {
@@ -2342,11 +2342,6 @@ func (e *Executor) retranscribe(ctx context.Context, book store.Book, r schedule
 		// learned per-unit rate with ~ms no-ops.
 		RateSample: rateSample(done-completed-skippedNew-unlocatableNew, loopSeconds),
 	}
-	// The adoption markers go as the stage ends: one left behind would have a later
-	// round finish the adoption again and drop a clip repair made since.
-	if err := removeWithExt(filepath.Join(book.WorkDir, repair.RetranscribeDir), adoptMarkerExt); err != nil {
-		return scheduler.StageResult{}, fmt.Errorf("retranscribing: drop the adoption markers: %w", err)
-	}
 	if err := scheduler.WriteSentinel(book.WorkDir, string(state.Retranscribing), result); err != nil {
 		return scheduler.StageResult{}, err
 	}
@@ -2540,7 +2535,7 @@ func (e *Executor) retranscribeChapter(ctx context.Context, r scheduler.StageRep
 	orig, fresh := stats(origT, freshT, durationSec)
 	if !adopt(orig, fresh).Adopt {
 		// The stage can find a re-run it already adopted in the raw layer with no
-		// marker (one stopped as it ended, or by a Bridge from before the marker).
+		// marker (one stopped by a Bridge from before the marker).
 		// The read-along rule leans against a re-run, so it can keep one identical
 		// to the original: adopt it again, a no-op re-derive.
 		current, _ := os.ReadFile(filepath.Join(book.WorkDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
@@ -2567,12 +2562,23 @@ const adoptMarkerExt = ".adopt"
 
 // adoptMarkerPath is chapter's adoption marker: the sha256 of the re-run the
 // retranscribing stage is putting in the chapter's place. It is there from the
-// decision until the stage ends (retranscribe), so a stage stopped at any point
-// between finishes the adoption and reports it, where the half-replaced chapter would
-// be judged against itself and reported kept.
+// decision until the next round's plan is written (writeRepairPlan), so a stage stopped
+// at any point before its sentinel finishes the adoption and reports it, where the
+// half-replaced chapter would be judged against itself and reported kept.
 func adoptMarkerPath(workDir string, chapter int) string {
 	name := strings.TrimSuffix(transcript.RawName(chapter), filepath.Ext(transcript.RawName(chapter)))
 	return filepath.Join(workDir, repair.RetranscribeDir, name+adoptMarkerExt)
+}
+
+// writeRepairPlan writes the plan the next retranscribing stage executes. The adoption
+// markers belong to the plan before, whose stage has ended, and go first: one left
+// behind would have the new round finish that adoption again and drop a clip repair
+// made since.
+func writeRepairPlan(workDir string, plan *qa.Plan) error {
+	if err := removeWithExt(filepath.Join(workDir, repair.RetranscribeDir), adoptMarkerExt); err != nil {
+		return fmt.Errorf("drop the adoption markers: %w", err)
+	}
+	return qa.WritePlan(workDir, plan)
 }
 
 // resumeAdopt finishes the adoption of a chapter a stopped stage had decided on, from

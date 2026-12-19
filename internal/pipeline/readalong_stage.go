@@ -133,7 +133,7 @@ func (e *Executor) readalongSweep(ctx context.Context, book store.Book, rep *qa.
 	}
 	if rounds == 0 {
 		if plan := qa.MechanicalPlan(rep); plan != nil && plan.RetranscribeNeeded() {
-			if err := qa.WritePlan(book.WorkDir, plan); err != nil {
+			if err := writeRepairPlan(book.WorkDir, plan); err != nil {
 				return false, fmt.Errorf("qa_sweep: write the mechanical plan: %w", err)
 			}
 			if r.Note != nil {

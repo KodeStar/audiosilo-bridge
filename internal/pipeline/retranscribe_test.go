@@ -602,8 +602,7 @@ func TestSanitizeKeepsATranscriptItCannotRead(t *testing.T) {
 
 // An adoption stopped after any of its steps is finished by the resumed stage, under
 // both adoption rules: it says adopted (so the round counts as progress, never towards
-// a stall), transcribes nothing again and leaves no text of the old transcript, nor a
-// marker. So too where the chapter was lost (no transcript and no raw to judge by), and
+// a stall), transcribes nothing again and leaves no text of the old transcript. So too where the chapter was lost (no transcript and no raw to judge by), and
 // where the re-run itself is gone by then.
 func TestRetranscribeStoppedAdoptionIsFinished(t *testing.T) {
 	stopped := errors.New("stopped")
@@ -674,8 +673,12 @@ func TestRetranscribeStoppedAdoptionIsFinished(t *testing.T) {
 					if raw, err := os.ReadFile(filepath.Join(work, transcript.RawDir, transcript.RawName(2))); err != nil || !strings.Contains(string(raw), "fake chapter 2") {
 						t.Errorf("raw %q (%v), want the re-run's", raw, err)
 					}
+					// The next round's plan ends the adoption's marker.
+					if err := writeRepairPlan(work, &qa.Plan{}); err != nil {
+						t.Fatal(err)
+					}
 					if _, err := os.Stat(adoptMarkerPath(work, 2)); !errors.Is(err, os.ErrNotExist) {
-						t.Errorf("marker left after the stage ended: %v", err)
+						t.Errorf("marker left after the next plan: %v", err)
 					}
 				})
 			}
@@ -712,15 +715,22 @@ func TestRetranscribeForeignAdoptMarkerDropped(t *testing.T) {
 	}
 }
 
-// A chapter adopted in one round and clip-repaired in a later one keeps the clip's text
-// when a further round re-plans it: the adoption's marker went as its stage ended, so it
-// is never finished a second time over the repair.
+// A stage stopped after its last adoption, before its sentinel, says adopted again when
+// resumed. A chapter adopted in one round and clip-repaired in a later one keeps the
+// clip's text when a further round re-plans it: the adoption's marker went with the
+// round after's plan, so it is never finished a second time over the repair.
 func TestRetranscribeAdoptionIsNotFinishedOverALaterRepair(t *testing.T) {
 	work := t.TempDir()
 	writeManifestStruct(t, work, audio.Manifest{Source: "/x", Style: audio.StyleMarkers, Duration: 1, ChapterCount: 1, Chapters: []audio.Chapter{{Chapter: 2, Start: 0, End: 1, Duration: 1}}})
 	seedNormalized(t, work, oneWordTranscript(2))
 	seedFLACs(t, work, 2)
-	seedPlan(t, work, qa.PlanEntry{Chapter: 2, Action: qa.ActionRetranscribe, Reason: "collapse"})
+	plan := func(action qa.PlanAction) {
+		t.Helper()
+		if err := writeRepairPlan(work, &qa.Plan{Entries: []qa.PlanEntry{{Chapter: 2, Action: action, Reason: "collapse"}}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plan(qa.ActionRetranscribe)
 	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(newFakeBackend()), Fallback: scheduler.NewStubExecutor(0, 0)})
 	run := func() scheduler.StageResult {
 		t.Helper()
@@ -731,10 +741,13 @@ func TestRetranscribeAdoptionIsNotFinishedOverALaterRepair(t *testing.T) {
 		return res
 	}
 	assertRetranscribeMetrics(t, run().Metrics, map[string]int{"adopted": 1})
+	assertRetranscribeMetrics(t, run().Metrics, map[string]int{"adopted": 1, "kept": 0}) // the stop before the sentinel
 	// The clip repair's text, as a splice writes it.
+	plan(qa.ActionTailClip)
 	if err := transcript.WriteText(filepath.Join(work, transcript.RepairedDir), 2, "spliced"); err != nil {
 		t.Fatal(err)
 	}
+	plan(qa.ActionRetranscribe)
 	assertRetranscribeMetrics(t, run().Metrics, map[string]int{"adopted": 0, "kept": 1})
 	if got, err := os.ReadFile(filepath.Join(work, transcript.RepairedDir, transcript.TextName(2))); err != nil || string(got) != "spliced\n" {
 		t.Fatalf("the later repair's text: %q, %v", got, err)
