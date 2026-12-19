@@ -39,7 +39,7 @@ export function isReadalong(job: ServerJob): boolean {
 
 // resultWarning is a finished generate or read-along job's warning (the chapters
 // it went on without all of their text), undefined for none. A read-along refused
-// under half lined up carries only the warning in its result.
+// under half lined up carries it too, in a result with none of the map's figures.
 export function resultWarning(job: ServerJob): string | undefined {
   if (isGenerate(job)) return parseGenerateResult(job.result)?.warning;
   if (isReadalong(job)) {

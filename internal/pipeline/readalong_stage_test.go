@@ -311,8 +311,8 @@ func TestReadalongAligningRefusesTheEbook(t *testing.T) {
 	}
 }
 
-// TestReadalongAligningRebuildsAnUnreadableTranscript: a chapter transcript that
-// can't be read is rebuilt from its raw layer (the bad file kept aside) and the
+// TestReadalongAligningRebuildsAnUnreadableTranscript: a malformed chapter
+// transcript is rebuilt from its raw layer (the bad file kept aside) and the
 // stage aligns every sentence with the rebuilt words.
 func TestReadalongAligningRebuildsAnUnreadableTranscript(t *testing.T) {
 	ffmpeg, err := exec.LookPath("ffmpeg")

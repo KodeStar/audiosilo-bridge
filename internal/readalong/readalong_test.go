@@ -381,6 +381,48 @@ func TestBookWordsSplicesPatches(t *testing.T) {
 	}
 }
 
+// A word a patch's end cuts in two loses its rest as well: past the patch it would be
+// joined to the patch's last word. Only a piece that goes on with a dropped one goes.
+func TestBookWordsDropsTheRestOfACutWord(t *testing.T) {
+	tl, err := Compose(StyleFiles, []ManifestChapter{{Chapter: 1, FilePath: "a"}}, []AudioFile{{"a", 60}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	patch := []Patch{{File: 0, Start: 0, End: 10, Words: []Word{{" the", 8, 8.4}, {" preacher", 8.5, 10.2}}}}
+	for _, tc := range []struct {
+		name  string
+		words []Word
+		want  string
+	}{
+		{"its pieces and its comma", []Word{{" pre", 9.6, 9.9}, {"ach", 10, 10.1}, {"er", 10.1, 10.2}, {",", 10.2, 10.2}, {" said", 10.4, 10.7}, {"ing", 10.7, 10.9}},
+			" the preacher saiding"},
+		{"its comma, spaced", []Word{{" pre", 9.6, 9.9}, {" ,", 10.2, 10.2}, {" said", 10.4, 10.7}}, " the preacher said"},
+		{"the next word", []Word{{" he", 9.6, 9.9}, {" said", 10.1, 10.4}}, " the preacher said"},
+		{"a piece after a pause", []Word{{" he", 9.6, 9.9}, {"said", 11.9, 12.2}, {" so", 12.3, 12.5}}, " the preachersaid so"},
+		{"a space of its own", []Word{{" ", 9.8, 9.9}, {"said", 10.1, 10.4}}, " the preachersaid"},
+		{"a piece after a kept word", []Word{{" he", 8, 8.2}, {" s", 10.1, 10.2}, {"aid", 10.2, 10.4}}, " the preacher said"},
+		// A dash joins words that are each spoken: the one past the patch is in neither
+		// the patch's audio nor its words, so it stays.
+		{"a hyphenated pair", []Word{{" twenty", 9.6, 9.9}, {"-", 10.1, 10.1}, {"five", 10.1, 10.4}, {" men", 10.5, 10.8}}, " the preacher-five men"},
+		{"a hyphen on its word", []Word{{" twenty", 9.6, 9.9}, {"-five", 10.1, 10.4}}, " the preacher-five"},
+		{"a dash after a cut word", []Word{{" pre", 9.6, 9.9}, {"acher", 10, 10.2}, {"—", 10.2, 10.2}, {"he", 10.3, 10.4}}, " the preacher—he"},
+		{"a dash the patch replaced", []Word{{" said", 9.6, 9.9}, {"—", 9.9, 9.9}, {"he", 10.1, 10.2}, {"ard", 10.2, 10.4}}, " the preacher heard"},
+		{"a quote closed after a dash", []Word{{" said", 9.6, 9.9}, {"—", 9.9, 9.9}, {"”", 10, 10}, {" he", 10.2, 10.4}}, " the preacher he"},
+		// Words of their own with no space before them: a transcript that marks none,
+		// and a script written without any.
+		{"no spaces marked", []Word{{"he", 9.6, 9.9}, {"said", 10.1, 10.4}}, " the preachersaid"},
+		{"Japanese", []Word{{" 私", 9.6, 9.9}, {"は", 10.1, 10.2}, {"行く", 10.2, 10.4}}, " the preacherは行く"},
+	} {
+		var b strings.Builder
+		for _, w := range tl.BookWords(map[int][]Word{1: tc.words}, patch) {
+			b.WriteString(w.W)
+		}
+		if b.String() != tc.want {
+			t.Errorf("%s: %q, want %q", tc.name, b.String(), tc.want)
+		}
+	}
+}
+
 func TestHealWindows(t *testing.T) {
 	tl, err := Compose(StyleFiles, []ManifestChapter{{Chapter: 1, FilePath: "a"}, {Chapter: 2, FilePath: "b"}},
 		[]AudioFile{{"a", 100}, {"b", 100}})
@@ -457,6 +499,50 @@ func TestHealWindowsTrailingRun(t *testing.T) {
 		{"nothing aligned", Result{Sections: []SectionResult{{Gaps: []Gap{{Start: 0, End: 400}}}}}, nil},
 	} {
 		if got := tl.HealWindows(tc.res, nil); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: windows %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A section's leading run (nothing aligned before it in the section) is healed up to
+// its first aligned sentence, from as far before it as its text could take, bounded by
+// its chapter's start and the last aligned sentence of the sections before. A chapter
+// heading nobody read is too little text to heal for.
+func TestHealWindowsLeadingRun(t *testing.T) {
+	tl, err := Compose(StyleFiles, []ManifestChapter{{Chapter: 1, FilePath: "a"}, {Chapter: 2, FilePath: "b"}},
+		[]AudioFile{{"a", 1000}, {"b", 1000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Gaps of chars characters, then one sentence at t0.
+	sec := func(t0 float64, chars ...int) SectionResult {
+		var s SectionResult
+		at := 0
+		for _, c := range chars {
+			s.Gaps = append(s.Gaps, Gap{Start: at, End: at + c})
+			at += c
+		}
+		s.Spans = []Span{{Start: at, End: at + 10, T0: t0, T1: t0 + 5}}
+		return s
+	}
+	for _, tc := range []struct {
+		name string
+		secs []SectionResult
+		want []Window
+	}{
+		{"bounded by the text", []SectionResult{sec(1100, 300, 200)}, []Window{{File: 1, Start: 40, End: 100.5, Gaps: 2}}},
+		{"bounded by the chapter's start", []SectionResult{sec(1030, 5000)}, []Window{{File: 1, Start: 0, End: 30.5, Gaps: 1}}},
+		{"bounded by the section before", []SectionResult{sec(1100), {}, sec(1200, 5000)},
+			[]Window{{File: 1, Start: 104.5, End: 200.5, Gaps: 1}}},
+		{"never past 600 s", []SectionResult{sec(1900, 9000)}, []Window{{File: 1, Start: 300.5, End: 900.5, Gaps: 1}}},
+		{"just enough text", []SectionResult{sec(1100, 100)}, []Window{{File: 1, Start: 80, End: 100.5, Gaps: 1}}},
+		// Denied: an unread heading, however long the pause in its place, and a first
+		// sentence that starts with its chapter.
+		{"a heading", []SectionResult{sec(1100, 12, 87)}, nil},
+		{"no text", []SectionResult{sec(1100, 0)}, nil},
+		{"at the chapter's start", []SectionResult{sec(1001, 5000)}, nil},
+	} {
+		if got := tl.HealWindows(Result{Sections: tc.secs}, nil); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: windows %+v, want %+v", tc.name, got, tc.want)
 		}
 	}

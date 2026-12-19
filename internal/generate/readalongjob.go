@@ -67,10 +67,13 @@ func errNoMatch(coverage float64) error {
 	return describeFailure(fmt.Sprintf("the ebook and the narration don't match: %d%% lined up", int(math.Floor(100*coverage+1e-9))))
 }
 
-// readalongRefusal is a refused read-along job's result when chapters lost text:
-// the warning naming them, shown on the Bridge's Jobs tab beside the error.
+// readalongRefusal is the result of a read-along job refused by errNoMatch: the
+// warning naming the chapters that lost text, shown on the Bridge's Jobs tab beside
+// the error, and whether the ebook was one made from the narration, so a console can
+// say what its fixed words can't (no ebook to blame). Nothing to tell is no result.
 type readalongRefusal struct {
-	Warning string `json:"warning"`
+	Warning       string `json:"warning,omitempty"`
+	FromNarration bool   `json:"from_narration,omitempty"`
 }
 
 // ReadalongJob runs readalong.align. It shares the generate handler's parts: the
@@ -92,7 +95,7 @@ func (c *ReadalongJob) Lane() string { return jobs.LanePipeline }
 func (c *ReadalongJob) Abandon(ctx context.Context, job jobs.Job) {
 	c.h.Abandon(ctx, job)
 	if job.Path != nil {
-		c.h.chainEnded(ctx, job.LibraryID, *job.Path)
+		c.h.chainEnded(ctx, job, *job.Path)
 	}
 }
 
@@ -121,10 +124,10 @@ type ReadalongResult struct {
 func (c *ReadalongJob) Run(ctx context.Context, job jobs.Job, rep *jobs.Reporter) (any, error) {
 	h := c.h
 	// However it ends (short of resuming later), the transcripts a retention-0
-	// generate or chapters end left to it go (skipForChain).
+	// end left to it go (skipForChain).
 	defer func() {
 		if job.Path != nil && (ctx.Err() == nil || !jobs.Resumes(ctx)) {
-			h.chainEnded(context.WithoutCancel(ctx), job.LibraryID, *job.Path, rep.Path())
+			h.chainEnded(context.WithoutCancel(ctx), job, *job.Path, rep.Path())
 		}
 	}()
 	if err := parseObjectParams(job.Params); err != nil {
@@ -635,20 +638,20 @@ func (h *Handler) finishReadalong(ctx context.Context, r *run, b store.Book) (an
 	if rep.BodyCoverage != nil {
 		decide = *rep.BodyCoverage
 	}
+	req, reqErr := pipeline.ReadReadalongRequest(b.WorkDir)
+	narrated := reqErr == nil && req.Narration != nil
 	if decide < minReadalongCoverage {
-		if rep.Warning != "" {
-			return readalongRefusal{Warning: rep.Warning}, errNoMatch(decide)
+		if rep.Warning != "" || narrated {
+			return readalongRefusal{Warning: rep.Warning, FromNarration: narrated}, errNoMatch(decide)
 		}
 		return nil, errNoMatch(decide)
 	}
 	if len(raw) > readalong.MaxMapBytes {
 		return nil, readalong.ErrMapTooBig
 	}
-	req, err := pipeline.ReadReadalongRequest(b.WorkDir)
-	if err != nil {
-		return nil, fmt.Errorf("the engine kept no read-along request for the book: %w", err)
+	if reqErr != nil {
+		return nil, fmt.Errorf("the engine kept no read-along request for the book: %w", reqErr)
 	}
-	narrated := req.Narration != nil
 	var epub []byte
 	var still func(context.Context) error
 	if narrated {

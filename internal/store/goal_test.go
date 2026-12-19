@@ -178,8 +178,13 @@ func TestUnsweptCountsFromTheLatestJob(t *testing.T) {
 	}
 	chaptersEnd := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	generateEnd := chaptersEnd.Add(34 * 24 * time.Hour)
-	for _, g := range []GenerateBook{{ServerJobID: 100, BookID: &b.ID, LibraryID: 1, RelPath: "C"},
-		{ServerJobID: 200, BookID: &b.ID, LibraryID: 1, RelPath: "C"}} {
+	// The later job found the book moved.
+	lib, path := int64(2), "Moved/C"
+	if err := db.RecordClaim(ctx, ServerJob{ID: 200, Kind: "sidecars.generate", LibraryID: &lib, Path: &path, Attempt: 1, ServerID: "srv"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []GenerateBook{{ServerJobID: 100, BookID: &b.ID, LibraryID: 1, RelPath: "C", ServerID: "srv"},
+		{ServerJobID: 200, BookID: &b.ID, LibraryID: lib, RelPath: path, ServerID: "srv"}} {
 		if err := db.PutGenerateBook(ctx, g); err != nil {
 			t.Fatal(err)
 		}
@@ -198,9 +203,19 @@ func TestUnsweptCountsFromTheLatestJob(t *testing.T) {
 	if got, _ := db.UnsweptGenerateBooks(ctx, generateEnd.Add(24*time.Hour).Add(-30*24*time.Hour)); len(got) != 0 {
 		t.Fatalf("listed by the earlier job's end: %+v", got)
 	}
-	// Allowed: once the later job's end is past the cutoff.
-	if got, _ := db.UnsweptGenerateBooks(ctx, generateEnd); len(got) != 1 || got[0].ID != b.ID {
-		t.Fatalf("listed = %+v, want the book", got)
+	// Allowed: once the later job's end is past the cutoff, with that job's book.
+	want := SweepBook{ID: b.ID, WorkDir: "/w/c", Kind: b.Kind, State: b.State, Status: b.Status,
+		ServerID: "srv", LibraryID: lib, RelPath: path, EndedAt: generateEnd, JobKind: "sidecars.generate", JobState: JobRunning}
+	if got, err := db.UnsweptGenerateBooks(ctx, generateEnd); err != nil || len(got) != 1 || got[0] != want {
+		t.Fatalf("listed = %+v, %v; want %+v", got, err, want)
+	}
+	// Another server's claim of that job's id is not the book's last job.
+	if err := db.RecordClaim(ctx, ServerJob{ID: 200, Kind: "sidecars.generate", Attempt: 1, ServerID: "other"}); err != nil {
+		t.Fatal(err)
+	}
+	want.JobKind, want.JobState = "", ""
+	if got, err := db.UnsweptGenerateBooks(ctx, generateEnd); err != nil || len(got) != 1 || got[0] != want {
+		t.Fatalf("under another server's claim: %+v, %v; want %+v", got, err, want)
 	}
 }
 

@@ -358,11 +358,14 @@ internal/
             the Bridge's engine runs every Job through workers.Router.
   transcript/ the normalized transcript contract (audiosilo-transcript/v1) + Sanitize
             (NaN/Infinity->null, string-aware) + format-detecting adapters (openai-whisper
-            /mlx AND whisper.cpp -ojf) + Complete (resume/skip test, ports
+            /mlx AND whisper.cpp -ojf; its special tokens, [_..._] and <|...|>, are no
+            words) + Complete (resume/skip test, ports
             transcript_is_complete) + writers (transcripts-json/ normalized,
             transcripts-text/ concatenated text). NEVER writes transcripts-raw/.
             The optional from_incomplete_raw (bridge#165) marks a transcript sanitizing
             derived from an incomplete raw; a document without it still reads.
+            ReadNormalized's ErrMalformed is a file that was read and holds no transcript
+            (a rebuild may replace it), never a read that failed.
             Phase 1d: EncodeOpenAI, the openai adapter's inverse through its own
             types (round-trip tested): chapter_detecting renders its re-timed raws
             with it (the pipeline writes them, not this package).
@@ -457,11 +460,19 @@ internal/
             unit, and the second cluster's threshold is max(20, 0.02 nB) as the spike
             meant), Compose (whole-book time = the SERVER's file durations in its order
             + the in-file chapter start + the word time, never the manifest's cross-file
-            starts), HealWindows ([prev.end - 0.5, next.start + 0.5] per unaligned run,
+            starts; a heal's patch replaces the words starting in its window, with the
+            pieces that go on with the last of them by the rule that makes words
+            (wordTail, narration.Continues; not in a script written without spaces, nor
+            a word a dash joins to it, "-five" after " twenty": it is spoken past the
+            window)),
+            HealWindows ([prev.end - 0.5, next.start + 0.5] per unaligned run,
             2-600 s; a section's TRAILING run from prev.end - 0.5 for its text at 10
             characters a second + 10 s, never past its chapter's end nor the next
             section's first aligned sentence, at most 600 s (a chapter-end loop, CotW
-            in the 3c-1 live run); cut at file boundaries, plus the extra windows
+            in the 3c-1 live run); a section's LEADING run of 100 characters or more
+            (under that, an unread chapter heading, nothing is heard again) up to
+            next.start + 0.5 for its text likewise, never before its chapter's start nor
+            the last aligned sentence before the section; cut at file boundaries, plus the extra windows
             (tail_verdicts and each local run of repeated 6-grams). Overlapping or
             touching windows merge, then long windows split into clips of at most 600 s), Onset/Snap (10 ms frame energies on one grid per
             chapter, p10 + 0.3 (p95 - p10), after-pause/run-start/mid-flow; start =
@@ -1278,7 +1289,7 @@ internal/
             server's files book-relative in its order with their durations, the Bridge
             version), composes the timeline from the manifest (files style by
             Rel(manifest.Source, file), the single-file styles by start), reads
-            transcripts-json/ only (readChapterTranscript, below: a missing or unreadable
+            transcripts-json/ only (readChapterTranscript, below: a missing or malformed
             chapter is rebuilt from the raw; a missing one with no complete raw is skipped),
             cuts again every chapter FLAC a purge took (splitWithRetries on the manifest),
             opens the EPUB (its sentences as the job's
@@ -1309,7 +1320,16 @@ internal/
             CountStageSuccesses. A continue from sanitizing retires that success,
             then on to aligning clean or not with a note naming the chapters left.
             retranscribeChapter cuts a missing chapter FLAC again (resplitChapter, any
-            goal). A fresh raw must pass transcript.Complete before either adoption
+            goal). An adoption writes retranscribe/chNNN.adopt first (the re-run's
+            sha256), then adoptRaw replaces the raw, drops the repaired and corrected
+            text and writes the layers. A resumed stage that finds the marker finishes
+            the adoption from the raw it names (the fresh one, else the chapter's own;
+            resumeAdopt) and reports "adopted": judged again, the half-replaced chapter
+            reads as kept, a round with no progress. A marker naming neither is dropped.
+            All go just before the next round's plan (writeRepairPlan), so a stop as
+            the stage ends still reports "adopted" and a later round
+            never finishes one over a clip repair made since; not .json, which
+            ensureRetranscribeDecodeParams deletes. A fresh raw must pass transcript.Complete before either adoption
             rule runs; one that doesn't is recorded as outcome "incomplete" (counted
             kept, the original stands). The next qa_adjudicating accepts such a
             chapter with no agent (autoAcceptIncompleteRepairs), so the book
@@ -1329,19 +1349,28 @@ internal/
             runs past the round cap and the stall guard (qaAutoAccepts, computed
             before the guards).
             The original for either kind of repair comes from readChapterTranscript:
-            missing or unreadable is rebuilt from the raw through sanitize's own
+            missing, or read and malformed (transcript.ErrMalformed), is rebuilt from the
+            raw through sanitize's own
             normalizeRaw + writeChapterLayers (the text, then the JSON, so a rebuild
-            stopped between them runs again; an unreadable file kept aside as
-            chNNN.json.unreadable first, a hard link or else a copy, never moved, so
-            no crash leaves the chapter missing). Missing with no complete raw is
+            stopped between them runs again), with a note naming the chapter in the
+            book's log. Any other read error (EIO, a permission, too many open files) is
+            tried 3 times, a second apart (retryRead, chapterread.go: every such read here,
+            in sanitizing, in an adoption's resume, in Generate's restore, of a raw just
+            decoded and of chapter_detecting's windows; a missing or malformed file is an
+            answer, never read again), then fails the stage, the file maybe whole. Nothing runs a failed stage again by itself: the job following the
+            book ends with it, and at retention 0 its transcripts go.
+            A malformed file is kept aside as chNNN.json.unreadable first (a hard link
+            or else a copy, never moved, so no crash leaves the chapter missing). Missing with no complete raw is
             judged as empty (clipChapter fails, readalong_aligning skips the chapter);
             otherwise a raw that is unreadable or incomplete fails the stage, read
             before any cut or decode. qa_sweep rebuilds a missing chapter before it
             sweeps (none left at all: only when every chapter has a complete raw), and
-            every unreadable one when qa.Run fails (every manifest chapter through
+            every malformed one when qa.Run fails (every manifest chapter through
             readChapterTranscript, then one more sweep): a continued run reaches it
             without sanitizing. A raw that isn't complete never replaces the
-            transcript its chapter has (sanitizedChapter). When sanitizing can only
+            transcript its chapter has (sanitizedChapter); behind a transcript marked
+            partial, a raw whose read keeps failing is an error (errReadChapter) in sanitizing,
+            aligning and Generate's restore: the whole text may be back. When sanitizing can only
             use an incomplete raw, it marks the normalized transcript
             from_incomplete_raw. For an older unmarked adoption, QA and alignment
             check that the incomplete raw reproduces the saved transcript exactly.
@@ -1764,7 +1793,8 @@ internal/
             the same transaction. FinishedBooks leaves goal-chapters books out (no
             agent spend to average). UnsweptGenerateBooks counts a book's retention
             from its LAST job's end (a continued book has the chapters job's mapping
-            and the generate job's).
+            and the generate job's) and carries that job's book, server, kind and state
+            (the sweep's awaitsReadalong).
             0006 (Phase 2b, accounts.go): accounts (provider PK: github | agent |
             agent/<kind>, the last keeping when that agent credential was set;
             login, signed_in_at, last_ok_at, refused_at, last_error), what the
@@ -4701,7 +4731,8 @@ internal/
             store.ErrSettled; a cancel that fails is tried stopTries (3) times, a
             poll apart, then the book is kept local, no_share_job, so a book that
             runs on alone never files),
-            and retention 0 purges its transcripts now; another claim of the job's
+            and retention 0 purges its transcripts now, unless a read-along still needs
+            them (purgeUnlessClaimed, skipForChain); another claim of the job's
             id holding its row (claimMoved: a later attempt running here, or,
             BR-LINK-RULE-2, another server's or pairing's claim of the same id and
             attempt, of a kind that follows an engine book: a podcast.fetch under
@@ -5040,8 +5071,9 @@ internal/
             coverage (the report's body_coverage, else the map's text coverage) it
             fails ("the ebook and the narration don't match: N% lined
             up", words the server's console matches; the report's lost-chapter
-            warning, when present, is the failed job's result {warning}, shown on
-            the Jobs tab), an ebook whose sha256 now differs from the map's fails ("the ebook
+            warning, when present, is in the failed job's result {warning}, shown on
+            the Jobs tab, with from_narration: true for a narration read-along, warning or
+            not), an ebook whose sha256 now differs from the map's fails ("the ebook
             changed while aligning; run it again"), else readalong.json
             (<stem>.readalong.json) is saved where the book is now (save:
             book_not_writable park until it can), bridge.json untouched, then
@@ -5076,12 +5108,17 @@ internal/
             read-along reads the transcript (skipForChain, in memory): the purge
             runs as any read-along job of that book ends, however it ends
             (chainEnded, from ReadalongJob's Run and Abandon), or chainPurgeAfter
-            (1 h) after the skip when none did and none is claimed here unended
-            (store.RunningBookJob: its server's readalong.align of the book, running
-            or parked; while one is, the purge waits for its end and is looked at
-            again every chainPurgeAfter) (that skip's own: a later skip of the
-            same engine book waits its own hour; the daily sweep leaves a skipped
-            book; a restart leaves it to the sweep);
+            (24 h) after the skip when none did. While one is claimed here unended
+            (readalongClaimed on store.RunningBookJob: its server's readalong.align of
+            the book, running or parked; a store error counts as one) nothing purges:
+            chainEnded and any job's end on the book (purgeUnlessClaimed) leave the
+            transcripts to the other claim's end, the asking claim excepted by id and
+            attempt, and the timer looks again every chainPurgeAfter (its own skip's
+            only: a later skip of the same engine book has its own wait). The skips
+            are in memory, so the sweep (at start and daily) leaves a skipped book and
+            also asks the store (awaitsReadalong): a book with a claimed read-along is
+            left at any retention, and one whose last job is a generate or chapters job
+            done under 24 h ago, too;
             HeldTranscripts lists the finished audio books' until (ended_at +
             retention, latest first past either of the server's bounds: 20000 rows
             or a 16 MiB body, capHeld; paths over 4096 left out) of the link's

@@ -304,12 +304,12 @@ func joinTokens(words []Word) []Word {
 	for _, w := range words {
 		text := clean(w.W)
 		if text == "" {
-			space = space || startsWithSpace(w.W)
+			space = space || StartsWithSpace(w.W)
 			continue
 		}
-		spaced := space || startsWithSpace(w.W)
+		spaced := space || StartsWithSpace(w.W)
 		space = false
-		if glue && (!spaced || closingPunct(text)) && w.Start-out[len(out)-1].End < SentencePause {
+		if glue && Continues(text, spaced, w.Start-out[len(out)-1].End) {
 			last := &out[len(out)-1]
 			last.W = norm.NFC.String(last.W + text)
 			last.End = max(last.End, w.End)
@@ -321,8 +321,15 @@ func joinTokens(words []Word) []Word {
 	return out
 }
 
-// startsWithSpace reports a piece that starts with whitespace.
-func startsWithSpace(s string) bool {
+// Continues reports whether a piece (text, trimmed) goes on with the word before it:
+// with no space before it or closing punctuation alone, and no pause of SentencePause
+// or more since that word ended.
+func Continues(text string, spaced bool, pause float64) bool {
+	return (!spaced || closingPunct(text)) && pause < SentencePause
+}
+
+// StartsWithSpace reports a piece that starts with whitespace.
+func StartsWithSpace(s string) bool {
 	r, _ := utf8.DecodeRuneInString(s)
 	return unicode.IsSpace(r)
 }

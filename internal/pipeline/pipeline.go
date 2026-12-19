@@ -242,6 +242,9 @@ type Executor struct {
 	// inject a fake so the retranscribing tail-clip path needs no real ffmpeg). nil in
 	// production - the retranscribing stage builds repair.FFmpegClipCutter.
 	clipCutter repair.ClipCutter
+	// adoptStep runs at each point an adoption can be stopped at (marked, raw, derived,
+	// layers: adoptRaw), for a test to stop it there. A no-op in production.
+	adoptStep func(step string) error
 	// backoff, when non-nil, overrides the agent rate-limit backoff schedule runAgent
 	// uses; nil uses agent.DefaultBackoff. A test injects a tiny schedule so a
 	// rate-limit retry path does not sleep for real minutes.
@@ -268,6 +271,7 @@ func NewExecutor(cfg Config) *Executor {
 		cfg.MonthlyBudget = func() float64 { return budget }
 	}
 	e := &Executor{
+		adoptStep:             func(string) error { return nil },
 		db:                    cfg.DB,
 		ffmpeg:                cfg.FFmpeg,
 		ffprobe:               cfg.FFprobe,
@@ -1072,14 +1076,14 @@ func (e *Executor) transcribeChapter(ctx context.Context, r scheduler.StageRepor
 		if !decoded.Remote && decoded.Seconds == 0 {
 			decoded.Seconds = time.Since(started).Seconds()
 		}
-		if !rawComplete(rawPath) {
+		raw, rerr := readChapterFile(ctx, rawPath)
+		if readFailed(rerr) {
+			return false, fmt.Errorf("asr: read chapter %d's transcript: %w", chapter, rerr)
+		}
+		if rerr != nil || !transcript.Complete(raw) {
 			return false, fmt.Errorf("asr: chapter %d produced an incomplete transcript", chapter)
 		}
-		isEmpty, cerr := rawIsEmpty(rawPath)
-		if cerr != nil {
-			return false, fmt.Errorf("asr: chapter %d check empty transcript: %w", chapter, cerr)
-		}
-		if !isEmpty {
+		if !rawIsEmpty(raw) {
 			return false, nil
 		}
 		if !emptyRetried {
@@ -1112,16 +1116,36 @@ func writeChapterLayers(workDir string, tr transcript.Transcript) error {
 // or the one it has where the raw isn't complete (cut short or damaged since asr, which
 // leaves none). found is false for a chapter with no transcript whose raw is cut short
 // past normalizing: it is lost, as readChapterTranscript has it, and qa_sweep names it.
-func sanitizedChapter(workDir string, prov asrProvenance, chapter int) (tr transcript.Transcript, found bool, err error) {
-	raw, err := os.ReadFile(filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter))) //nolint:gosec // path derives from the book's work dir
+// A read that keeps failing (retryRead) where the file would have decided is
+// errReadChapter.
+func sanitizedChapter(ctx context.Context, workDir string, prov asrProvenance, chapter int) (tr transcript.Transcript, found bool, err error) {
+	raw, err := readChapterFile(ctx, filepath.Join(workDir, transcript.RawDir, transcript.RawName(chapter)))
+	if cerr := ctx.Err(); cerr != nil && readFailed(err) {
+		// A stop cut the tries short: the raw may be whole, so the transcript the
+		// chapter has is never settled for on that.
+		return transcript.Transcript{}, true, fmt.Errorf("%w %d: %w", errReadChapter, chapter, cerr)
+	}
 	complete := err == nil && transcript.Complete(raw)
 	missing := false
 	if !complete {
-		tr, jerr := transcript.ReadNormalized(filepath.Join(workDir, transcript.JSONDir), chapter)
+		tr, jerr := readTranscript(ctx, workDir, chapter)
 		if jerr == nil {
+			if tr.FromIncompleteRaw && readFailed(err) {
+				// The whole raw may be back behind a read that failed: never settled
+				// for part of the text on that.
+				return transcript.Transcript{}, true, fmt.Errorf("%w %d: %w", errReadChapter, chapter, err)
+			}
 			return tr, true, nil
 		}
 		missing = errors.Is(jerr, os.ErrNotExist)
+		if readFailed(jerr) {
+			// A transcript the disk wouldn't hand over may be whole: never written
+			// over with what is left of the raw.
+			return transcript.Transcript{}, true, fmt.Errorf("%w %d transcript: %w", errReadChapter, chapter, jerr)
+		}
+	}
+	if readFailed(err) {
+		return transcript.Transcript{}, true, fmt.Errorf("%w %d: %w", errReadChapter, chapter, err)
 	}
 	if err != nil {
 		return transcript.Transcript{}, true, fmt.Errorf("read chapter %d: %w", chapter, err)
@@ -1191,7 +1215,7 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		tr, found, err := sanitizedChapter(book.WorkDir, prov, chNum)
+		tr, found, err := sanitizedChapter(ctx, book.WorkDir, prov, chNum)
 		if err != nil {
 			return scheduler.StageResult{}, fmt.Errorf("sanitize: %w", err)
 		}
@@ -1225,7 +1249,7 @@ func (e *Executor) sanitize(ctx context.Context, book store.Book, r scheduler.St
 // where the manifest has none); a missing manifest or no transcripts at all (with no
 // whole raw layer to rebuild them from) point at an out-of-order run, so they are loud
 // errors naming the stage that must precede this one. A missing chapter transcript is
-// rebuilt from the raw layer before the sweep, and an unreadable one after it, then swept
+// rebuilt from the raw layer before the sweep, and a malformed one after it, then swept
 // again (readChapterTranscript: a continued run reaches this stage without sanitizing
 // first). The detectors are fast and fully in-memory, so only the rebuild of missing
 // chapters and the measuring check ctx as they go.
@@ -1279,7 +1303,7 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		_, found, err := e.readChapterTranscript("qa_sweep", book.WorkDir, ch)
+		_, found, err := e.readChapterTranscript(ctx, r, "qa_sweep", book.WorkDir, ch)
 		if err != nil {
 			return scheduler.StageResult{}, err
 		}
@@ -1299,11 +1323,11 @@ func (e *Executor) qaSweep(ctx context.Context, book store.Book, r scheduler.Sta
 	in := qa.Input{WorkDir: book.WorkDir, Durations: durations}
 	rep, err := qa.Run(in)
 	if err != nil {
-		// A chapter transcript that can't be read is rebuilt from the raw layer
+		// A chapter transcript that is malformed is rebuilt from the raw layer
 		// (readChapterTranscript, as the repair and aligning stages do) and the sweep
 		// runs once more; one the raw can't rebuild fails naming both.
 		for _, ch := range manifest.Chapters {
-			if _, _, rerr := e.readChapterTranscript("qa_sweep", book.WorkDir, ch.Chapter); rerr != nil {
+			if _, _, rerr := e.readChapterTranscript(ctx, r, "qa_sweep", book.WorkDir, ch.Chapter); rerr != nil {
 				return scheduler.StageResult{}, rerr
 			}
 		}
@@ -1433,16 +1457,9 @@ func rawComplete(path string) bool {
 // transcription that still passes the structural Complete check. A normalize error
 // is NOT treated as empty (it is a different, non-empty failure); the caller only
 // uses this to trigger the empty-retry path.
-func rawIsEmpty(path string) (bool, error) {
-	raw, err := os.ReadFile(path) //nolint:gosec // path derives from the book's work dir
-	if err != nil {
-		return false, err
-	}
-	tr, nerr := transcript.Normalize(raw, transcript.Meta{})
-	if nerr != nil {
-		return false, nil
-	}
-	return len(tr.Segments) == 0, nil
+func rawIsEmpty(raw []byte) bool {
+	tr, err := transcript.Normalize(raw, transcript.Meta{})
+	return err == nil && len(tr.Segments) == 0
 }
 
 // hexSHA256 returns the hex-encoded sha256 over the concatenation of parts (one digest

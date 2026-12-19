@@ -2,6 +2,7 @@ package transcript
 
 import (
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -152,6 +153,33 @@ func TestNormalizeWhisperCppFixture(t *testing.T) {
 	}
 }
 
+// whisper.cpp 1.9.1's tokens for a last window it ended with no timestamp: the
+// end-of-text token is in the tokens and never in the segment's text, so it is no
+// word (the narration's text and the alignment are made from the words).
+func TestNormalizeWhisperCppEndOfText(t *testing.T) {
+	raw := []byte(`{"result":{"language":"en"},"transcription":[{"offsets":{"from":0,"to":900},"text":" don't care.","tokens":[
+		{"text":"[_BEG_]","offsets":{"from":0,"to":0}},{"text":" don","offsets":{"from":0,"to":200}},
+		{"text":"'t","offsets":{"from":200,"to":300}},{"text":" care","offsets":{"from":300,"to":800}},
+		{"text":".","offsets":{"from":800,"to":900}},{"text":"<|endoftext|>","offsets":{"from":900,"to":900}}]}]}`)
+	tr, err := Normalize(raw, Meta{Chapter: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, w := range tr.Segments[0].Words {
+		got = append(got, w.W)
+	}
+	if strings.Join(got, "|") != " don|'t| care|." {
+		t.Fatalf("words %q", got)
+	}
+	// Spoken text is never a control token.
+	for _, text := range []string{" <", "|", " [laughs]", " |>"} {
+		if isSpecialToken(text) {
+			t.Errorf("%q taken for a control token", text)
+		}
+	}
+}
+
 func TestCompleteRejectsMalformed(t *testing.T) {
 	cases := map[string][]byte{
 		"truncated":      []byte(`{"text": " partial", "segm`),
@@ -235,12 +263,25 @@ func TestReadNormalizedRejectsWrongSchema(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, JSONName(2)), []byte(`{"schema":"other/v9","chapter":2}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadNormalized(dir, 2); err == nil {
-		t.Fatal("ReadNormalized should reject a non-v1 schema")
+	if _, err := ReadNormalized(dir, 2); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("a non-v1 schema: %v, want ErrMalformed", err)
 	}
-	// A missing file surfaces its read error.
-	if _, err := ReadNormalized(dir, 99); err == nil {
-		t.Fatal("ReadNormalized should error on a missing file")
+	if err := os.WriteFile(filepath.Join(dir, JSONName(3)), []byte(`{not json`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadNormalized(dir, 3); !errors.Is(err, ErrMalformed) {
+		t.Fatalf("a file that isn't JSON: %v, want ErrMalformed", err)
+	}
+	// A missing file, or one that can't be read (a directory here), surfaces its
+	// read error, never as malformed.
+	if _, err := ReadNormalized(dir, 99); !errors.Is(err, os.ErrNotExist) || errors.Is(err, ErrMalformed) {
+		t.Fatalf("a missing file: %v", err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, JSONName(4)), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadNormalized(dir, 4); err == nil || errors.Is(err, ErrMalformed) {
+		t.Fatalf("a file that can't be read: %v, want the read's own error", err)
 	}
 }
 

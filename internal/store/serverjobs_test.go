@@ -305,7 +305,7 @@ func TestRunningBookJob(t *testing.T) {
 	}
 	running := func(server, kind string, library int64, p string) bool {
 		t.Helper()
-		ok, err := db.RunningBookJob(ctx, server, kind, library, p)
+		ok, err := db.RunningBookJob(ctx, server, kind, library, p, 0, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -323,6 +323,16 @@ func TestRunningBookJob(t *testing.T) {
 	}
 	if !running("srv-a", "readalong.align", lib, path) || running("srv-a", "readalong.align", 4, path) {
 		t.Fatal("the parked claim is not running, or another library's is")
+	}
+	// The asking claim excepts itself, never another job's nor its job's next attempt.
+	for _, tc := range []struct {
+		id      int64
+		attempt int
+		want    bool
+	}{{4, 1, false}, {5, 1, true}, {4, 0, true}} {
+		if got, err := db.RunningBookJob(ctx, "srv-a", "readalong.align", lib, path, tc.id, tc.attempt); err != nil || got != tc.want {
+			t.Fatalf("except claim %d of job %d: %v, %v", tc.attempt, tc.id, got, err)
+		}
 	}
 	if err := db.FinishServerJob(ctx, 4, 1, JobFailed, nil, "no"); err != nil {
 		t.Fatal(err)

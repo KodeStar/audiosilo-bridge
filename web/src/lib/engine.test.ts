@@ -23,6 +23,8 @@ describe('engine wording', () => {
     expect(budgetPercent(engineFixture({ month_spent_usd: 500 }))).toBe(100);
     expect(retentionText(30)).toBe('Kept 30 days after the job ends, then deleted');
     expect(retentionText(1)).toBe('Kept 1 day after the job ends, then deleted');
-    expect(retentionText(0)).toBe('Deleted as soon as the job ends');
+    expect(retentionText(0)).toBe(
+      'Deleted when the job ends, or a read-along that still needs them',
+    );
   });
 });

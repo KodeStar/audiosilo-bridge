@@ -39,7 +39,7 @@ import (
 // between aligned neighbours and every clip-repaired loop, aligns once more with
 // those words spliced in, moves each sentence's start to its speech onset and
 // writes readalong/map.json for the readalong.align job to save into the library.
-// The transcripts are read first (an unreadable one rebuilt from the raw layer),
+// The transcripts are read first (a malformed one rebuilt from the raw layer),
 // then the chapter FLACs a purge took are cut again: the heal and the onset snap
 // need the 16 kHz audio.
 
@@ -133,7 +133,7 @@ func (e *Executor) readalongSweep(ctx context.Context, book store.Book, rep *qa.
 	}
 	if rounds == 0 {
 		if plan := qa.MechanicalPlan(rep); plan != nil && plan.RetranscribeNeeded() {
-			if err := qa.WritePlan(book.WorkDir, plan); err != nil {
+			if err := writeRepairPlan(book.WorkDir, plan); err != nil {
 				return false, fmt.Errorf("qa_sweep: write the mechanical plan: %w", err)
 			}
 			if r.Note != nil {
@@ -245,7 +245,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 	start := time.Now()
 	rep := ReadalongReport{}
 
-	// The transcripts are read before any cut: a missing or unreadable one is rebuilt
+	// The transcripts are read before any cut: a missing or malformed one is rebuilt
 	// from the raw layer, and one that can't be fails the stage with nothing cut (one
 	// with no transcript and no complete raw is left out).
 	var loops []readalong.Window
@@ -257,7 +257,7 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		if err := ctx.Err(); err != nil {
 			return scheduler.StageResult{}, err
 		}
-		tr, found, err := e.readChapterTranscript("readalong_aligning", book.WorkDir, c.Chapter)
+		tr, found, err := e.readChapterTranscript(ctx, r, "readalong_aligning", book.WorkDir, c.Chapter)
 		if err != nil {
 			return scheduler.StageResult{}, err
 		}
@@ -265,7 +265,10 @@ func (e *Executor) readalongAlign(ctx context.Context, book store.Book, r schedu
 		// read-along flow makes those again, so one that has them aligns as it is
 		// and is named in the warning (Generate's restore drops and rebuilds them).
 		if found && tr.FromIncompleteRaw && !hasChapterDerived(book.WorkDir, c.Chapter) {
-			tr, err = restorePartialChapter(book.WorkDir, prov, c.Chapter, tr)
+			tr, err = restorePartialChapter(ctx, book.WorkDir, prov, c.Chapter, tr)
+			if errors.Is(err, errReadChapter) {
+				return scheduler.StageResult{}, fmt.Errorf("readalong_aligning: restore a partial transcript: %w", err)
+			}
 			if err != nil {
 				e.log.Warn("read-along: could not restore the partial chapter", "chapter", c.Chapter, "err", err)
 			}
@@ -554,7 +557,7 @@ func (e *Executor) healWindows(ctx context.Context, book store.Book, r scheduler
 			}
 		}
 		_ = os.Remove(clip)
-		raw, err := os.ReadFile(rawPath) //nolint:gosec // the book's work dir
+		raw, err := readChapterFile(ctx, rawPath)
 		if err != nil {
 			return nil, nil, fmt.Errorf("readalong_aligning: read heal window %d: %w", k+1, err)
 		}
