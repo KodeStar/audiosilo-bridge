@@ -457,11 +457,17 @@ internal/
             unit, and the second cluster's threshold is max(20, 0.02 nB) as the spike
             meant), Compose (whole-book time = the SERVER's file durations in its order
             + the in-file chapter start + the word time, never the manifest's cross-file
-            starts), HealWindows ([prev.end - 0.5, next.start + 0.5] per unaligned run,
+            starts; a heal's patch replaces the words starting in its window, with the
+            unspaced sub-word pieces that go on with the last of them (wordTail: not
+            after a 2 s pause, nor in a script written without spaces)),
+            HealWindows ([prev.end - 0.5, next.start + 0.5] per unaligned run,
             2-600 s; a section's TRAILING run from prev.end - 0.5 for its text at 10
             characters a second + 10 s, never past its chapter's end nor the next
             section's first aligned sentence, at most 600 s (a chapter-end loop, CotW
-            in the 3c-1 live run); cut at file boundaries, plus the extra windows
+            in the 3c-1 live run); a section's LEADING run of 100 characters or more
+            (under that, an unread chapter heading, nothing is heard again) up to
+            next.start + 0.5 for its text likewise, never before its chapter's start nor
+            the last aligned sentence before the section; cut at file boundaries, plus the extra windows
             (tail_verdicts and each local run of repeated 6-grams). Overlapping or
             touching windows merge, then long windows split into clips of at most 600 s), Onset/Snap (10 ms frame energies on one grid per
             chapter, p10 + 0.3 (p95 - p10), after-pause/run-start/mid-flow; start =

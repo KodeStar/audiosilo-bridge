@@ -496,6 +496,50 @@ func TestHealWindowsTrailingRun(t *testing.T) {
 	}
 }
 
+// A section's leading run (nothing aligned before it in the section) is healed up to
+// its first aligned sentence, from as far before it as its text could take, bounded by
+// its chapter's start and the last aligned sentence of the sections before. A chapter
+// heading nobody read is too little text to heal for.
+func TestHealWindowsLeadingRun(t *testing.T) {
+	tl, err := Compose(StyleFiles, []ManifestChapter{{Chapter: 1, FilePath: "a"}, {Chapter: 2, FilePath: "b"}},
+		[]AudioFile{{"a", 1000}, {"b", 1000}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Gaps of chars characters, then one sentence at t0.
+	sec := func(t0 float64, chars ...int) SectionResult {
+		var s SectionResult
+		at := 0
+		for _, c := range chars {
+			s.Gaps = append(s.Gaps, Gap{Start: at, End: at + c})
+			at += c
+		}
+		s.Spans = []Span{{Start: at, End: at + 10, T0: t0, T1: t0 + 5}}
+		return s
+	}
+	for _, tc := range []struct {
+		name string
+		secs []SectionResult
+		want []Window
+	}{
+		{"bounded by the text", []SectionResult{sec(1100, 300, 200)}, []Window{{File: 1, Start: 40, End: 100.5, Gaps: 2}}},
+		{"bounded by the chapter's start", []SectionResult{sec(1030, 5000)}, []Window{{File: 1, Start: 0, End: 30.5, Gaps: 1}}},
+		{"bounded by the section before", []SectionResult{sec(1100), {}, sec(1200, 5000)},
+			[]Window{{File: 1, Start: 104.5, End: 200.5, Gaps: 1}}},
+		{"never past 600 s", []SectionResult{sec(1900, 9000)}, []Window{{File: 1, Start: 300.5, End: 900.5, Gaps: 1}}},
+		{"just enough text", []SectionResult{sec(1100, 100)}, []Window{{File: 1, Start: 80, End: 100.5, Gaps: 1}}},
+		// Denied: an unread heading, however long the pause in its place, and a first
+		// sentence that starts with its chapter.
+		{"a heading", []SectionResult{sec(1100, 12, 87)}, nil},
+		{"no text", []SectionResult{sec(1100, 0)}, nil},
+		{"at the chapter's start", []SectionResult{sec(1001, 5000)}, nil},
+	} {
+		if got := tl.HealWindows(Result{Sections: tc.secs}, nil); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: windows %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // The Call of the Wild's shape (the 3c-1 live run): chapter 1's last 230 s are a
 // "buck buck" loop, so the section's last 3101 characters never aligned and the
 // next section starts in the next file. The trailing run is healed to the

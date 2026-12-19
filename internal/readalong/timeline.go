@@ -240,8 +240,14 @@ const (
 	// from its last aligned sentence for as long as its text could take to narrate
 	// at a slow 10 characters a second, plus 10 s, never past its chapter's end nor
 	// the next section's first aligned sentence. CotW's chapter-end loops took 13.5.
-	healTrailCharsPerSec = 10.0
-	healTrailSlack       = 10.0
+	// A section's leading run (no aligned sentence before it in the section) is
+	// bounded the same way before its first aligned sentence.
+	healCharsPerSec = 10.0
+	healRunSlack    = 10.0
+	// healLeadMinChars is the least text a leading run is healed for: a chapter's
+	// number, title and epigraph line are often not read, and the pause or music in
+	// their place holds nothing to hear.
+	healLeadMinChars = 100
 )
 
 // ChapterWindow is a chapter-relative stretch as a window (a tail_verdicts
@@ -289,13 +295,31 @@ func (tl Timeline) chapterEndAt(t float64) float64 {
 	return tl.FileStart[c.File] + c.End
 }
 
+// healItem is one sentence of a section for HealWindows: aligned (span), or not (its
+// text's length).
+type healItem struct {
+	start, chars int
+	span         *Span
+}
+
+// runChars is the length of a run of unaligned sentences.
+func runChars(run []healItem) int {
+	n := 0
+	for _, it := range run {
+		n += it.chars
+	}
+	return n
+}
+
 // HealWindows plans the gap heal (decision 8): every run of unaligned sentences
 // between two aligned ones in a section becomes [prev.end - 0.5, next.start + 0.5]
 // when 2 to 600 s long, and a section's trailing run (a loop that took its
 // chapter's end, say) [prev.end - 0.5, ...] for as long as its text could take
-// (healTrailCharsPerSec), never past its chapter's end nor the next section's first
-// aligned sentence, at most 600 s; each cut at a FILE boundary into one window per
-// file (each again 2 to 600 s); then the extra windows (tail_verdicts, the
+// (healCharsPerSec), never past its chapter's end nor the next section's first
+// aligned sentence, at most 600 s; a section's leading run, of healLeadMinChars or
+// more, [..., next.start + 0.5] likewise, never before its chapter's start nor the last
+// aligned sentence of the section before; each cut at a FILE boundary into one window
+// per file (each again 2 to 600 s); then the extra windows (tail_verdicts, the
 // transcript check's loops) are added, overlapping windows in a file merged, and a
 // merged window over 600 s divided evenly into clips of at most 600 s.
 func (tl Timeline) HealWindows(res Result, extra []Window) []Window {
@@ -311,18 +335,15 @@ func (tl Timeline) HealWindows(res Result, extra []Window) []Window {
 			}
 		}
 	}
+	prevT1 := math.Inf(-1) // the last aligned end of the sections before
 	var wins []Window
 	for si, sec := range res.Sections {
-		type item struct {
-			start, chars int
-			span         *Span
-		}
-		items := make([]item, 0, len(sec.Spans)+len(sec.Gaps))
+		items := make([]healItem, 0, len(sec.Spans)+len(sec.Gaps))
 		for k := range sec.Spans {
-			items = append(items, item{start: sec.Spans[k].Start, span: &sec.Spans[k]})
+			items = append(items, healItem{start: sec.Spans[k].Start, span: &sec.Spans[k]})
 		}
 		for _, g := range sec.Gaps {
-			items = append(items, item{start: g.Start, chars: max(0, g.End-g.Start)})
+			items = append(items, healItem{start: g.Start, chars: max(0, g.End-g.Start)})
 		}
 		sort.SliceStable(items, func(x, y int) bool { return items[x].start < items[y].start })
 		for k := 0; k < len(items); {
@@ -340,16 +361,22 @@ func (tl Timeline) HealWindows(res Result, extra []Window) []Window {
 				if d := b - a; d >= healMin && d <= healMax {
 					wins = append(wins, tl.cutAtFiles(a, b, j-k)...)
 				}
-			case k > 0:
-				chars := 0
-				for _, it := range items[k:j] {
-					chars += it.chars
+			case j < len(items):
+				if a, b, ok := tl.leadingWindow(prevT1, items[j].span.T0, runChars(items[k:j])); ok {
+					wins = append(wins, tl.cutAtFiles(a, b, j-k)...)
 				}
-				if a, b, ok := tl.trailingWindow(items[k-1].span.T1, nextT0[si], chars); ok {
+			case k > 0:
+				if a, b, ok := tl.trailingWindow(items[k-1].span.T1, nextT0[si], runChars(items[k:j])); ok {
 					wins = append(wins, tl.cutAtFiles(a, b, j-k)...)
 				}
 			}
 			k = j
+		}
+		if len(sec.Spans) > 0 {
+			prevT1 = math.Inf(-1)
+			for _, s := range sec.Spans {
+				prevT1 = max(prevT1, s.T1)
+			}
 		}
 	}
 	return LoopWindows(append(wins, extra...))
@@ -383,14 +410,28 @@ func LoopWindows(wins []Window) []Window {
 // trailingWindow is the whole-book stretch a section's trailing run of chars
 // characters may lie in after its last aligned sentence ended at t1: to its
 // chapter's end, the next aligned sentence (next) or as long as the text could take
-// (healTrailCharsPerSec), whichever comes first, at most 600 s. ok is false for no
+// (healCharsPerSec), whichever comes first, at most 600 s. ok is false for no
 // text, or a stretch under 2 s.
 func (tl Timeline) trailingWindow(t1, next float64, chars int) (a, b float64, ok bool) {
 	if chars <= 0 {
 		return 0, 0, false
 	}
 	a = t1 - healPad
-	b = min(tl.chapterEndAt(math.Nextafter(t1, math.Inf(-1))), next+healPad, t1+float64(chars)/healTrailCharsPerSec+healTrailSlack, a+healMax)
+	b = min(tl.chapterEndAt(math.Nextafter(t1, math.Inf(-1))), next+healPad, t1+float64(chars)/healCharsPerSec+healRunSlack, a+healMax)
+	return a, b, b-a >= healMin
+}
+
+// leadingWindow is the whole-book stretch a section's leading run of chars characters
+// may lie in before its first aligned sentence starts at t0: from the last aligned
+// sentence before the section (its end, prev), its chapter's start or as long before
+// as the text could take, whichever comes last, at most 600 s. ok is false under
+// healLeadMinChars, or a stretch under 2 s.
+func (tl Timeline) leadingWindow(prev, t0 float64, chars int) (a, b float64, ok bool) {
+	if chars < healLeadMinChars || len(tl.Chapters) == 0 {
+		return 0, 0, false
+	}
+	b = t0 + healPad
+	a = max(prev-healPad, tl.Chapters[tl.ChapterAt(t0)].Offset, t0-float64(chars)/healCharsPerSec-healRunSlack, b-healMax)
 	return a, b, b-a >= healMin
 }
 
