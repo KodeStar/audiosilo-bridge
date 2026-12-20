@@ -138,14 +138,12 @@ func Build(b Book) ([]byte, []Sentence, error) {
 	bodies := make([][]byte, len(secs))
 	for k, s := range secs {
 		paras := layout(s.items)
-		for p := range paras {
-			for i := range paras[p] {
-				n++
-				paras[p][i].Section, paras[p][i].ID = k, sentenceID(n)
-			}
-		}
 		sentences = append(sentences, Sentence{Section: k, Text: s.title, Kind: Heading})
 		for _, p := range paras {
+			for i := range p {
+				n++
+				p[i].Section, p[i].ID = k, sentenceID(n)
+			}
 			sentences = append(sentences, p...)
 		}
 		bodies[k] = sectionXHTML(lang, s.title, paras)

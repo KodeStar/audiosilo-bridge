@@ -247,7 +247,7 @@ func TestSentenceSpans(t *testing.T) {
 			}
 			continue
 		}
-		want = append(want, fmt.Sprintf("%d as-%d %s", s.Section, len(want)+1, s.Text))
+		want = append(want, fmt.Sprintf("%d %s %s", s.Section, s.ID, s.Text))
 		if s.ID != fmt.Sprintf("as-%d", len(want)) {
 			t.Fatalf("sentence %d has the id %q", len(want), s.ID)
 		}

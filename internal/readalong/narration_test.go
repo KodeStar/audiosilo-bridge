@@ -33,25 +33,44 @@ func narrated(t *testing.T, b narration.Book) (*Text, []narration.Sentence) {
 	return text, ss
 }
 
-func narrationBook() narration.Book {
-	var ws []narration.Word
-	add := func(t float64, text string) {
-		for _, w := range strings.Fields(text) {
-			ws = append(ws, narration.Word{W: " " + w, Start: t, End: t + 0.25})
-			t += 0.3
-		}
+// narrationMap is the map of text's alignment res, as the stage makes it, over a
+// file of the given length.
+func narrationMap(t *testing.T, res Result, text *Text, duration float64, file string) Map {
+	t.Helper()
+	tl, err := Compose(StyleMarkers, []ManifestChapter{{Chapter: 1}}, []AudioFile{{Path: "b.m4b", Duration: duration}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	add(0, `Chapter One. "Chapter One" is what it says & more.`)
-	add(5, "The heading's words again: One.")
-	add(20, "Chapter Two. Morning came, café and all.")
-	add(60, "The end.")
+	m, err := Build(res, text, tl, file, Generator{Version: "0.9.0", ASR: "large-v3", Now: time.Unix(0, 0)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// narrationWords are the words of text read from t on, 0.3 s each.
+func narrationWords(t float64, text string) []narration.Word {
+	var ws []narration.Word
+	for _, w := range strings.Fields(text) {
+		ws = append(ws, narration.Word{W: " " + w, Start: t, End: t + 0.25})
+		t += 0.3
+	}
+	return ws
+}
+
+func narrationBook() narration.Book {
+	ws := slices.Concat(
+		narrationWords(0, `Chapter One. "Chapter One" is what it says & more.`),
+		narrationWords(5, "The heading's words again: One."),
+		narrationWords(20, "Chapter Two. Morning came, café and all."),
+		narrationWords(60, "The end."))
 	return narration.Book{Title: "Book", Language: "en", Chapters: []narration.Chapter{{Title: "One", Start: 0}, {Title: "Chapter Two", Start: 20}},
 		Words: ws, Passages: []narration.Passage{{Start: 40, End: 50, Text: "Text with no times. Twice."}}}
 }
 
 // Every sentence of a narration EPUB is found in order (a heading's words said
-// again aren't taken for the heading), and every span's and gap's CFI, from the
-// same epubcfi port as an aligned map's, resolves to its sentence.
+// again aren't taken for the heading); TestNarrationMapIsTheSentenceSpans resolves
+// their CFIs.
 func TestFromNarration(t *testing.T) {
 	text, ss := narrated(t, narrationBook())
 	res, err := FromNarration(text, ss)
@@ -73,13 +92,6 @@ func TestFromNarration(t *testing.T) {
 		var found []Gap // spans and gaps by where they start
 		for _, sp := range sec.Spans {
 			found = append(found, Gap{sp.Start, sp.End})
-			cfi, err := text.CFI(sec.Index, sp.Start, sp.End)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if r, err := text.Resolve(sec.Index, cfi); err != nil || r != string(secs[k].Text[sp.Start:sp.End]) {
-				t.Fatalf("%s resolves to %q, %v", cfi, r, err)
-			}
 		}
 		found = append(found, sec.Gaps...)
 		slices.SortFunc(found, func(a, b Gap) int { return a.Start - b.Start })
@@ -94,23 +106,9 @@ func TestFromNarration(t *testing.T) {
 	if first := res.Sections[0].Spans[0]; string(secs[0].Text[first.Start:first.End]) != "Chapter One." || first.Start < len("One") {
 		t.Fatalf("first span %+v", first)
 	}
-	tl, err := Compose(StyleMarkers, []ManifestChapter{{Chapter: 1}}, []AudioFile{{Path: "b.m4b", Duration: 70}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := Build(res, text, tl, "Book.readalong.epub", Generator{Version: "0.9.0", ASR: "large-v3", Now: time.Unix(0, 0)}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := narrationMap(t, res, text, 70, "Book.readalong.epub")
 	if m.Ebook.File != "Book.readalong.epub" || m.Ebook.SHA256 != text.EPUB.SHA256 || m.Spans() != 6 || len(m.Sections[1].Gaps) != 2 {
 		t.Fatalf("map %+v", m)
-	}
-	for _, sec := range m.Sections {
-		for _, sp := range sec.Spans {
-			if !strings.HasPrefix(sp.CFI, "epubcfi(/6/") {
-				t.Fatalf("span CFI %s", sp.CFI)
-			}
-		}
 	}
 }
 
@@ -121,24 +119,13 @@ func TestFromNarration(t *testing.T) {
 // of one sentence and sentences with no times included.
 func TestNarrationMapIsTheSentenceSpans(t *testing.T) {
 	b := narrationBook()
-	at := 70.0
-	for _, w := range strings.Fields("The end. The end. “Don’t,” she said\u2014‘not 𝄞 <now>’ & so on. The end.") {
-		b.Words = append(b.Words, narration.Word{W: " " + w, Start: at, End: at + 0.25})
-		at += 0.3
-	}
+	b.Words = append(b.Words, narrationWords(70, "The end. The end. “Don’t,” she said\u2014‘not 𝄞 <now>’ & so on. The end.")...)
 	text, ss := narrated(t, b)
 	res, err := FromNarration(text, ss)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tl, err := Compose(StyleMarkers, []ManifestChapter{{Chapter: 1}}, []AudioFile{{Path: "b.m4b", Duration: 90}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := Build(res, text, tl, "readalong.epub", Generator{Version: "0.9.0", ASR: "large-v3", Now: time.Unix(0, 0)}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := narrationMap(t, res, text, 90, "readalong.epub")
 	var want, inFile, inMap []string
 	for _, s := range ss {
 		if s.Kind != narration.Heading {
