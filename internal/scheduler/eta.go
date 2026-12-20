@@ -156,11 +156,10 @@ func (s *Scheduler) ETASnapshot() map[int64]int64 {
 
 // asrRoute is the route the next segment would take, for the estimates.
 func (s *Scheduler) asrRoute() eta.ASRRoute {
-	if r, ok := s.exec.(interface{ RemoteASR() bool }); ok && r.RemoteASR() {
-		return eta.ASRRemote
-	}
-	if r, ok := s.exec.(interface{ LocalCPUASR() bool }); ok && r.LocalCPUASR() {
-		return eta.ASRLocalCPU
+	if r, ok := s.exec.(interface {
+		ASRRoute(context.Context) eta.ASRRoute
+	}); ok {
+		return r.ASRRoute(context.Background())
 	}
 	return eta.ASRLocal
 }

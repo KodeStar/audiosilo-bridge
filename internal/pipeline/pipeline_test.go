@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,6 +22,7 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/agent"
 	"github.com/kodestar/audiosilo-bridge/internal/asr"
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
+	"github.com/kodestar/audiosilo-bridge/internal/eta"
 	"github.com/kodestar/audiosilo-bridge/internal/events"
 	"github.com/kodestar/audiosilo-bridge/internal/execfile"
 	"github.com/kodestar/audiosilo-bridge/internal/scheduler"
@@ -50,6 +52,7 @@ type fakeBackend struct {
 	// non-empty), "once" empty on the first attempt then non-empty, "always" empty on
 	// every attempt. An empty attempt writes a valid-but-segmentless raw transcript.
 	emptyMode string
+	device    string // where Detect says it runs ("" the cpu)
 }
 
 func newFakeBackend() *fakeBackend {
@@ -59,7 +62,7 @@ func newFakeBackend() *fakeBackend {
 func (f *fakeBackend) ID() string { return "fake" }
 
 func (f *fakeBackend) Detect(context.Context) (asr.Capability, error) {
-	return asr.Capability{Backend: "fake", Available: true, Device: "cpu", Version: "fake"}, nil
+	return asr.Capability{Backend: "fake", Available: true, Device: cmp.Or(f.device, asr.DeviceCPU), Version: "fake"}, nil
 }
 
 func (f *fakeBackend) EnsureReady(context.Context) error { return f.ensureErr }
@@ -999,11 +1002,18 @@ type leavingBackend struct {
 	local time.Duration
 }
 
-func (b *leavingBackend) Device() string {
+func (b *leavingBackend) ID() string {
 	if b.gone.Load() {
-		return asr.DeviceCPU
+		return b.fakeBackend.ID()
 	}
-	return "remote"
+	return asr.IDWorker
+}
+
+func (b *leavingBackend) Detect(ctx context.Context) (asr.Capability, error) {
+	if b.gone.Load() {
+		return b.fakeBackend.Detect(ctx)
+	}
+	return asr.Capability{Backend: asr.IDWorker, Available: true, Device: "remote"}, nil
 }
 
 func (b *leavingBackend) Transcribe(ctx context.Context, job asr.Job) error {
@@ -1039,9 +1049,10 @@ func TestDecodeBoundFollowsAWorkerLeaving(t *testing.T) {
 				started := time.Now()
 				_, err := exe.transcribeChapter(t.Context(), scheduler.StageReport{}, fakeASR(b), audio.ChapterFileName(1), rawDir,
 					filepath.Join(rawDir, transcript.RawName(1)), audio.Chapter{Chapter: 1, Duration: 3600}, &asr.Decode{})
-				var pe *scheduler.ParkError
-				if errors.As(err, &pe) != (tc.park != "") || (pe == nil && err != nil) || (pe != nil && pe.Code != tc.park) {
-					t.Fatalf("the chapter ended with %v, want park %q", err, tc.park)
+				if tc.park != "" {
+					assertPark(t, err, tc.park)
+				} else if err != nil {
+					t.Fatal(err)
 				}
 				if got := time.Since(started); got != tc.took || b.tries.Load() != tc.tries {
 					t.Fatalf("took %v in %d tries, want %v in %d", got, b.tries.Load(), tc.took, tc.tries)
@@ -1051,25 +1062,25 @@ func TestDecodeBoundFollowsAWorkerLeaving(t *testing.T) {
 	}
 }
 
-// The estimates ask the same of the executor: its own backend's device, or the routed
-// backend's now.
-func TestLocalCPUASR(t *testing.T) {
+// The estimates ask the same of the executor: the route is the backend's now, whatever
+// was detected at startup.
+func TestASRRoute(t *testing.T) {
+	ctx := t.Context()
 	routed := &leavingBackend{fakeBackend: newFakeBackend()}
 	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(routed)}) // detected on a cpu
-	if exe.LocalCPUASR() {
-		t.Error("a segment going to a worker counts as this CPU's")
+	if got := exe.ASRRoute(ctx); got != eta.ASRRemote {
+		t.Errorf("a worker is connected: route %v", got)
 	}
 	routed.gone.Store(true)
-	if !exe.LocalCPUASR() {
-		t.Error("the worker went: the segment decodes on this CPU")
+	if got := exe.ASRRoute(ctx); got != eta.ASRLocalCPU {
+		t.Errorf("the worker went, the segment decodes on this CPU: route %v", got)
 	}
-	setup := fakeASR(newFakeBackend())
-	if !NewExecutor(Config{DataDir: t.TempDir(), ASR: setup}).LocalCPUASR() {
-		t.Error("a backend on the CPU")
-	}
-	setup.Cap.Device = asr.DeviceCUDA
-	if NewExecutor(Config{DataDir: t.TempDir(), ASR: setup}).LocalCPUASR() || NewExecutor(Config{DataDir: t.TempDir()}).LocalCPUASR() {
-		t.Error("a GPU, or no backend, counts as the CPU")
+	gpu := newFakeBackend()
+	gpu.device = asr.DeviceCUDA
+	for name, setup := range map[string]ASRSetup{"a GPU": fakeASR(gpu), "no backend": {}} {
+		if got := NewExecutor(Config{DataDir: t.TempDir(), ASR: setup}).ASRRoute(ctx); got != eta.ASRLocal {
+			t.Errorf("%s: route %v", name, got)
+		}
 	}
 }
 

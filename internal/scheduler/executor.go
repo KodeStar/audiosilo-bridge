@@ -52,11 +52,10 @@ type ProgressFunc func(done, total int)
 // no-op reporter for tests.
 type StageReport struct {
 	// ASRDecoded reports a completed first-pass segment, excluding setup, waits and retries.
-	ASRDecoded func(remote bool, audioSeconds, decodeSeconds float64)
-	Progress   ProgressFunc
-	Note       func(msg string)
-	Heartbeat  func()
-	// YieldWanted reports whether work that jumps the ASR queue waits for the lane.
+	ASRDecoded  func(remote bool, audioSeconds, decodeSeconds float64)
+	Progress    ProgressFunc
+	Note        func(msg string)
+	Heartbeat   func()
 	YieldWanted func() bool
 }
 

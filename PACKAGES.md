@@ -782,8 +782,9 @@ internal/
             ONCE with NoContext, and a second timeout parks asr_decode_timeout rather
             than running for hours; withDecodeBound asks the bound per attempt and again
             as it runs out, so a worker leaving mid-chapter gives the attempt the CPU's;
-            the ASR/retranscribe heartbeat ticker advances BOTH heartbeat_at AND progress_at, since those stages have no mid-chapter output,
-            so a live-but-slow decode trips neither the supervisor's stale-heartbeat nor
+            the ASR/retranscribe heartbeat ticker advances BOTH heartbeat_at AND
+            progress_at, since those stages have no mid-chapter output, so a
+            live-but-slow decode trips neither the supervisor's stale-heartbeat nor
             its no_progress detector), sanitizing ->
             internal/transcript normalization, qa_sweep -> the internal/qa sweep
             (writes both reports, branches on Report.Clean()). M5 made EVERY remaining
@@ -4796,22 +4797,18 @@ internal/
             contributing stage's only log the description step's. Estimates (the heartbeat's): the
             ASR rate for the current route in seconds per audio hour. Until its first
             measured decode a route starts at its seed: 900, or 10,000 for the Bridge's
-            own CPU (eta.ASRRoute; pipeline's LocalCPUASR, from workers.Router.Device).
-            Agent spend per audio hour summed over finished audio books, per ebook averaged, nil until
+            own CPU (the pipeline Executor's ASRRoute, read live). Agent spend per
+            audio hour summed over finished audio books, per ebook averaged, nil until
             one finished; this month's spend (MonthBounds, deleted books included).
             A new job reuses an ended run's transcripts (fromKeptTranscript, retention
             above 0: a fresh engine book seeded with the raws, on at sanitizing, or at
             chapter_detecting for a chapters job after a windowed read-along run, so
-            QA and every agent stage run afresh). transcriptRepaired says which runs
-            (bridge#206): done, or failed or cancelled at or past readalong_aligning,
-            readalongReuse's line, for generate, chapters.detect and
-            continueReadalongRun alike, since what failed there is not the
-            transcript's fault. A run that failed between sanitizing and
-            retranscribing, or at asr, is cleared as before, the way out when the
-            transcript itself is the problem (bridge#24). KeptTranscription (every raw
-            complete, the same settings), AudioCurrent and the retention still decide,
-            and store.ReplaceMappedBook swaps the books only while the old one is as
-            it was read.
+            QA and every agent stage run afresh). transcriptRepaired says which runs,
+            continueReadalongRun's too: done, or stopped at or past readalong_aligning
+            (bridge#206), never one its transcript may have failed (bridge#24).
+            KeptTranscription (every raw complete, the same settings), AudioCurrent and
+            the retention still decide, and store.ReplaceMappedBook swaps the books
+            only while the old one is as it was read.
             Retention (decision 5) is policy here: SweepTranscripts (daily) purges
             each finished (done, or failed/cancelled) book whose job ended at least
             retention_days ago and wasn't swept, through scratch.PurgeTranscripts,

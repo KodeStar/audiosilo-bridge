@@ -43,6 +43,7 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/agent"
 	"github.com/kodestar/audiosilo-bridge/internal/asr"
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
+	"github.com/kodestar/audiosilo-bridge/internal/eta"
 	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
 	"github.com/kodestar/audiosilo-bridge/internal/pricing"
 	"github.com/kodestar/audiosilo-bridge/internal/qa"
@@ -67,15 +68,15 @@ type ASRSetup struct {
 	Language string
 }
 
-// onCPU reports whether a segment would decode now on this machine's CPU: a routed
-// backend says where each goes (workers.Router), any other runs where it was
-// detected.
-func (s ASRSetup) onCPU() bool {
-	device := s.Cap.Device
-	if routed, ok := s.Backend.(interface{ Device() string }); ok {
-		device = routed.Device()
+// onCPU reports whether a segment would decode now on this machine's CPU. The backend
+// is asked, not Cap: the engine's routes each segment (workers.Router), so where one
+// goes changes as workers come and go.
+func (s ASRSetup) onCPU(ctx context.Context) bool {
+	if s.Backend == nil {
+		return false
 	}
-	return s.Backend != nil && device == asr.DeviceCPU
+	c, err := s.Backend.Detect(ctx)
+	return err == nil && c.Device == asr.DeviceCPU
 }
 
 // ToolConfig carries the explicit ffmpeg/ffprobe config paths so the executor can
@@ -418,19 +419,18 @@ func (e *Executor) ToolPaths() (ffmpeg, ffprobe string) {
 	return e.ffmpeg, e.ffprobe
 }
 
-// RemoteASR reports which route would handle a new segment now.
-func (e *Executor) RemoteASR() bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.asr.Backend != nil && e.asr.Backend.ID() == asr.IDWorker
-}
-
-// LocalCPUASR reports whether a new segment would decode now on this machine's CPU.
-func (e *Executor) LocalCPUASR() bool {
+// ASRRoute is the route a new segment would take now.
+func (e *Executor) ASRRoute(ctx context.Context) eta.ASRRoute {
 	e.mu.Lock()
 	setup := e.asr
 	e.mu.Unlock()
-	return setup.onCPU()
+	switch {
+	case setup.Backend != nil && setup.Backend.ID() == asr.IDWorker:
+		return eta.ASRRemote
+	case setup.onCPU(ctx):
+		return eta.ASRLocalCPU
+	}
+	return eta.ASRLocal
 }
 
 // ensureASR re-selects a backend when the frozen one is unavailable, adopting a
@@ -1101,7 +1101,7 @@ func asrDecodeTimeoutMsg(chapter int, bound time.Duration) string {
 // error is returned as-is.
 func (e *Executor) transcribeChapter(ctx context.Context, r scheduler.StageReport, setup ASRSetup, flac, rawDir, rawPath string, ch audio.Chapter, decoded *asr.Decode) (empty bool, err error) {
 	chapter := ch.Chapter
-	bound := func() time.Duration { return asrChapterDecodeBound(ch.Duration, setup.onCPU()) }
+	bound := func() time.Duration { return asrChapterDecodeBound(ch.Duration, setup.onCPU(ctx)) }
 	// noContext escalates on a decode timeout (context-conditioning drives the collapse we
 	// are here to break); emptyRetried tracks the one allowed empty-transcript retry. Both
 	// are independent one-shot state, so the two failure modes compose cleanly.
@@ -1131,7 +1131,7 @@ func (e *Executor) transcribeChapter(ctx context.Context, r scheduler.StageRepor
 			if ctx.Err() != nil {
 				return false, ctx.Err() // PARENT cancelled: a clean pause/shutdown, not a failure
 			}
-			if late := (*decodeTimeout)(nil); errors.As(context.Cause(dctx), &late) {
+			if late, ok := errors.AsType[*decodeTimeout](context.Cause(dctx)); ok {
 				// The CHILD deadline fired while the parent is alive: a decode timeout.
 				if !noContext {
 					e.log.Warn("asr: chapter decode exceeded its time bound; retrying without context-conditioning",

@@ -488,6 +488,7 @@ func (s *Scheduler) dispatch() {
 			sourceIOActive++
 		}
 	}
+	yielded := s.yieldedASR
 	s.mu.Unlock()
 
 	// Collect eligible candidates per lane.
@@ -515,7 +516,7 @@ func (s *Scheduler) dispatch() {
 	// that gave the lane up to it, and orders the rest breadth-first across series so
 	// each series opens an agent slot before ASR loops back to later books. One fill
 	// down that sorted slice offers the slot in exactly that priority.
-	sortASRLane(asr, books, finished, s.yieldedBook())
+	sortASRLane(asr, books, finished, yielded)
 	sortByID(agent)
 	sortByID(mech)
 
@@ -568,13 +569,6 @@ func sortASRLaneWithRanks(candidates []store.Book, ranks map[int64]int) {
 		}
 		return candidates[i].ID < candidates[j].ID
 	})
-}
-
-// yieldedBook is yieldedASR, read under its lock.
-func (s *Scheduler) yieldedBook() int64 {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.yieldedASR
 }
 
 // shortASRWaiting reports whether a book other than self waits for the ASR lane at

@@ -23,9 +23,6 @@ const (
 	noLocalMsg = "no worker is connected and the Bridge has no speech recognition of its own"
 )
 
-// deviceRemote is a worker's device as the routed backend reports it.
-const deviceRemote = "remote"
-
 // Router is the engine's ASR backend: a segment goes to a connected worker,
 // else to the Bridge's own ASR (Local: whisper.cpp on the CPU in the full
 // image, CUDA in cuda, mlx-whisper on a native Mac) or, when Wait says so or
@@ -66,15 +63,6 @@ func (r *Router) ID() string {
 	return asr.IDWorker
 }
 
-// Device is what a segment would run on now: the local backend's device, or remote
-// (a worker, connected or waited for).
-func (r *Router) Device() string {
-	if r.local() {
-		return r.LocalCap.Device
-	}
-	return deviceRemote
-}
-
 // Detect reports what a segment would run on now: the local backend, or a
 // worker (connected, or waited for: Detail says so). Always available: a book
 // with nowhere to transcribe waits for a worker rather than failing.
@@ -83,11 +71,11 @@ func (r *Router) Detect(ctx context.Context) (asr.Capability, error) {
 	case r.local():
 		return r.LocalCap, nil
 	case r.Hub.Connected():
-		return asr.Capability{Backend: asr.IDWorker, Available: true, Device: deviceRemote}, nil
+		return asr.Capability{Backend: asr.IDWorker, Available: true, Device: "remote"}, nil
 	case r.Wait():
-		return asr.Capability{Backend: asr.IDWorker, Available: true, Device: deviceRemote, Detail: "no worker connected; segments wait for one"}, nil
+		return asr.Capability{Backend: asr.IDWorker, Available: true, Device: "remote", Detail: "no worker connected; segments wait for one"}, nil
 	}
-	return asr.Capability{Backend: asr.IDWorker, Available: true, Device: deviceRemote, Detail: noLocalMsg + "; segments wait for a worker"}, nil
+	return asr.Capability{Backend: asr.IDWorker, Available: true, Device: "remote", Detail: noLocalMsg + "; segments wait for a worker"}, nil
 }
 
 // EnsureReady prepares the local backend when segments would run on it now

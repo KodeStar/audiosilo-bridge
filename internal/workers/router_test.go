@@ -85,8 +85,8 @@ func TestRouterFallback(t *testing.T) {
 	if err := r.Transcribe(context.Background(), j); err != nil || readRaw(t, j) != okRaw || local.runs.Load() != 1 || local.ready.Load() != 1 {
 		t.Fatalf("local = %v (runs %d, ready %d)", err, local.runs.Load(), local.ready.Load())
 	}
-	if r.ID() != "whisper-cpp" || r.Device() != asr.DeviceCPU {
-		t.Fatalf("id = %s, device = %s", r.ID(), r.Device())
+	if r.ID() != "whisper-cpp" {
+		t.Fatalf("id = %s", r.ID())
 	}
 	if c, _ := r.Detect(context.Background()); c.Device != "cpu" || !c.Available {
 		t.Fatalf("detect = %+v", c)
@@ -96,13 +96,13 @@ func TestRouterFallback(t *testing.T) {
 		t.Fatal("a usable local backend can't run")
 	}
 	wait = true
-	if r.CanRun() || r.Device() == asr.DeviceCPU {
-		t.Fatalf("a wait with no worker can run, on %s", r.Device())
+	if r.CanRun() {
+		t.Fatal("a wait with no worker can run")
 	}
 	if err := r.Transcribe(context.Background(), job(t)); parkCode(err) != state.ParkASRWorkerWaiting {
 		t.Fatalf("wait = %v", err)
 	}
-	if c, _ := r.Detect(context.Background()); !c.Available || c.Backend != asr.IDWorker {
+	if c, _ := r.Detect(context.Background()); !c.Available || c.Backend != asr.IDWorker || c.Device == asr.DeviceCPU {
 		t.Fatalf("detect, wait = %+v", c)
 	}
 	if local.runs.Load() != 1 {
@@ -135,8 +135,8 @@ func TestRouterRemote(t *testing.T) {
 			_ = h.Result(ctx, id, task.ID, workerproto.ResultMeta{Attempt: task.Attempt, Backend: "mlx-whisper", Model: "worker-model", Device: "metal", DecodeSeconds: 8}, []byte(okRaw))
 		}
 	}()
-	if r.ID() != asr.IDWorker || r.Device() == asr.DeviceCPU {
-		t.Fatalf("id = %s, device = %s", r.ID(), r.Device())
+	if c, _ := r.Detect(ctx); r.ID() != asr.IDWorker || c.Device == asr.DeviceCPU {
+		t.Fatalf("id = %s, detect = %+v", r.ID(), c)
 	}
 	j := job(t)
 	j.Result = &asr.Decode{}
