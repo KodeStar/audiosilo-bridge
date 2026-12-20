@@ -426,6 +426,15 @@ internal/
             joins words the same way for an unhealed chapter's Passage). A
             sentence ends at end punctuation or a 2 s pause (at most 60 words), a
             paragraph at a 1 s pause once it holds 2 sentences or 30 words (at most 250).
+            Every sentence, spoken or a Passage's, is a <span id="as-N"> (v2.8.0, for an
+            EPUB with Media Overlays, server#737: its SMIL needs an element per
+            sentence), N counted through the whole book, headings left out (they have no
+            span and aren't in the map); one space, outside the spans, between two.
+            Sentence.ID is that id, so the spans in the file and the map's spans and
+            gaps are one list (TestNarrationMapIsTheSentenceSpans). Same transcript,
+            same ids; another transcript may number them differently, so an id is never
+            a saved place. Changing this layout changes every EPUB's sha256 and KOReader
+            digest, and the CFIs and XPointers inside its paragraphs.
             BYTE-DETERMINISTIC: stored zip entries written raw with their CRCs, a 1980
             date, fixed versions and modes; dcterms:modified 2000-01-01, the
             identifier urn:audiosilo:narration:<sha256 of the section bodies>; a
@@ -501,7 +510,8 @@ internal/
             alone (TextCoverage with nothing lost).
             Phase 3d-1: FromNarration lines up the EPUB narration.Build made with
             the sentences it returned (each found in order in its section's text, so
-            every span keeps the time it was written with; a sentence not found is an
+            every span keeps the time it was written with, its CFI inside its
+            sentence's element, [as-N] asserted; a sentence not found is an
             error, never a guess); LoopWindows is HealWindows's merge and split for
             windows given directly (tail verdicts and loop runs).
             workdir.go names the stage's work-dir files (readalong/request.json,

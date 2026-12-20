@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kodestar/audiosilo-bridge/internal/epubcfi"
 	"github.com/kodestar/audiosilo-bridge/internal/narration"
 	"github.com/kodestar/audiosilo-bridge/internal/transcript"
 )
@@ -110,6 +111,85 @@ func TestFromNarration(t *testing.T) {
 				t.Fatalf("span CFI %s", sp.CFI)
 			}
 		}
+	}
+}
+
+// The map and the EPUB hold the same list: every span and gap of the map, in text
+// order, is one of the file's sentence spans (the same ids, in the file's order),
+// its CFI from the first character inside that element to the last, reading its
+// text. Sentences said twice, quotes, characters of two UTF-16 units, a paragraph
+// of one sentence and sentences with no times included.
+func TestNarrationMapIsTheSentenceSpans(t *testing.T) {
+	b := narrationBook()
+	at := 70.0
+	for _, w := range strings.Fields("The end. The end. “Don’t,” she said\u2014‘not 𝄞 <now>’ & so on. The end.") {
+		b.Words = append(b.Words, narration.Word{W: " " + w, Start: at, End: at + 0.25})
+		at += 0.3
+	}
+	text, ss := narrated(t, b)
+	res, err := FromNarration(text, ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tl, err := Compose(StyleMarkers, []ManifestChapter{{Chapter: 1}}, []AudioFile{{Path: "b.m4b", Duration: 90}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := Build(res, text, tl, "readalong.epub", Generator{Version: "0.9.0", ASR: "large-v3", Now: time.Unix(0, 0)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want, inFile, inMap []string
+	for _, s := range ss {
+		if s.Kind != narration.Heading {
+			want = append(want, s.ID+" "+s.Text)
+		}
+	}
+	for k, sec := range m.Sections {
+		doc, err := text.EPUB.Document(text.EPUB.Spine[k])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, el := range doc.ElementsByName("span") {
+			if len(el.Children) != 1 {
+				t.Fatalf("%s holds %d nodes", el.ID(), len(el.Children))
+			}
+			inFile = append(inFile, el.ID()+" "+el.Children[0].Data)
+		}
+		var cfis []string
+		for _, sp := range sec.Spans {
+			cfis = append(cfis, sp.CFI)
+		}
+		for _, g := range sec.Gaps {
+			cfis = append(cfis, g.CFI)
+		}
+		slices.SortFunc(cfis, func(a, b string) int {
+			c, err := epubcfi.CompareStrings(a, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		})
+		for _, cfi := range cfis {
+			r, err := epubcfi.Resolve(doc, cfi)
+			if err != nil {
+				t.Fatalf("%s: %v", cfi, err)
+			}
+			n := r.Start.Node
+			if n.Type != epubcfi.TextNode || r.End.Node != n || r.Start.Offset != 0 || r.End.Offset != n.Len16() {
+				t.Fatalf("%s isn't the whole of one text: %+v", cfi, r)
+			}
+			if id := n.Parent.ID(); !strings.Contains(cfi, "["+id+"]") {
+				t.Fatalf("%s lies in the element %q", cfi, id)
+			}
+			inMap = append(inMap, n.Parent.ID()+" "+r.Text(doc))
+		}
+	}
+	if len(want) != 12 || strings.Join(inFile, "|") != strings.Join(want, "|") {
+		t.Fatalf("the file's spans %q\nwant             %q", inFile, want)
+	}
+	if strings.Join(inMap, "|") != strings.Join(want, "|") {
+		t.Fatalf("the map's sentences %q\nwant                %q", inMap, want)
 	}
 }
 
