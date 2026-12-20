@@ -993,6 +993,20 @@ func TestASRChapterDecodeBound(t *testing.T) {
 	}
 }
 
+// The backend's own limit on its tool stays past the pipeline's bound: killed by that
+// limit first, a slow decode would fail the book with no retry and no park.
+func TestDecodeBoundEndsBeforeTheToolsLimit(t *testing.T) {
+	for _, device := range []string{asr.DeviceCPU, asr.DeviceMetal, asr.DeviceCUDA, asr.DeviceVulkan} {
+		for minutes := range 12 * 60 {
+			seconds := float64(minutes * 60)
+			bound, limit := asrChapterDecodeBound(seconds, device == asr.DeviceCPU), asr.DecodeLimit(seconds, device)
+			if bound >= limit {
+				t.Fatalf("a %d min chapter on %s: bound %v, the tool's limit %v", minutes, device, bound, limit)
+			}
+		}
+	}
+}
+
 // leavingBackend is a routed backend whose worker goes an hour into the first decode:
 // the segment starts again on this machine's CPU, where it takes local.
 type leavingBackend struct {

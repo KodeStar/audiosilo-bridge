@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/kodestar/audiosilo-bridge/internal/toolfetch"
 )
@@ -110,11 +111,28 @@ type Job struct {
 	// does not replay identically on every retry; first-pass ASR leaves it false.
 	NoContext bool
 	// Start and Duration place the audio in the book, in seconds (0 when not
-	// known, as for a repair clip). A local backend ignores them; a remote
-	// worker's task carries them (the transcript's times stay relative to the
-	// audio either way).
+	// known, as for a repair clip). A local backend reads only Duration
+	// (DecodeLimit); a remote worker's task carries both (the transcript's times
+	// stay relative to the audio either way).
 	Start    float64
 	Duration float64
+}
+
+// minDecodeLimit is the shortest DecodeLimit, and the limit for audio of an
+// unknown length. A var so tests can shorten it.
+var minDecodeLimit = 2 * time.Hour
+
+// DecodeLimit is the longest a local backend's tool may run on one segment: the
+// backstop that ends a hung one. It follows the audio's length and the device
+// (a CPU is the slow one), so it stays past the bound the pipeline sets on a
+// chapter's decode (asrChapterDecodeBound): that one has to end a slow decode,
+// as it retries it and then parks, where a tool killed here fails the book.
+func DecodeLimit(audioSeconds float64, device string) time.Duration {
+	multiple := 4.0
+	if device == DeviceCPU {
+		multiple = 12
+	}
+	return max(minDecodeLimit, time.Duration(multiple*audioSeconds*float64(time.Second)))
 }
 
 // Backend is one ASR implementation. Detect is cheap and side-effect-free (probe

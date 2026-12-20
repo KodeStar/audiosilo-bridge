@@ -354,8 +354,11 @@ internal/
             time is the scheduler's job (Lane A cap 1); this package doesn't
             self-serialize. Never seeds the initial prompt with a guess. Gated live
             smoke: -tags asrlive. Phase 1b: Job.Start/Duration place the audio in
-            the book (informational for a local backend; a worker task carries them);
-            the Bridge's engine runs every Job through workers.Router.
+            the book (a worker task carries them; a local backend reads only Duration);
+            the Bridge's engine runs every Job through workers.Router. DecodeLimit is
+            the backstop on a local backend's tool: at least 2 h, else 4x the audio
+            (12x on a CPU), always past the pipeline's asrChapterDecodeBound, whose
+            timeout retries and parks where a tool killed here fails the book.
   transcript/ the normalized transcript contract (audiosilo-transcript/v1) + Sanitize
             (NaN/Infinity->null, string-aware) + format-detecting adapters (openai-whisper
             /mlx AND whisper.cpp -ojf; its special tokens, [_..._] and <|...|>, are no

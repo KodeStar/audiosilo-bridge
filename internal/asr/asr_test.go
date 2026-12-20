@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"github.com/kodestar/audiosilo-bridge/internal/execfile"
@@ -869,6 +870,56 @@ func TestWhisperCppThreadsArg(t *testing.T) {
 		has := strings.Contains(string(got), "-t\n16\n")
 		if hasT := hasLine(string(got), "-t"); hasT != (threads > 0) || (threads > 0 && !has) {
 			t.Errorf("threads %d: args %q", threads, got)
+		}
+	}
+}
+
+// TestDecodeLimitFollowsTheAudio: a tool is stopped past DecodeLimit for its
+// segment's length, so a long chapter on a slow machine isn't cut off at the limit
+// a short one has.
+func TestDecodeLimitFollowsTheAudio(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell-script fake is unix-only")
+	}
+	for _, c := range []struct {
+		seconds float64
+		device  string
+		want    time.Duration
+	}{
+		{0, DeviceCPU, 2 * time.Hour}, {600, DeviceCPU, 2 * time.Hour}, {3600, DeviceCPU, 12 * time.Hour},
+		{1800, DeviceCUDA, 2 * time.Hour}, {3600, DeviceMetal, 4 * time.Hour},
+	} {
+		if got := DecodeLimit(c.seconds, c.device); got != c.want {
+			t.Errorf("DecodeLimit(%vs, %s) = %v, want %v", c.seconds, c.device, got, c.want)
+		}
+	}
+
+	was := minDecodeLimit
+	minDecodeLimit = 50 * time.Millisecond
+	t.Cleanup(func() { minDecodeLimit = was })
+	const slow = `#!/bin/sh
+sleep 0.5
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -of) OUT="$2"; shift 2;;
+    *) shift;;
+  esac
+done
+if [ -n "$OUT" ]; then echo '{}' > "$OUT.json"; fi
+`
+	dataDir := t.TempDir()
+	cpp := newWhisperCpp(SelectConfig{WhisperCLIPath: writeScript(t, filepath.Join(t.TempDir(), "whisper-cli"), slow), DataDir: dataDir, Log: discardLogger()})
+	seedWhisperModel(t, cpp, dataDir)
+	mlx := newMLXWhisper(SelectConfig{DataDir: dataDir, Log: discardLogger()})
+	writeScript(t, mlx.venvBin(dataDir, "python"), slow)
+	for _, b := range []Backend{cpp, mlx} {
+		job := Job{Audio: filepath.Join(dataDir, "ch001.flac"), OutDir: filepath.Join(dataDir, "raw"), Chapter: 1}
+		if err := b.Transcribe(t.Context(), job); err == nil {
+			t.Errorf("%s: a tool past its limit wasn't stopped", b.ID())
+		}
+		job.Duration = 3600
+		if err := b.Transcribe(t.Context(), job); err != nil {
+			t.Errorf("%s: an hour's chapter was cut off: %v", b.ID(), err)
 		}
 	}
 }

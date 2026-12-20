@@ -211,7 +211,7 @@ func (m *mlxWhisper) Transcribe(ctx context.Context, job Job) error {
 		// repetition collapse cannot replay identically on the retry.
 		args = append(args, "--condition-on-previous-text", "False")
 	}
-	if out, err := runTool(ctx, 2*time.Hour, python, args...); err != nil {
+	if out, err := runTool(ctx, DecodeLimit(job.Duration, DeviceMetal), python, args...); err != nil {
 		return fmt.Errorf("mlx_whisper chapter %d: %w: %s", job.Chapter, err, out)
 	}
 	return nil
