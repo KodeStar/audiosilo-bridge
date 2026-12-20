@@ -88,6 +88,13 @@ func TestReadalongFromNarrationWrites(t *testing.T) {
 	// A pair whose EPUB is laid out another way (an older Bridge's, its sentences in
 	// no spans) is replaced whole, the map with it: never one without the other.
 	mustWrite(t, epub, "an older Bridge's EPUB")
+	older := m
+	older.Ebook.SHA256 = fileSHA(t, epub)
+	olderRaw, err := readalong.Encode(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(adir, readalongName), string(olderRaw))
 	hr.srv.addKind(304, ReadalongKind, "Author/Book", `{}`)
 	hr.waitFor("made again", func() bool { s, _ := hr.srv.final(304); return s == link.StateDone })
 	if again := readMap(t, filepath.Join(adir, readalongName)); again.Ebook.SHA256 != m.Ebook.SHA256 || fileSHA(t, epub) != m.Ebook.SHA256 {
