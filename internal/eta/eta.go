@@ -157,7 +157,8 @@ type Book struct {
 	// Chapters is the manifest chapter count (0 = unknown -> DefaultChapters).
 	Chapters    int
 	DurationSec float64
-	RemoteASR   bool
+	// ASR is the route its next segment would take.
+	ASR ASRRoute
 	// Progress is the per-stage done/total keyed by stage name (may be nil).
 	Progress map[string]Progress
 	// MaxAgentsPerBook is the fan-out width for supported stages. Zero preserves
@@ -169,8 +170,25 @@ type Book struct {
 	Goal string
 }
 
-// SeedASRSecondsPerAudioHour is the first-pass estimate until a route has decoded audio.
-const SeedASRSecondsPerAudioHour = 900
+// The first-pass estimates until a route has decoded audio, in decode seconds per
+// audio hour: SeedASRSecondsPerAudioHour for a worker or a GPU, and for the Bridge's
+// own CPU SeedCPUASRSecondsPerAudioHour, measured as 10,100 to 10,300 on an Intel
+// N305 (whisper.cpp, large-v3-turbo).
+const (
+	SeedASRSecondsPerAudioHour    = 900
+	SeedCPUASRSecondsPerAudioHour = 10000
+)
+
+// ASRRoute is where a segment would decode now, as far as the estimates tell
+// routes apart: a connected worker, or the Bridge's own backend, on its CPU or not.
+type ASRRoute int
+
+// The zero value is a local backend with an accelerator.
+const (
+	ASRLocal ASRRoute = iota
+	ASRLocalCPU
+	ASRRemote
+)
 
 // ASRRateKey names the rates-table row, measured in decode seconds per audio hour.
 func ASRRateKey(remote bool) string {
@@ -180,9 +198,14 @@ func ASRRateKey(remote bool) string {
 	return "asr_local_per_audio_hour"
 }
 
-func ASRSecondsPerAudioHour(rates map[string]float64, remote bool) float64 {
-	if rate := rates[ASRRateKey(remote)]; rate > 0 {
+// ASRSecondsPerAudioHour is the decode seconds an hour of audio takes on route: the
+// rate learned there, else its seed.
+func ASRSecondsPerAudioHour(rates map[string]float64, route ASRRoute) float64 {
+	if rate := rates[ASRRateKey(route == ASRRemote)]; rate > 0 {
 		return rate
+	}
+	if route == ASRLocalCPU {
+		return SeedCPUASRSecondsPerAudioHour
 	}
 	return SeedASRSecondsPerAudioHour
 }
@@ -312,12 +335,14 @@ func remainingSegments(b Book, rates map[string]float64) []segment {
 		units := stageRemainingUnits(b, cur, isCurrent)
 		var seconds float64
 		if cur == state.ASR {
-			// ASR is learned per audio hour on the route the next segment takes.
+			// ASR is learned per audio hour on the route the next segment takes. The
+			// per-chapter seed was taken at SeedASRSecondsPerAudioHour, whatever route
+			// this book takes.
 			hoursPerChapter := stageUnits[state.ASR].seed / SeedASRSecondsPerAudioHour
 			if b.DurationSec > 0 {
 				hoursPerChapter = b.DurationSec / 3600 / float64(stageTotalUnits(b, cur))
 			}
-			seconds = hoursPerChapter * ASRSecondsPerAudioHour(rates, b.RemoteASR) * float64(units)
+			seconds = hoursPerChapter * ASRSecondsPerAudioHour(rates, b.ASR) * float64(units)
 		} else {
 			seconds = float64(units) * rateFor(cur, rates)
 		}

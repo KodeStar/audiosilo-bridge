@@ -38,10 +38,10 @@ func (s *Scheduler) publishETAs(ctx context.Context, books []store.Book, finishe
 	if v, ok := s.exec.(interface{ AgentMaxPerBook() int }); ok {
 		fanout = max(1, v.AgentMaxPerBook())
 	}
-	remote := s.remoteASR()
+	route := s.asrRoute()
 	for _, b := range books {
 		in := toETABook(b, progressByBook[b.ID], fanout)
-		in.RemoteASR = remote
+		in.ASR = route
 		inputs = append(inputs, in)
 	}
 
@@ -154,17 +154,23 @@ func (s *Scheduler) ETASnapshot() map[int64]int64 {
 	return out
 }
 
-func (s *Scheduler) remoteASR() bool {
-	route, ok := s.exec.(interface{ RemoteASR() bool })
-	return ok && route.RemoteASR()
+// asrRoute is the route the next segment would take, for the estimates.
+func (s *Scheduler) asrRoute() eta.ASRRoute {
+	if r, ok := s.exec.(interface{ RemoteASR() bool }); ok && r.RemoteASR() {
+		return eta.ASRRemote
+	}
+	if r, ok := s.exec.(interface{ LocalCPUASR() bool }); ok && r.LocalCPUASR() {
+		return eta.ASRLocalCPU
+	}
+	return eta.ASRLocal
 }
 
 // ASRSecondsPerAudioHour is the heartbeat estimate for the route the next segment would take.
 func (s *Scheduler) ASRSecondsPerAudioHour() float64 {
-	remote := s.remoteASR()
+	route := s.asrRoute()
 	s.rateMu.Lock()
 	defer s.rateMu.Unlock()
-	return eta.ASRSecondsPerAudioHour(s.rates, remote)
+	return eta.ASRSecondsPerAudioHour(s.rates, route)
 }
 
 // minASRSampleAudioSeconds is the shortest segment the ASR rate learns from. A

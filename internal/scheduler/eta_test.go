@@ -51,6 +51,32 @@ func TestLiveASRRateFollowsRoute(t *testing.T) {
 	}
 }
 
+// deviceStub is a routed executor that says whether its local backend is a CPU.
+type deviceStub struct {
+	routedStub
+	cpu bool
+}
+
+func (d *deviceStub) LocalCPUASR() bool { return d.cpu && !d.remote }
+
+func TestASRSeedFollowsTheLocalDevice(t *testing.T) {
+	h := newHarness(t)
+	exec := &deviceStub{routedStub: routedStub{StubExecutor: NewStubExecutor(0, 0)}, cpu: true}
+	s := New(h.openDB(t), h.hub, exec, 1, h.workRoot, false)
+	if got := s.ASRSecondsPerAudioHour(); got != eta.SeedCPUASRSecondsPerAudioHour {
+		t.Fatalf("a CPU with nothing decoded: %v", got)
+	}
+	exec.remote = true
+	if got := s.ASRSecondsPerAudioHour(); got != eta.SeedASRSecondsPerAudioHour {
+		t.Fatalf("a worker with nothing decoded: %v", got)
+	}
+	exec.remote = false
+	s.recordASRRate(t.Context(), false, 3600, 7200)
+	if got := s.ASRSecondsPerAudioHour(); got != 7200 {
+		t.Fatalf("a CPU that decoded an hour in two: %v", got)
+	}
+}
+
 func TestStageActiveMatchesASRHolder(t *testing.T) {
 	h := newHarness(t)
 	s := New(h.openDB(t), h.hub, NewStubExecutor(0, 0), 1, h.workRoot, false)

@@ -776,11 +776,13 @@ internal/
             0444, write asr.json provenance, account scratch; after a chapter done in
             this run, with one left and shorter work waiting for the lane, it returns
             scheduler.ErrYield and goes on later as any resume does; each chapter decode is
-            bounded by asrChapterDecodeBound = max(10min, 3x audio duration) - a
+            bounded by asrChapterDecodeBound = max(10min, 3x audio duration, or 10x
+            on this machine's own CPU, where an N305 takes 2.8x) - a
             whisper repetition-collapse decode that blows past it is killed and retried
             ONCE with NoContext, and a second timeout parks asr_decode_timeout rather
-            than running for hours; the ASR/retranscribe heartbeat ticker advances BOTH
-            heartbeat_at AND progress_at, since those stages have no mid-chapter output,
+            than running for hours; withDecodeBound asks the bound per attempt and again
+            as it runs out, so a worker leaving mid-chapter gives the attempt the CPU's;
+            the ASR/retranscribe heartbeat ticker advances BOTH heartbeat_at AND progress_at, since those stages have no mid-chapter output,
             so a live-but-slow decode trips neither the supervisor's stale-heartbeat nor
             its no_progress detector), sanitizing ->
             internal/transcript normalization, qa_sweep -> the internal/qa sweep
@@ -1954,8 +1956,7 @@ internal/
             series locks via state.HoldsSeriesLock, state.JumpsASRQueue first then
             breadth-first-across-series ASR ordering; yields are not simulated). The
             post-M9 round added LaneCaps.MechanicalSourceIO: the simulation charges a
-            mechanical stage
-            with state.ReadsSource against that scarce sub-slot (continue, never
+            mechanical stage with state.ReadsSource against that scarce sub-slot (continue, never
             break - a work-dir-only stage still overlaps a library read), so the
             queue ETA models the scheduler's source-IO serialization instead of
             predicting 2x the real inspect/split parallelism. Phase 1a: a parked or
@@ -4793,9 +4794,10 @@ internal/
             scheduler restartReadmitCodes, and runs a describe job again). The reasons
             speak of "a job paused at the cap": a generate job's description and the
             contributing stage's only log the description step's. Estimates (the heartbeat's): the
-            ASR rate for the current route in seconds per audio hour. Each route starts
-            at 900 until its first measured decode. Agent spend per
-            audio hour summed over finished audio books, per ebook averaged, nil until
+            ASR rate for the current route in seconds per audio hour. Until its first
+            measured decode a route starts at its seed: 900, or 10,000 for the Bridge's
+            own CPU (eta.ASRRoute; pipeline's LocalCPUASR, from workers.Router.Device).
+            Agent spend per audio hour summed over finished audio books, per ebook averaged, nil until
             one finished; this month's spend (MonthBounds, deleted books included).
             Retention (decision 5) is policy here: SweepTranscripts (daily) purges
             each finished (done, or failed/cancelled) book whose job ended at least
