@@ -85,6 +85,22 @@ func TestReadalongFromNarrationWrites(t *testing.T) {
 		t.Fatalf("the unchanged EPUB was written again: %v %v", info.ModTime(), err)
 	}
 
+	// A pair whose EPUB is laid out another way (an older Bridge's, its sentences in
+	// no spans) is replaced whole, the map with it: never one without the other.
+	mustWrite(t, epub, "an older Bridge's EPUB")
+	older := m
+	older.Ebook.SHA256 = fileSHA(t, epub)
+	olderRaw, err := readalong.Encode(older)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(adir, readalongName), string(olderRaw))
+	hr.srv.addKind(304, ReadalongKind, "Author/Book", `{}`)
+	hr.waitFor("made again", func() bool { s, _ := hr.srv.final(304); return s == link.StateDone })
+	if again := readMap(t, filepath.Join(adir, readalongName)); again.Ebook.SHA256 != m.Ebook.SHA256 || fileSHA(t, epub) != m.Ebook.SHA256 {
+		t.Fatalf("after an older EPUB, the map names %s and the EPUB is %s", again.Ebook.SHA256, fileSHA(t, epub))
+	}
+
 	// A single-file book's pair is prefixed.
 	hr.srv.addKind(303, ReadalongKind, "Loose.m4b", `{}`)
 	hr.waitFor("single", func() bool { s, _ := hr.srv.final(303); return s == link.StateDone })
@@ -135,6 +151,9 @@ func TestReadalongFromNarrationRefusals(t *testing.T) {
 		}, string(errNarrationOff)},
 		{"the EPUB was purged", nil, func(_ *harness, b store.Book) {
 			_ = os.Remove(filepath.Join(b.WorkDir, readalong.NarrationPath))
+		}, string(errNarrationPurged)},
+		{"the EPUB isn't the map's", nil, func(_ *harness, b store.Book) {
+			_ = os.WriteFile(filepath.Join(b.WorkDir, readalong.NarrationPath), []byte("another build"), 0o600)
 		}, string(errNarrationPurged)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

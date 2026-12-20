@@ -75,9 +75,13 @@ const (
 
 // Sentence is one piece of a section's text in document order: Section is the
 // section's position (0 for the first), T0 and T1 the first word's start and the
-// last word's end (Spoken only).
+// last word's end (Spoken only). ID is the id of the span that holds it in the
+// EPUB, "as-1" for its section's first (sentenceID; each section is a file, so an
+// ID is one sentence's only with its Section), "" for a heading, which has no span:
+// the sentences with an ID are the map's spans and gaps, one for one.
 type Sentence struct {
 	Section int
+	ID      string
 	Text    string
 	T0, T1  float64
 	Kind    Kind
@@ -133,13 +137,15 @@ func Build(b Book) ([]byte, []Sentence, error) {
 	bodies := make([][]byte, len(secs))
 	for k, s := range secs {
 		paras := layout(s.items)
-		for p := range paras {
-			for i := range paras[p] {
-				paras[p][i].Section = k
-			}
-		}
 		sentences = append(sentences, Sentence{Section: k, Text: s.title, Kind: Heading})
+		// From 1 in each section: a reader may look a saved place up by its id, so
+		// one more sentence in a chapter must not renumber the chapters after it.
+		n := 0
 		for _, p := range paras {
+			for i := range p {
+				n++
+				p[i].Section, p[i].ID = k, sentenceID(n)
+			}
 			sentences = append(sentences, p...)
 		}
 		bodies[k] = sectionXHTML(lang, s.title, paras)

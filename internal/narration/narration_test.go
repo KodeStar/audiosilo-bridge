@@ -5,7 +5,11 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
+	"errors"
 	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -52,7 +56,7 @@ func TestDeterministic(t *testing.T) {
 	if !bytes.Equal(a, b) {
 		t.Fatal("two builds differ")
 	}
-	const golden = "233e99a13fba8b11de380c45853f87e6741cef3af66822a827b36795d6b3a5a7"
+	const golden = "102404bcf891ef43423f859db7698efa77eb4ec7c0b9741bce75f3348d7a5cfd"
 	if got := sum(a); got != golden {
 		t.Fatalf("sha256 = %s, want %s", got, golden)
 	}
@@ -147,16 +151,117 @@ func TestLayout(t *testing.T) {
 	zr, _ := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	c1 := read(t, zr, "OEBPS/text/c0001.xhtml")
 	for _, s := range []string{"<h1>One</h1>",
-		`<p>Chapter one. It was a &quot;dark&quot; &amp; stormy night!</p>`,
-		"<p>The rain fell on the café &lt;roof&gt;. Then quiet.</p>", `lang="en" xml:lang="en"`} {
+		`<p><span id="as-1">Chapter one.</span> <span id="as-2">It was a &quot;dark&quot; &amp; stormy night!</span></p>`,
+		`<p><span id="as-3">The rain fell</span> <span id="as-4">on the café &lt;roof&gt;.</span> <span id="as-5">Then quiet.</span></p>`, `lang="en" xml:lang="en"`} {
 		if !strings.Contains(c1, s) {
 			t.Errorf("c0001 lacks %s:\n%s", s, c1)
 		}
 	}
 	c2 := read(t, zr, "OEBPS/text/c0002.xhtml")
-	if !strings.Contains(c2, "<p>A looped bit, said once. It goes on.</p>\n<p>A second paragraph.</p>\n<p>The end.</p>") ||
+	if !strings.Contains(c2, `<p><span id="as-3">A looped bit, said once.</span> <span id="as-4">It goes on.</span></p>
+<p><span id="as-5">A second paragraph.</span></p>
+<p><span id="as-6">The end.</span></p>`) ||
 		strings.Contains(c2, "inside the passage") {
 		t.Errorf("c0002:\n%s", c2)
+	}
+}
+
+// spansOf are the spans of an XHTML document, "id text" each, parsed strictly: a
+// document that isn't well-formed XML, an id said twice, a span that holds an
+// element, or text of a paragraph outside a span fails the test.
+func spansOf(t *testing.T, doc string) []string {
+	t.Helper()
+	seen := map[string]bool{}
+	d := xml.NewDecoder(strings.NewReader(doc))
+	var out []string
+	inP, inSpan := false, false
+	for {
+		tok, err := d.Token()
+		if errors.Is(err, io.EOF) {
+			return out
+		}
+		if err != nil {
+			t.Fatalf("not well-formed: %v\n%s", err, doc)
+		}
+		switch v := tok.(type) {
+		case xml.StartElement:
+			if inSpan {
+				t.Fatalf("<%s> inside a sentence:\n%s", v.Name.Local, doc)
+			}
+			inP = inP || v.Name.Local == "p"
+			inSpan = v.Name.Local == "span"
+			id := ""
+			for _, a := range v.Attr {
+				if a.Name.Local == "id" {
+					id = a.Value
+				}
+			}
+			if id != "" && seen[id] {
+				t.Fatalf("the id %s is said twice", id)
+			}
+			seen[id] = true
+			if inSpan {
+				out = append(out, id+" ")
+			}
+		case xml.EndElement:
+			inSpan = false
+			inP = inP && v.Name.Local != "p"
+		case xml.CharData:
+			if inSpan {
+				out[len(out)-1] += string(v)
+			} else if inP && string(v) != " " {
+				t.Fatalf("%q is in a paragraph and in no sentence:\n%s", v, doc)
+			}
+		}
+	}
+}
+
+// Every sentence Build returns, spoken or with no times, is one span of the EPUB
+// with its id and its text, in order and nothing else; a heading is none. The ids
+// count from 1 in each chapter's file, over its paragraphs and a passage, and the
+// documents stay well-formed whatever the words hold.
+func TestSentenceSpans(t *testing.T) {
+	b := fixture()
+	b.Words = append(b.Words, words(70, 0.05, "“Don’t,” she said\u2014‘not <now>’ & 'never' ]]> \"so\". The end. The end.")...)
+	// A sentence read over a chapter's start is cut there, its halves a span each.
+	b.Chapters = append(b.Chapters, Chapter{Title: `A "third" <chapter> & more`, Start: 80})
+	b.Words = append(b.Words, words(79.6, 0.05, "This one runs over the edge. Last.")...)
+	raw, ss, err := Build(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want []string
+	for k := range 3 {
+		for _, s := range spansOf(t, read(t, zr, "OEBPS/"+sectionName(k))) {
+			got = append(got, fmt.Sprintf("%d %s", k, s))
+		}
+	}
+	n := 0 // the section's sentences so far
+	for _, s := range ss {
+		if s.Kind == Heading {
+			n = 0
+			if s.ID != "" {
+				t.Fatalf("the heading %q has the id %s", s.Text, s.ID)
+			}
+			continue
+		}
+		n++
+		want = append(want, fmt.Sprintf("%d %s %s", s.Section, s.ID, s.Text))
+		if s.ID != fmt.Sprintf("as-%d", n) {
+			t.Fatalf("sentence %d of section %d has the id %q", n, s.Section, s.ID)
+		}
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("spans:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	for _, s := range []string{"1 as-9 The end.", "1 as-10 This one", "2 as-1 runs over the edge."} {
+		if !slices.Contains(want, s) {
+			t.Fatalf("no %q in:\n%s", s, strings.Join(want, "\n"))
+		}
 	}
 }
 
@@ -193,8 +298,8 @@ func TestLongRuns(t *testing.T) {
 		t.Fatalf("%d paragraphs:\n%s", got, body)
 	}
 	// The cut fell before sentence 4 (words 180 on), where the longest pause is.
-	if first := body[strings.Index(body, "<p>"):strings.Index(body, "</p>")]; len(strings.Fields(first)) != 180 {
-		t.Fatalf("the first paragraph has %d words", len(strings.Fields(first)))
+	if first := body[strings.Index(body, "<p>"):strings.Index(body, "</p>")]; strings.Count(first, "word") != 180 {
+		t.Fatalf("the first paragraph has %d words", strings.Count(first, "word"))
 	}
 }
 

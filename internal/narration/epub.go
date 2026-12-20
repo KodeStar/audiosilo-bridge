@@ -54,8 +54,13 @@ func xhtmlHead(b *strings.Builder, lang, title, css string) {
 	b.WriteString("</head>\n")
 }
 
+// sentenceID is the id of a section's n-th sentence (from 1), its heading not counted.
+func sentenceID(n int) string { return fmt.Sprintf("as-%d", n) }
+
 // sectionXHTML is one chapter's document: its title as the heading, then a p per
-// paragraph, each on one line (no ids: the CFIs address by position).
+// paragraph, each on one line, its sentences each in a span with its id (Sentence.ID)
+// and one space between two. The ids are for an EPUB with Media Overlays, whose SMIL
+// names an element (server#737); the map and the readers address by CFI.
 func sectionXHTML(lang, title string, paras []paragraph) []byte {
 	var b strings.Builder
 	xhtmlHead(&b, lang, title, "../style.css")
@@ -64,7 +69,7 @@ func sectionXHTML(lang, title string, paras []paragraph) []byte {
 	for _, p := range paras {
 		texts := make([]string, len(p))
 		for k, s := range p {
-			texts[k] = esc(s.Text)
+			texts[k] = fmt.Sprintf(`<span id="%s">%s</span>`, s.ID, esc(s.Text))
 		}
 		fmt.Fprintf(&b, "<p>%s</p>\n", strings.Join(texts, " "))
 	}

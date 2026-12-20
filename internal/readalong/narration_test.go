@@ -1,8 +1,12 @@
 package readalong
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kodestar/audiosilo-bridge/internal/epubcfi"
 	"github.com/kodestar/audiosilo-bridge/internal/narration"
 	"github.com/kodestar/audiosilo-bridge/internal/transcript"
 )
@@ -32,25 +37,44 @@ func narrated(t *testing.T, b narration.Book) (*Text, []narration.Sentence) {
 	return text, ss
 }
 
-func narrationBook() narration.Book {
-	var ws []narration.Word
-	add := func(t float64, text string) {
-		for _, w := range strings.Fields(text) {
-			ws = append(ws, narration.Word{W: " " + w, Start: t, End: t + 0.25})
-			t += 0.3
-		}
+// narrationMap is the map of text's alignment res, as the stage makes it, over a
+// file of the given length.
+func narrationMap(t *testing.T, res Result, text *Text, duration float64, file string) Map {
+	t.Helper()
+	tl, err := Compose(StyleMarkers, []ManifestChapter{{Chapter: 1}}, []AudioFile{{Path: "b.m4b", Duration: duration}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	add(0, `Chapter One. "Chapter One" is what it says & more.`)
-	add(5, "The heading's words again: One.")
-	add(20, "Chapter Two. Morning came, café and all.")
-	add(60, "The end.")
+	m, err := Build(res, text, tl, file, Generator{Version: "0.9.0", ASR: "large-v3", Now: time.Unix(0, 0)}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+// narrationWords are the words of text read from t on, 0.3 s each.
+func narrationWords(t float64, text string) []narration.Word {
+	var ws []narration.Word
+	for _, w := range strings.Fields(text) {
+		ws = append(ws, narration.Word{W: " " + w, Start: t, End: t + 0.25})
+		t += 0.3
+	}
+	return ws
+}
+
+func narrationBook() narration.Book {
+	ws := slices.Concat(
+		narrationWords(0, `Chapter One. "Chapter One" is what it says & more.`),
+		narrationWords(5, "The heading's words again: One."),
+		narrationWords(20, "Chapter Two. Morning came, café and all."),
+		narrationWords(60, "The end."))
 	return narration.Book{Title: "Book", Language: "en", Chapters: []narration.Chapter{{Title: "One", Start: 0}, {Title: "Chapter Two", Start: 20}},
 		Words: ws, Passages: []narration.Passage{{Start: 40, End: 50, Text: "Text with no times. Twice."}}}
 }
 
 // Every sentence of a narration EPUB is found in order (a heading's words said
-// again aren't taken for the heading), and every span's and gap's CFI, from the
-// same epubcfi port as an aligned map's, resolves to its sentence.
+// again aren't taken for the heading); TestNarrationMapIsTheSentenceSpans resolves
+// their CFIs.
 func TestFromNarration(t *testing.T) {
 	text, ss := narrated(t, narrationBook())
 	res, err := FromNarration(text, ss)
@@ -72,13 +96,6 @@ func TestFromNarration(t *testing.T) {
 		var found []Gap // spans and gaps by where they start
 		for _, sp := range sec.Spans {
 			found = append(found, Gap{sp.Start, sp.End})
-			cfi, err := text.CFI(sec.Index, sp.Start, sp.End)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if r, err := text.Resolve(sec.Index, cfi); err != nil || r != string(secs[k].Text[sp.Start:sp.End]) {
-				t.Fatalf("%s resolves to %q, %v", cfi, r, err)
-			}
 		}
 		found = append(found, sec.Gaps...)
 		slices.SortFunc(found, func(a, b Gap) int { return a.Start - b.Start })
@@ -93,24 +110,151 @@ func TestFromNarration(t *testing.T) {
 	if first := res.Sections[0].Spans[0]; string(secs[0].Text[first.Start:first.End]) != "Chapter One." || first.Start < len("One") {
 		t.Fatalf("first span %+v", first)
 	}
-	tl, err := Compose(StyleMarkers, []ManifestChapter{{Chapter: 1}}, []AudioFile{{Path: "b.m4b", Duration: 70}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := Build(res, text, tl, "Book.readalong.epub", Generator{Version: "0.9.0", ASR: "large-v3", Now: time.Unix(0, 0)}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	m := narrationMap(t, res, text, 70, "Book.readalong.epub")
 	if m.Ebook.File != "Book.readalong.epub" || m.Ebook.SHA256 != text.EPUB.SHA256 || m.Spans() != 6 || len(m.Sections[1].Gaps) != 2 {
 		t.Fatalf("map %+v", m)
 	}
-	for _, sec := range m.Sections {
-		for _, sp := range sec.Spans {
-			if !strings.HasPrefix(sp.CFI, "epubcfi(/6/") {
-				t.Fatalf("span CFI %s", sp.CFI)
-			}
+}
+
+// The map and the EPUB hold the same list: every span and gap of the map, in text
+// order, is one of the files' sentence spans (the same file and id, in its order),
+// its CFI from the first character inside that element to the last, reading its
+// text. Sentences said twice, quotes, characters of two UTF-16 units, a paragraph
+// of one sentence and sentences with no times included.
+func TestNarrationMapIsTheSentenceSpans(t *testing.T) {
+	b := narrationBook()
+	b.Words = append(b.Words, narrationWords(70, "The end. The end. “Don’t,” she said\u2014‘not 𝄞 <now>’ & so on. The end.")...)
+	text, ss := narrated(t, b)
+	res, err := FromNarration(text, ss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := narrationMap(t, res, text, 90, "readalong.epub")
+	var want, inFile, inMap []string
+	for _, s := range ss {
+		if s.Kind != narration.Heading {
+			want = append(want, fmt.Sprintf("%d %s %s", s.Section, s.ID, s.Text))
 		}
 	}
+	for k, sec := range m.Sections {
+		doc, err := text.EPUB.Document(text.EPUB.Spine[k])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, el := range doc.ElementsByName("span") {
+			if len(el.Children) != 1 {
+				t.Fatalf("%s holds %d nodes", el.ID(), len(el.Children))
+			}
+			inFile = append(inFile, fmt.Sprintf("%d %s %s", k, el.ID(), el.Children[0].Data))
+		}
+		var cfis []string
+		for _, sp := range sec.Spans {
+			cfis = append(cfis, sp.CFI)
+		}
+		for _, g := range sec.Gaps {
+			cfis = append(cfis, g.CFI)
+		}
+		slices.SortFunc(cfis, func(a, b string) int {
+			c, err := epubcfi.CompareStrings(a, b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return c
+		})
+		for _, cfi := range cfis {
+			r, err := epubcfi.Resolve(doc, cfi)
+			if err != nil {
+				t.Fatalf("%s: %v", cfi, err)
+			}
+			n := r.Start.Node
+			if n.Type != epubcfi.TextNode || r.End.Node != n || r.Start.Offset != 0 || r.End.Offset != n.Len16() {
+				t.Fatalf("%s isn't the whole of one text: %+v", cfi, r)
+			}
+			if id := n.Parent.ID(); !strings.HasPrefix(cfi, fmt.Sprintf("epubcfi(/6/%d!", 2*(k+1))) || !strings.Contains(cfi, "["+id+"]") {
+				t.Fatalf("%s lies in the element %q of section %d", cfi, id, k)
+			}
+			inMap = append(inMap, fmt.Sprintf("%d %s %s", k, n.Parent.ID(), r.Text(doc)))
+		}
+	}
+	if len(want) != 12 || strings.Join(inFile, "|") != strings.Join(want, "|") {
+		t.Fatalf("the file's spans %q\nwant             %q", inFile, want)
+	}
+	if strings.Join(inMap, "|") != strings.Join(want, "|") {
+		t.Fatalf("the map's sentences %q\nwant                %q", inMap, want)
+	}
+}
+
+// A book made again from a transcript that hears more sentences in chapter 1 has the
+// same chapter 2, byte for byte, and a place saved there at a whole sentence (its
+// element, the id asserted, which foliate looks up before the steps) is the same
+// sentence in the new file.
+func TestNarrationPlaceOutlivesAnotherChapter(t *testing.T) {
+	const ch2 = "Chapter Two. Morning came, café and all. They left. Nobody spoke."
+	build := func(ch1 string) (string, *Text, []string) {
+		b := narration.Book{Title: "Book", Language: "en", Chapters: []narration.Chapter{{Title: "One", Start: 0}, {Title: "Two", Start: 20}},
+			Words: slices.Concat(narrationWords(0, ch1), narrationWords(20, ch2))}
+		raw, _, err := narration.Build(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := zr.Open("OEBPS/text/c0002.xhtml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		doc, err := io.ReadAll(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, ss := narrated(t, b)
+		res, err := FromNarration(text, ss)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfis []string
+		for _, sp := range narrationMap(t, res, text, 70, "readalong.epub").Sections[1].Spans {
+			cfis = append(cfis, sp.CFI)
+		}
+		return string(doc), text, cfis
+	}
+	before, old, cfis := build("It rained and nobody came home that night.")
+	after, remade, _ := build("It rained. And nobody came. Home. That night.")
+	if before != after {
+		t.Errorf("chapter 2 changed with chapter 1:\n%s\n%s", before, after)
+	}
+	if len(cfis) != 4 {
+		t.Fatalf("%d sentences in chapter 2", len(cfis))
+	}
+	for _, cfi := range cfis {
+		parent, _, _ := strings.Cut(cfi, ",")
+		place := parent + ")" // the sentence's element: epubcfi(/6/4!/4/4/2[as-1])
+		was, now := elementAt(t, old, 1, place), elementAt(t, remade, 1, place)
+		if was == "" || was != now {
+			t.Errorf("%s was %q and is %q in the remade file", place, was, now)
+		}
+	}
+}
+
+// elementAt is the text of the element a CFI names in spine item k.
+func elementAt(t *testing.T, text *Text, k int, cfi string) string {
+	t.Helper()
+	doc, err := text.EPUB.Document(text.EPUB.Spine[k])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := epubcfi.Resolve(doc, cfi)
+	if err != nil {
+		t.Fatalf("%s: %v", cfi, err)
+	}
+	n := r.Start.Node
+	if n.Type != epubcfi.ElementNode || len(n.Children) != 1 {
+		t.Fatalf("%s isn't a sentence's element", cfi)
+	}
+	return n.Children[0].Data
 }
 
 // A sentence that isn't in its section's text is the builder's bug: an error, not
