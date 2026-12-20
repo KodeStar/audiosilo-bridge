@@ -1,7 +1,10 @@
 package readalong
 
 import (
+	"math"
+	"math/rand"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -114,7 +117,40 @@ func TestBookWordsAtAWindowsEdges(t *testing.T) {
 			[]Word{{" such", 39.3, 39.5}, {" a", 39.7, 39.8}},
 			" such a marvel of"},
 
+		{"a word with little of it inside the window's end", 20, 40,
+			[]Word{{" I", 39.3, 39.5}, {" love", 39.94, 40.3}, {" her", 40.3, 40.5}},
+			[]Word{{" how", 39.2, 39.4}, {" I", 39.6, 39.9}},
+			" how I love her"},
+		{"a word of one piece that the patch has", 20, 40,
+			[]Word{{" to", 19.5, 19.9}, {" consider", 19.95, 20.5}, {" what", 20.6, 20.9}},
+			[]Word{{" consider", 20, 20.4}, {" what", 20.4, 20.6}},
+			" to consider what"},
+		{"the word before a half of one piece", 20, 40,
+			[]Word{{" loop", 39, 39.5}, {" marvellous", 39.7, 40.4}},
+			[]Word{{" not", 39.2, 39.48}, {" so", 39.48, 39.7}, {" mar", 39.7, 39.98}},
+			" not so marvellous"},
+		{"a word after the half, too long for the rest of it", 20, 40,
+			[]Word{{" dreadfully", 19.4, 20.9}, {" loop", 20.95, 21.5}},
+			[]Word{{" fully", 20, 20.3}, {" white", 20.3, 20.6}},
+			" dreadfully white"},
+		{"punctuation on its own over the edge", 20, 40,
+			[]Word{{" said", 19.4, 19.7}, {" -", 19.8, 20.2}, {" loop", 20.5, 21}},
+			[]Word{{" he", 20, 20.15}, {" went", 20.2, 20.4}},
+			" said - he went"},
+
 		// Words said twice are the same words on both sides of an edge too.
+		{"a word said again over the end", 20, 40,
+			[]Word{{" no", 39.5, 39.7}, {" no", 39.8, 40.2}, {" more", 40.3, 40.5}},
+			[]Word{{" said", 39.2, 39.4}, {" no", 39.5, 39.7}},
+			" said no no more"},
+		{"a word said again over the start", 20, 40,
+			[]Word{{" said", 19.4, 19.7}, {" no", 19.8, 20.2}, {" no", 20.3, 20.5}},
+			[]Word{{" no", 20.3, 20.5}, {" more", 20.5, 20.7}},
+			" said no no more"},
+		{"a word said again after another", 20, 40,
+			[]Word{{" loop", 39, 39.5}, {" the", 39.85, 40.15}, {" end", 40.15, 40.4}},
+			[]Word{{" in", 39.1, 39.3}, {" the", 39.3, 39.45}, {" very", 39.45, 39.63}},
+			" in the very the end"},
 		{"a word said again", 20, 40,
 			[]Word{{" no", 39.2, 39.4}, {" no", 39.6, 39.8}, {" no", 40.05, 40.2}, {" more", 40.3, 40.5}},
 			[]Word{{" said", 38.8, 39}, {" no", 39.2, 39.4}, {" no", 39.6, 39.8}},
@@ -181,8 +217,8 @@ func TestBookWordsWindowAtAChaptersStart(t *testing.T) {
 		1: {{" the", 9.2, 9.4}, {" end", 9.5, 10.9}},
 		2: {{" loop", 0.1, 0.5}, {" now", 6, 6.2}},
 	}
-	got := joined(tl.BookWords(words, []Patch{{File: 0, Start: 10, End: 15, Words: []Word{{" Two", 10.1, 10.4}, {" days", 10.5, 10.8}}}}))
-	if want := " the end Two days now"; got != want {
+	got := joined(tl.BookWords(words, []Patch{{File: 0, Start: 10, End: 15, Words: []Word{{" two", 10.1, 10.4}, {" days", 10.5, 10.8}}}}))
+	if want := " the end two days now"; got != want {
 		t.Errorf("%q, want %q", got, want)
 	}
 	// Nor does the next chapter open with the last one's words heard again.
@@ -210,11 +246,66 @@ func TestBookWordsWindowsCloseTogether(t *testing.T) {
 		{"a word across both", 10.3, []Word{{" so", 9.2, 9.5}, {" Mars", 9.7, 10}}, []Word{{" loss", 10.3, 10.6}, {" he", 11, 11.2}}, " so marvellous he end"},
 		{"the first has it whole", 10.3, []Word{{" so", 9.2, 9.5}, {" marvellous", 9.7, 10}}, []Word{{" loss", 10.3, 10.6}, {" he", 11, 11.2}}, " so marvellous he end"},
 		{"the second has it whole", 10.3, []Word{{" so", 9.2, 9.5}, {" Mars", 9.7, 10}}, []Word{{" marvellous", 10.3, 10.6}, {" he", 11, 11.2}}, " so marvellous he end"},
+		{"both have it whole", 10.3, []Word{{" so", 9.2, 9.5}, {" marvellous", 9.7, 10}}, []Word{{" marvellous", 10.3, 10.6}, {" he", 11, 11.2}}, " so marvellous he end"},
 		{"one window in two", 10, []Word{{" so", 9.2, 9.5}, {" good", 9.7, 10}}, []Word{{" that", 10, 10.3}, {" he", 11, 11.2}}, " so good that he end"},
 	} {
 		patches := []Patch{{File: 0, Start: tc.next, End: 20, Words: tc.two}, {File: 0, Start: 5, End: 10, Words: tc.one}}
 		if got := joined(tl.BookWords(words, patches)); got != tc.wantWords {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.wantWords)
+		}
+	}
+}
+
+// Two decodes that heard every word and time it alike, the patch only the words whole in
+// its window and "ss" for a half: each word comes out once, wherever the window falls.
+func TestBookWordsLosesNoWord(t *testing.T) {
+	tl, err := Compose(StyleFiles, []ManifestChapter{{Chapter: 1, FilePath: "a"}}, []AudioFile{{"a", 60}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	vocab := []string{"no", "never", "marvel|lous", "to", "the", "him", "twice", "don|'t", "twen|ty", "12|,|000", "Al|roy", "I"}
+	for _, pieces := range []bool{true, false} {
+		rnd := rand.New(rand.NewSource(1))
+		for range 2000 {
+			start := 5 + rnd.Float64()*5
+			end := start + 4 + rnd.Float64()*10
+			var said string
+			var first, patch []Word
+			var loop float64 // where the first transcript's loop goes on from
+			for at := 0.0; at < 30; at += float64(rnd.Intn(2)) * 0.2 {
+				parts := strings.Split(vocab[rnd.Intn(len(vocab))], "|")
+				if !pieces {
+					parts = []string{strings.Join(parts, "")}
+				}
+				parts[0] = " " + parts[0]
+				var word []Word
+				for _, w := range parts {
+					to := at + 0.1 + rnd.Float64()*0.3
+					word = append(word, Word{w, at, to})
+					at = to
+				}
+				said += joined(word)
+				from, to := word[0].Start, at
+				switch {
+				case from < start+0.5:
+					first, loop = append(first, word...), to
+				case to > end-0.5:
+					for ; loop+0.3 < from; loop += 0.3 {
+						first = append(first, Word{" loop", loop, loop + 0.3})
+					}
+					first, loop = append(first, word...), math.Inf(1)
+				}
+				if start <= from && to <= end {
+					patch = append(patch, word...)
+				} else if lo, hi := max(start, from), min(end, to); hi-lo > 0.05 {
+					patch = append(patch, Word{" ss", lo, hi})
+				}
+			}
+			got := tl.BookWords(map[int][]Word{1: first}, []Patch{{File: 0, Start: start, End: end, Words: patch}})
+			got = slices.DeleteFunc(got, func(w Word) bool { return w.W == " ss" || w.W == " loop" })
+			if joined(got) != said {
+				t.Fatalf("pieces %v, window %g to %g:\n%q, want\n%q", pieces, start, end, joined(got), said)
+			}
 		}
 	}
 }

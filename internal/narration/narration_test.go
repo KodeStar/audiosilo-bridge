@@ -237,8 +237,8 @@ func TestPassageParagraphs(t *testing.T) {
 func TestEndsSentence(t *testing.T) {
 	for w, want := range map[string]bool{"end.": true, "what?!": true, `"stop!"`: true, "so…": true, "(aside.)": true,
 		"word": false, "comma,": false, "": false} {
-		if EndsSentence(w) != want {
-			t.Errorf("EndsSentence(%q) = %v", w, !want)
+		if endsSentence(w) != want {
+			t.Errorf("endsSentence(%q) = %v", w, !want)
 		}
 	}
 }

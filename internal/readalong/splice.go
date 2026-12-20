@@ -19,15 +19,15 @@ import (
 
 const (
 	// edgeSound is how much of a word of one piece must sound on each side of a
-	// window's edge for the edge to cut it: word times are no closer than that.
+	// window's edge for the patch to have heard a half of it: word times are no closer.
 	edgeSound = 0.1
 	// edgeDrift is how much earlier than the first transcript a patch may time the half
-	// of a word its clip ends in: whisper hurries the end of a clip.
+	// of a word its clip ends in: whisper hurries the end of a clip. Its last word only.
 	edgeDrift = 0.2
 	// edgeNear is how far apart two decodes may time one word.
 	edgeNear = 0.5
-	// edgeHalves is the most words that go as a patch's hearing of half a word ("a bone"
-	// for the rest of "Marylebone").
+	// edgeHalves is the most words that go as a patch's hearing of a half of a word ("a
+	// bone" for the rest of "Marylebone").
 	edgeHalves = 2
 )
 
@@ -35,8 +35,6 @@ const (
 // tokens and closing punctuation, joined by wordTail.
 type heard struct {
 	pieces []Word
-	// text is its letters and digits as the aligner compares them, "" for none.
-	text string
 	// from and to bound the pieces with letters or digits (all of them when none has);
 	// tail is where the last of those starts.
 	from, to, tail float64
@@ -47,22 +45,16 @@ type heard struct {
 	limit float64
 }
 
-// hear groups pieces into words; limit is where their audio ends.
+// hear groups pieces, which it keeps, into words; limit is where their audio ends.
 func hear(pieces []Word, limit float64) []heard {
 	spaced := slices.ContainsFunc(pieces, func(w Word) bool { return narration.StartsWithSpace(w.W) })
-	var out []heard
-	for k, w := range pieces {
-		if k > 0 && spaced && wordTail(pieces[k-1], w) {
-			last := &out[len(out)-1]
-			last.pieces = append(last.pieces, w)
-			continue
+	out := make([]heard, 0, len(pieces))
+	for a, b := 0, 0; a < len(pieces); a = b {
+		for b = a + 1; b < len(pieces) && spaced && wordTail(pieces[b-1], pieces[b]); {
+			b++
 		}
-		out = append(out, heard{pieces: []Word{w}, whole: spaced && !unspacedScript(w.W), limit: limit})
-	}
-	for k := range out {
-		h := &out[k]
-		last := h.pieces[len(h.pieces)-1]
-		h.from, h.to, h.tail = h.pieces[0].Start, last.End, last.Start
+		h := heard{pieces: pieces[a:b:b], whole: spaced && !unspacedScript(pieces[a].W), limit: limit}
+		h.from, h.to, h.tail = pieces[a].Start, pieces[b-1].End, pieces[b-1].Start
 		letters := false
 		for _, p := range h.pieces {
 			if strings.ContainsFunc(p.W, isWordRune) {
@@ -72,23 +64,16 @@ func hear(pieces []Word, limit float64) []heard {
 				h.to, h.tail, letters = p.End, p.Start, true
 			}
 		}
-		h.text = normText(h.raw())
+		out = append(out, h)
 	}
 	return out
-}
-
-// placed is a piece in a file's order: by start, then (two pieces at one time) the
-// first transcript's, the patch's, the rest of a word the patch's end cut.
-type placed struct {
-	Word
-	rank int
 }
 
 // splice is the words of one file's chapters (words by chapter number, chapter-relative)
 // in file time, with the patches' windows replaced. A word belongs to the window its
 // letters start in. One that an edge cuts comes out whole, once: from the patch when the
 // patch heard it too, else from the first transcript, and the patch's hearing of its half
-// goes. Words the two decodes have on either side of an edge come out once (repeated).
+// goes. Words the two decodes have on either side of an edge come out once (shared).
 func splice(chapters []PlacedChapter, byChapter map[int][]Word, patches []Patch) []Word {
 	var words []heard
 	for _, c := range chapters {
@@ -102,30 +87,23 @@ func splice(chapters []PlacedChapter, byChapter map[int][]Word, patches []Patch)
 	patches = slices.Clone(patches)
 	slices.SortStableFunc(patches, func(a, b Patch) int { return cmp.Compare(a.Start, b.Start) })
 	gone := make([]bool, len(words))
-	for k, w := range words {
-		gone[k] = inPatch(patches, w.from)
+	for k := range words {
+		gone[k] = inPatch(patches, words[k].from)
 	}
-	var out []placed
-	late := map[int]bool{} // the words a patch's end cut, kept from the first transcript
+	var healed []heard
 	for i, p := range patches {
-		again := hear(p.Words, p.End)
+		again := hear(slices.Clone(p.Words), p.End)
 		// An edge another patch goes on from (a long window in two) has no first
 		// transcript past it.
-		if !inPatch(patches[:i], math.Nextafter(p.Start, math.Inf(-1))) {
+		if i == 0 || patches[i-1].End < p.Start {
 			again = spliceStart(words, gone, p, again)
 		}
-		if !inPatch(patches[i+1:], p.End) {
-			var cut int
-			if again, cut = spliceEnd(words, gone, p, again); cut >= 0 {
-				late[cut] = true
-			}
+		if i == len(patches)-1 || p.End < patches[i+1].Start {
+			again = spliceEnd(words, gone, p, again)
 		}
-		for _, h := range again {
-			for _, w := range h.pieces {
-				out = append(out, placed{w, 1})
-			}
-		}
+		healed = append(healed, again...)
 	}
+	var out []Word
 	for k, w := range words {
 		if gone[k] {
 			continue
@@ -133,67 +111,39 @@ func splice(chapters []PlacedChapter, byChapter map[int][]Word, patches []Patch)
 		if k > 0 && gone[k-1] && w.whole {
 			parted(words[k-1], w)
 		}
-		rank := 0
-		if late[k] {
-			rank = 2
-		}
-		for _, pc := range w.pieces {
-			out = append(out, placed{pc, rank})
-		}
+		out = append(out, w.pieces...)
 	}
-	slices.SortStableFunc(out, func(a, b placed) int {
-		return cmp.Or(cmp.Compare(a.Start, b.Start), cmp.Compare(a.rank, b.rank))
-	})
-	flat := make([]Word, len(out))
-	for k, w := range out {
-		flat[k] = w.Word
+	for _, h := range healed {
+		out = append(out, h.pieces...)
 	}
-	return flat
+	slices.SortStableFunc(out, func(a, b Word) int { return cmp.Compare(a.Start, b.Start) })
+	return out
 }
 
 // spliceStart settles the words at patch p's start: marks the first transcript's that go
 // and returns the patch's that stay.
 func spliceStart(words []heard, gone []bool, p Patch, again []heard) []heard {
-	k, next := -1, -1 // the last word that starts before the window, the first in it
-	for i, w := range words {
-		if w.from < p.Start {
-			k = i
-		} else if next < 0 && w.from < p.End {
-			next = i
-		}
-	}
+	k := lastBefore(words, p.Start)
 	if k < 0 || !words[k].whole {
 		return again
 	}
-	w := &words[k]
-	if at := find(again, *w); !w.cut(p.Start) {
-		if next >= 0 {
-			again = after(again, repeated(again, words, next, -1))
+	w := words[k]
+	if !w.past(p.Start) {
+		if k+1 < len(words) && words[k+1].from < p.End {
+			again = after(again, max(shared(again, words, k+1, -1), 0))
 		}
-	} else if at >= 0 && !gone[k] {
+	} else if n := shared(again, words, k, -1); n >= 0 && !gone[k] {
 		gone[k] = true
-		return after(again, repeated(again, words, k, -1))
-	} else {
-		follows := "" // the first transcript's next word: not half of this one
-		if next >= 0 {
-			follows = words[next].text
-		}
-		n, half := 0, w.letters(p.Start, math.Inf(1))
-		for n < min(len(again), edgeHalves) && half > 0 {
-			h := again[n]
-			over := h.middle() < w.to || h.from < w.to && sameEnding(*w, h)
-			if !h.whole || !over || h.text == follows || nextSentence(*w, h) {
-				break
-			}
-			half -= len(h.text)
-			n++
-		}
-		again = after(again, n)
+		return after(again, n)
+	} else if w.cut(p.Start) {
+		again = after(again, halves(again, words, k, -1, w.letters(p.Start, math.Inf(1)), func(_ int, h heard) bool {
+			return (h.middle() < w.to || h.from < w.to && sameEnding(w, h)) && !capital(w, h)
+		}))
 	}
 	// What the word has past the edge, its full stop included, is read before the patch.
 	if last := w.pieces[len(w.pieces)-1]; !gone[k] && last.Start >= p.Start {
-		if len(again) > 0 && again[0].text == "" && wordTail(last, again[0].pieces[0]) {
-			again = again[1:] // the same punctuation again
+		if len(again) > 0 && again[0].raw() == last.W {
+			again = again[1:] // the same full stop again
 		}
 		if len(again) > 0 {
 			for j := range w.pieces {
@@ -204,45 +154,71 @@ func spliceStart(words []heard, gone []bool, p Patch, again []heard) []heard {
 	return again
 }
 
-// spliceEnd settles the words at patch p's end: returns the patch's that stay and the
-// first transcript's word that the edge cut when it is kept, else -1.
-func spliceEnd(words []heard, gone []bool, p Patch, again []heard) ([]heard, int) {
-	k, prev := -1, -1 // the last word that starts in the window, the one before it
-	for i, w := range words {
-		if p.Start <= w.from && w.from < p.End {
-			k, prev = i, k
-		}
+// spliceEnd settles the words at patch p's end: keeps the first transcript's word that
+// sounds past the edge, however little is inside, unless the patch has it, and returns
+// the patch's that stay.
+func spliceEnd(words []heard, gone []bool, p Patch, again []heard) []heard {
+	k := lastBefore(words, p.End)
+	if k < 0 || !words[k].whole || words[k].from < p.Start {
+		return again
 	}
-	if k < 0 || !words[k].whole {
-		return again, -1
-	}
-	w := &words[k]
-	if !w.cut(p.End) || find(again, *w) >= 0 {
-		return again[:len(again)-repeated(again, words, k, 1)], -1
+	w := words[k]
+	if n := shared(again, words, k, 1); n >= 0 || !w.past(p.End) {
+		return again[:len(again)-max(n, 0)]
 	}
 	gone[k] = false
-	precedes := ""
-	if prev >= 0 {
-		precedes = words[prev].text
-	}
-	half := w.letters(math.Inf(-1), p.End)
-	for n := 0; n < edgeHalves && half > 0 && len(again) > 0; n++ {
-		h := again[len(again)-1]
-		if !h.whole || h.middle() <= w.from-edgeDrift || h.text == precedes {
-			break
-		}
-		half -= len(h.text)
-		again = again[:len(again)-1]
+	if w.cut(p.End) {
+		again = again[:len(again)-halves(again, words, k, 1, w.letters(math.Inf(-1), p.End), func(n int, h heard) bool {
+			return h.middle() > w.from || n == 0 && h.middle() > w.from-edgeDrift
+		})]
 	}
 	if n := len(again); n > 0 { // after every word the patch keeps
 		last := again[n-1].pieces[len(again[n-1].pieces)-1]
 		for j := range w.pieces {
 			pc := &w.pieces[j]
-			pc.Start = max(pc.Start, last.Start)
+			pc.Start = max(pc.Start, math.Nextafter(last.Start, math.Inf(1)))
 			pc.End = max(pc.End, pc.Start)
 		}
 	}
-	return again, k
+	return again
+}
+
+// lastBefore is the last word that starts before t, or -1.
+func lastBefore(words []heard, t float64) int {
+	k := len(words) - 1
+	for k >= 0 && words[k].from >= t {
+		k--
+	}
+	return k
+}
+
+// halves is how many words at a patch's end (step 1) or start (step -1) go as its hearing
+// of a half of words[c], of about that many letters: the first that is over the half, and
+// a second that still fits. Never the word the first transcript has next to words[c].
+func halves(again, words []heard, c, step, letters int, over func(int, heard) bool) int {
+	beside := wordAt(words, c-step).text()
+	n := 0
+	for n < min(len(again), edgeHalves) {
+		h := again[n]
+		if step > 0 {
+			h = again[len(again)-1-n]
+		}
+		t := h.text()
+		if n > 0 && len(t) > letters || !h.whole || t == beside || !over(n, h) {
+			break
+		}
+		letters -= len(t)
+		n++
+	}
+	return n
+}
+
+// wordAt is words[i], or no word past either end.
+func wordAt(words []heard, i int) heard {
+	if i < 0 || i >= len(words) {
+		return heard{}
+	}
+	return words[i]
 }
 
 // after is a patch's words without the first n.
@@ -261,108 +237,86 @@ func parted(before, w heard) {
 	}
 }
 
-// find is the patch's word that is w heard again, or -1: the same letters, no more than
-// edgeNear between the two (a word the clip cuts may start late, and end early).
-func find(again []heard, w heard) int {
-	return slices.IndexFunc(again, func(h heard) bool {
-		return h.text != "" && h.text == w.text && max(h.from, w.from)-min(h.to, w.to) <= edgeNear
-	})
-}
-
-// is reports one word in two decodes: the same letters from about the same time.
-func (h heard) is(w heard) bool {
-	return h.text != "" && h.text == w.text && math.Abs(h.from-w.from) <= edgeNear
-}
-
-// cut reports a word an edge runs through: a piece of it on each side, or (a decode with
-// one piece a word) more than edgeSound of its sound. Never where its chapter ends.
-func (h heard) cut(edge float64) bool {
-	if h.text == "" || edge > h.limit-edgeSound {
-		return false
-	}
-	return h.from < edge && h.tail >= edge || h.from < edge-edgeSound && h.to > edge+edgeSound
-}
-
-// letters is about how much of the text sounds in [from, to): its pieces that start
-// there, or a word of one piece's share by time.
-func (h heard) letters(from, to float64) int {
-	if h.tail == h.from {
-		share := (min(to, h.to) - max(from, h.from)) / (h.to - h.from)
-		return int(math.Ceil(share * float64(len(h.text))))
-	}
-	n := 0
-	for _, p := range h.pieces {
-		if from <= p.Start && p.Start < to {
-			n += len(normText(p.W))
-		}
-	}
-	return n
-}
-
-func (h heard) middle() float64 { return (h.from + h.to) / 2 }
-
-// repeated is how many words at a patch's end (step 1) or start (step -1) the first
-// transcript has as well, just past that edge: the decodes time words a little apart, so
-// the patch has "went to the|" and the first transcript "went|to the street". c is the
-// first transcript's nearest word inside the window. Words the narration says twice must
-// stay, and look the same from the edge alone, so both decodes must have heard c, once
-// and at about one time, and the same words on from it: the first transcript then has
-// them once after c, and so had the narration.
-func repeated(again, words []heard, c, step int) int {
-	edge := 0
+// shared is how many words a patch has past words[c] at its end (step 1) or start (step
+// -1), or -1 when it has not words[c] there. Both decodes must have the same words from
+// words[c] on: they time words a little apart, so the patch has "went to the|" and the
+// first transcript "went|to the street", and the patch's "to the" goes. Words the narration
+// says twice look the same from the edge alone and must stay: the two must time words[c]
+// and the word after it alike, and the first transcript not have words[c] just before too.
+func shared(again, words []heard, c, step int) int {
+	w, edge := words[c], 0
 	if step > 0 {
 		edge = len(again) - 1
 	}
-	at := func(hs []heard, i int) heard {
-		if i < 0 || i >= len(hs) {
-			return heard{}
-		}
-		return hs[i]
-	}
-	for n := 1; n < len(again); n++ {
-		j := edge - n*step
-		if !again[j].is(words[c]) {
+next:
+	for n := range again {
+		// A word the clip cuts may start late, and end early.
+		if h := again[edge-n*step]; max(h.from, w.from)-min(h.to, w.to) > edgeNear || !h.same(w) {
 			continue
 		}
-		if !at(again, j+step).is(at(words, c+step)) {
-			return 0
-		}
-		for i := 1; i <= n; i++ {
-			x, y := again[j+i*step], at(words, c+i*step)
-			if x.text == "" || x.text != y.text || y.limit != words[c].limit || x.text == words[c].text {
-				return 0
+		for i := 1; i <= n+1; i++ {
+			if wordAt(words, c-i*step).same(w) {
+				continue next
 			}
 		}
-		for i := 1; i <= n+1; i++ {
-			if at(again, j-i*step).text == words[c].text || at(words, c-i*step).text == words[c].text {
-				return 0
+		for i := 1; i <= n; i++ {
+			x, y := again[edge-(n-i)*step], wordAt(words, c+i*step)
+			if !x.same(y) || y.limit != w.limit || i == 1 && math.Abs(x.from-y.from) > edgeNear {
+				continue next
 			}
 		}
 		return n
 	}
-	return 0
+	return -1
 }
 
-// nextSentence reports a patch's first word that starts the sentence after the cut word
-// w, rather than being half of w: w ends its sentence, h has a capital and not w's
-// ending ("warm|ly." then "At"; but "lod|ger." heard again as "Bodger").
-func nextSentence(w, h heard) bool {
+// same reports two words of the same letters.
+func (h heard) same(w heard) bool {
+	t := h.text()
+	return t != "" && t == w.text()
+}
+
+// past reports that a word starting before an edge sounds past it. Never where its
+// chapter ends.
+func (h heard) past(edge float64) bool {
+	return h.text() != "" && h.to > edge && edge <= h.limit-edgeSound
+}
+
+// cut reports a word starting before an edge that the edge cuts in two: a piece of it
+// starts past the edge, or (a decode with one piece a word) more than edgeSound of it
+// sounds on each side. The patch heard a half of it.
+func (h heard) cut(edge float64) bool {
+	return h.past(edge) && (h.tail >= edge || h.from < edge-edgeSound && h.to > edge+edgeSound)
+}
+
+// letters is about how much of the text sounds in [from, to), by its share of the time.
+func (h heard) letters(from, to float64) int {
+	share := (min(to, h.to) - max(from, h.from)) / (h.to - h.from)
+	return int(math.Ceil(share * float64(len(h.text()))))
+}
+
+func (h heard) middle() float64 { return (h.from + h.to) / 2 }
+
+// capital reports a patch's word that is no half of the cut word w: it starts a sentence
+// or is a name ("warm|ly." then "At"), unless it has w's ending ("lod|ger." heard again
+// as "Bodger").
+func capital(w, h heard) bool {
 	word := strings.TrimLeftFunc(h.raw(), func(r rune) bool { return !isWordRune(r) })
 	r, _ := utf8.DecodeRuneInString(word)
-	return unicode.IsUpper(r) && narration.EndsSentence(strings.TrimSpace(w.raw())) && !sameEnding(w, h)
+	return unicode.IsUpper(r) && !sameEnding(w, h)
 }
 
 // sameEnding reports two words with the same last two letters, as a word and its second
 // half heard again have ("Alroy", "boy").
 func sameEnding(a, b heard) bool {
-	x, y := []rune(a.text), []rune(b.text)
+	x, y := []rune(a.text()), []rune(b.text())
 	return len(x) >= 2 && len(y) >= 2 && slices.Equal(x[len(x)-2:], y[len(y)-2:])
 }
 
-// normText is text's letters and digits as the aligner compares them.
-func normText(s string) string {
+// text is the word's letters and digits as the aligner compares them, "" for none.
+func (h heard) text() string {
 	var b strings.Builder
-	for _, t := range Tokens([]rune(s)) {
+	for _, t := range Tokens([]rune(h.raw())) {
 		b.WriteString(t.Norm)
 	}
 	return b.String()
@@ -402,7 +356,7 @@ func startsWithDash(s string) bool {
 func afterDash(before, w Word) bool {
 	r, _ := utf8.DecodeLastRuneInString(before.W)
 	return unicode.Is(unicode.Pd, r) && !narration.StartsWithSpace(w.W) && !unspacedScript(w.W) &&
-		strings.ContainsFunc(w.W, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+		strings.ContainsFunc(w.W, isWordRune)
 }
 
 // unspacedScript reports text in a script written without spaces between words.

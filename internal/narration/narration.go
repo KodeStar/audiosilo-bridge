@@ -380,7 +380,7 @@ func spokenSentences(words []Word) []spoken {
 		cur.words = append(cur.words, w.W) // joinTokens cleaned it
 		cur.t1 = max(cur.t1, w.End, w.Start)
 		last := i == len(words)-1
-		if last || EndsSentence(w.W) || len(cur.words) >= MaxSentenceWords || words[i+1].Start-w.End >= SentencePause {
+		if last || endsSentence(w.W) || len(cur.words) >= MaxSentenceWords || words[i+1].Start-w.End >= SentencePause {
 			out = append(out, cur)
 			cur = spoken{}
 		}
@@ -453,7 +453,7 @@ func passageParagraphs(text string) []paragraph {
 				continue
 			}
 			cur = append(cur, w)
-			if EndsSentence(w) || len(cur) >= MaxSentenceWords {
+			if endsSentence(w) || len(cur) >= MaxSentenceWords {
 				sents = append(sents, strings.Join(cur, " "))
 				cur = nil
 			}
@@ -480,9 +480,9 @@ func passageParagraphs(text string) []paragraph {
 // closers may follow a sentence's punctuation.
 const closers = "\"'" + closingMarks
 
-// EndsSentence reports a word that ends a sentence: its last character before any
+// endsSentence reports a word that ends a sentence: its last character before any
 // closing quotes or brackets is . ! ? or ….
-func EndsSentence(w string) bool {
+func endsSentence(w string) bool {
 	w = strings.TrimRight(w, closers)
 	r, _ := utf8.DecodeLastRuneInString(w)
 	return strings.ContainsRune(".!?…", r)

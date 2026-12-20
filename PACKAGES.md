@@ -464,14 +464,15 @@ internal/
             WHOLE words, their pieces joined by the rule that makes words (wordTail,
             narration.Continues; not in a script written without spaces, nor a word a
             dash joins to it, "-five" after " twenty": it is spoken on its own). A word
-            a window's edge cuts comes out once: the patch's when the patch has it, else
-            the first transcript's, full stop included, and the patch's hearing of its
-            half goes ("Lady Al|roy." with "boy." is "Lady Alroy."; at most two words, by
-            time and length, never the first transcript's next word nor a new sentence).
-            Words both decodes have at an edge, timed a little apart, come out once only
-            when both also heard the same word next to them inside the window, once
-            ("went to the|" with "went|to the street"; repeated), so what the narration
-            says twice stays. An edge where another patch goes on is left alone),
+            that sounds past a window's edge comes out once: the patch's when the patch
+            has it, else the first transcript's, full stop included, and where the edge
+            cuts it the patch's hearing of its half goes ("Lady Al|roy." with "boy." is
+            "Lady Alroy."; at most two words, by time and length, never the first
+            transcript's next word nor a capital). Words both decodes have at an edge,
+            timed a little apart, come out once only when both also have the same word
+            next to them inside the window, the first transcript not twice ("went to
+            the|" with "went|to the street"; shared), so what the narration says twice
+            stays. An edge where another patch goes on is left alone),
             HealWindows ([prev.end - 0.5, next.start + 0.5] per unaligned run,
             2-600 s; a section's TRAILING run from prev.end - 0.5 for its text at 10
             characters a second + 10 s, never past its chapter's end nor the next
