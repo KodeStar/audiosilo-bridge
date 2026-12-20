@@ -53,7 +53,7 @@ func TestDispatchBooksReadsFinishedBooksOnlyForSeriesRanks(t *testing.T) {
 		t.Fatalf("a done book with a status was not read in full: %+v", books[2])
 	}
 	candidates := []store.Book{books[0], books[1]}
-	sortASRLane(candidates, books, finished)
+	sortASRLane(candidates, books, finished, 0)
 	if got := bookIDs(candidates); !slices.Equal(got, []int64{b1.ID, a2.ID}) {
 		t.Fatalf("ASR order = %v, want B1 before A2 (A1 finished keeps A2 a wave deep)", got)
 	}
@@ -94,7 +94,7 @@ func TestDropFinishedKeepsABookInBothReadsOnce(t *testing.T) {
 		t.Fatalf("no unfinished books: %v", bookIDs(got))
 	}
 	// Book 3 is ranked once, as finished: A1 (2) rank 0, A2 (1) rank 1, A3 (3) rank 2.
-	ranks := asrBreadthRanks(dropFinished(unfinished(), finished), finished)
+	ranks := asrBreadthRanks(dropFinished(unfinished(), finished), finished, 0)
 	if ranks[2] != 0 || ranks[1] != 1 || ranks[3] != 2 || ranks[6] != 0 || ranks[9] != 1 {
 		t.Fatalf("ranks = %v", ranks)
 	}

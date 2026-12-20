@@ -652,6 +652,47 @@ func TestASRStageResumesSkippingCompleted(t *testing.T) {
 	}
 }
 
+// Asked to, the stage gives its turn up after the chapter it did in this run, never
+// before one nor with none left, and the next run transcribes only what is left.
+func TestASRStageYieldsBetweenChapters(t *testing.T) {
+	work := t.TempDir()
+	writeManifest(t, work, 3)
+	seedFLACs(t, work, 3)
+	fake := newFakeBackend()
+	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(fake)})
+	var notes []string
+	var progress []int
+	report := scheduler.StageReport{YieldWanted: func() bool { return true }, Note: func(n string) { notes = append(notes, n) },
+		Progress: func(done, _ int) { progress = append(progress, done) }}
+	run := func() error {
+		_, err := exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work}, state.ASR, report)
+		return err
+	}
+	for turn := 1; turn <= 2; turn++ {
+		if err := run(); !errors.Is(err, scheduler.ErrYield) {
+			t.Fatalf("turn %d: %v", turn, err)
+		}
+		if len(notes) != turn || !strings.Contains(notes[turn-1], fmt.Sprintf("%d of 3 chapters transcribed", turn)) {
+			t.Fatalf("turn %d's notes: %q", turn, notes)
+		}
+		if scheduler.SentinelExists(work, string(state.ASR)) {
+			t.Fatalf("turn %d: a stage with chapters left wrote its sentinel", turn)
+		}
+	}
+	if err := run(); err != nil {
+		t.Fatalf("the last chapter: %v", err)
+	}
+	if fake.count(1) != 1 || fake.count(2) != 1 || fake.count(3) != 1 {
+		t.Fatalf("transcribed %d, %d, %d times, want once each", fake.count(1), fake.count(2), fake.count(3))
+	}
+	if want := []int{0, 1, 1, 2, 2, 3}; !slices.Equal(progress, want) {
+		t.Fatalf("progress %v, want %v", progress, want)
+	}
+	if p := readASRProvenance(work); p.SettingsChanged || len(p.Segments) != 3 {
+		t.Fatalf("provenance after three turns: %+v", p)
+	}
+}
+
 // A resume learns only from newly decoded segments, and keeps each actual route.
 func TestASRSegmentProvenanceAndRates(t *testing.T) {
 	work := t.TempDir()

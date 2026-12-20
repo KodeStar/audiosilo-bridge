@@ -826,6 +826,11 @@ func (e *Executor) split(ctx context.Context, book store.Book, r scheduler.Stage
 // one book transcribes at a time (Metal-contention constraint). Normalization is a
 // separate stage (sanitizing) so the raw layer stays untouched.
 //
+// Between chapters it gives its turn up (scheduler.ErrYield) to the short work waiting
+// for the lane, once it has published a chapter in this run: a long book is never
+// held back for good, nor a correction or a read-along for hours. It goes on as any
+// resume does, transcribing nothing twice.
+//
 // It re-detects the ASR backend on entry (ensureASR) so an operator who installs a
 // backend after startup can Retry into it, and it fingerprints the manifest: if the
 // recorded fingerprint no longer matches (the source/chapter layout changed since
@@ -919,6 +924,12 @@ func (e *Executor) asrStage(ctx context.Context, book store.Book, r scheduler.St
 				}
 			}
 			continue
+		}
+		if done > completed && r.YieldWanted != nil && r.YieldWanted() {
+			if r.Note != nil {
+				r.Note(fmt.Sprintf("asr: %d of %d chapters transcribed; letting shorter work waiting for speech recognition go first", done, total))
+			}
+			return scheduler.StageResult{}, scheduler.ErrYield
 		}
 		_ = os.Remove(rawPath) // clear any malformed/partial output before retrying
 		flac := filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(ch.Chapter))

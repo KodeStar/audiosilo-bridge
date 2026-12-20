@@ -69,7 +69,7 @@ func TestSortASRLaneBreadthFirstAcrossSeries(t *testing.T) {
 	}
 	candidates := []store.Book{all[4], all[2], all[1], all[6], all[5], all[3]}
 
-	sortASRLane(candidates, all, nil)
+	sortASRLane(candidates, all, nil, 0)
 
 	want := []int64{4, 6, 7, 2, 5, 3}
 	for i, id := range want {
@@ -88,7 +88,7 @@ func TestSortASRLaneRetranscriptionJumpsBreadthQueue(t *testing.T) {
 	}
 	candidates := append([]store.Book(nil), all...)
 
-	sortASRLane(candidates, all, nil)
+	sortASRLane(candidates, all, nil, 0)
 
 	want := []int64{9, 1, 3, 2}
 	for i, id := range want {
@@ -123,7 +123,7 @@ func TestQueueSnapshotSeparatesLiveProcessingFromActualASROrder(t *testing.T) {
 		13: {lane: state.LaneAgent, stage: state.FactPass},
 	}
 
-	snapshot := queueSnapshot(books, nil, active)
+	snapshot := queueSnapshot(books, nil, active, 0)
 	assertQueue := func(id int64, group, bucket string, position int, running bool) {
 		t.Helper()
 		got, ok := snapshot[id]
@@ -169,7 +169,7 @@ func TestSortASRLaneQueuesEveryCorrectiveAheadOfFullBookASR(t *testing.T) {
 	}
 	candidates := append([]store.Book(nil), all...)
 
-	sortASRLane(candidates, all, nil)
+	sortASRLane(candidates, all, nil, 0)
 
 	if got, want := bookIDs(candidates), []int64{8, 9, 1, 2}; !slices.Equal(got, want) {
 		t.Fatalf("ASR lane order = %v, want %v (both correctives before any full book)", got, want)

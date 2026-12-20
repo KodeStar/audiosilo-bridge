@@ -174,20 +174,21 @@ func TestQueueETAAgentCapLimitsParallelism(t *testing.T) {
 }
 
 func TestSortLaneRetranscribePriority(t *testing.T) {
-	// The ASR lane serves retranscribing before ordinary ASR, then orders the
-	// ordinary work by series breadth rank before id.
+	// The ASR lane serves retranscribing and read-along aligning, by id, before
+	// ordinary ASR, then orders the ordinary work by series breadth rank before id.
 	cands := []*simBook{
 		{id: 3, seriesRank: 2, segs: []segment{{stage: state.ASR, lane: state.LaneASR}}},
 		{id: 9, seriesRank: 3, segs: []segment{{stage: state.Retranscribing, lane: state.LaneASR}}},
 		{id: 2, seriesRank: 1, segs: []segment{{stage: state.ASR, lane: state.LaneASR}}},
+		{id: 10, seriesRank: 0, segs: []segment{{stage: state.ReadalongAligning, lane: state.LaneASR}}},
 		{id: 4, seriesRank: 0, segs: []segment{{stage: state.ASR, lane: state.LaneASR}}},
 	}
 	sortLane(state.LaneASR, cands)
-	gotIDs := []int64{cands[0].id, cands[1].id, cands[2].id, cands[3].id}
-	want := []int64{9, 4, 2, 3}
+	gotIDs := []int64{cands[0].id, cands[1].id, cands[2].id, cands[3].id, cands[4].id}
+	want := []int64{9, 10, 4, 2, 3}
 	for i := range want {
 		if gotIDs[i] != want[i] {
-			t.Fatalf("ASR order = %v, want %v (retranscribe first, then series breadth)", gotIDs, want)
+			t.Fatalf("ASR order = %v, want %v (the short work first, then series breadth)", gotIDs, want)
 		}
 	}
 

@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"math/rand/v2"
 	"time"
 
@@ -44,6 +45,8 @@ type ProgressFunc func(done, total int)
 //     with progress=true). Unlike Note it carries no message. (The agent subprocess
 //     heartbeat is a separate, liveness-only seam - progress=false - so a stuck agent loop
 //     still trips no_progress.)
+//   - YieldWanted asks whether shorter work waits for this stage's lane. The asr stage
+//     asks it between chapters and returns ErrYield (see there).
 //
 // Any field may be nil (a stage guards each call); the zero StageReport is a valid
 // no-op reporter for tests.
@@ -53,7 +56,16 @@ type StageReport struct {
 	Progress   ProgressFunc
 	Note       func(msg string)
 	Heartbeat  func()
+	// YieldWanted reports whether work that jumps the ASR queue waits for the lane.
+	YieldWanted func() bool
 }
+
+// ErrYield is a stage giving its lane up to the shorter work waiting for it
+// (StageReport.YieldWanted), with everything it made kept: the book is dispatched
+// again at the same stage, ahead of the first transcriptions waiting, and goes on.
+// It is no failure: no status, no error, no attempt of its own. A stage returns it
+// only once it has made progress, so each turn moves the book on.
+var ErrYield = errors.New("the stage gave its turn up to shorter work")
 
 // RateSample is a stage's own report of how much work it did in ONE run, used to update
 // the per-stage EWMA seconds-per-unit rate. Units is how many units the stage actually

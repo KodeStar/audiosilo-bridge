@@ -773,7 +773,9 @@ internal/
   pipeline/ composite scheduler.Executor: routes inspecting -> audio.Inspect,
             splitting -> audio.Split, asr -> the per-chapter internal/asr loop
             (resumable: skip complete raws, delete+retry malformed, freeze each raw
-            0444, write asr.json provenance, account scratch; each chapter decode is
+            0444, write asr.json provenance, account scratch; after a chapter done in
+            this run, with one left and shorter work waiting for the lane, it returns
+            scheduler.ErrYield and goes on later as any resume does; each chapter decode is
             bounded by asrChapterDecodeBound = max(10min, 3x audio duration) - a
             whisper repetition-collapse decode that blows past it is killed and retried
             ONCE with NoContext, and a second timeout parks asr_decode_timeout rather
@@ -1949,9 +1951,10 @@ internal/
             EWMA Observe (alpha 0.3), book ETA = rate x remaining units over the
             optimistic mainline (loops are not predicted - documented), queue ETA = a
             greedy three-lane event simulation (LaneCaps injected from the scheduler,
-            series locks via state.HoldsSeriesLock, retranscribe-first then
-            breadth-first-across-series ASR ordering). The post-M9 round added
-            LaneCaps.MechanicalSourceIO: the simulation charges a mechanical stage
+            series locks via state.HoldsSeriesLock, state.JumpsASRQueue first then
+            breadth-first-across-series ASR ordering; yields are not simulated). The
+            post-M9 round added LaneCaps.MechanicalSourceIO: the simulation charges a
+            mechanical stage
             with state.ReadsSource against that scarce sub-slot (continue, never
             break - a work-dir-only stage still overlaps a library read), so the
             queue ETA models the scheduler's source-IO serialization instead of
@@ -1974,8 +1977,19 @@ internal/
             The ASR lane is ONE serial MLX slot shared by full-book and corrective
             transcription - the post-M9 round REMOVED the separate corrective slot
             (overlapping decodes pushed the second process into the OOM killer on
-            unified-memory Macs); corrective work takes priority when the slot
-            frees. The mechanical lane additionally serializes SOURCE-READING
+            unified-memory Macs). v2.8.0 ASR turns (bridge#193, #34): the short work,
+            state.JumpsASRQueue (retranscribing and readalong_aligning), goes ahead of
+            every first transcription, by book id, in sortASRLane, the board's
+            retranscription bucket and the ETA simulation alike. The asr stage asks
+            StageReport.YieldWanted (shortASRWaiting: such a book startable now, so
+            not parked, held or in flight) between chapters, never before it
+            published one in this run, and returns ErrYield. runStage then closes
+            the run with store.YieldStageRun ({"yielded":true}, no error, no status
+            change; CountStageRuns leaves it out, so the run that goes on has the same
+            attempt number) and remembers the book (yieldedASR), which goes on
+            before the other first transcriptions, whatever their series rank.
+            First transcriptions never yield to each other.
+            The mechanical lane additionally serializes SOURCE-READING
             stages (inspect/split/extract, the state.Def SourceIO column read via
             state.ReadsSource) to sourceIOCapacity 1 - concurrent random access
             through one SMB share can wedge macOS's SMB client - while
