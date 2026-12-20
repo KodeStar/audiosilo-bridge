@@ -1076,6 +1076,87 @@ func TestDecodeBoundFollowsAWorkerLeaving(t *testing.T) {
 	}
 }
 
+// leg is one stretch of a movingBackend's decode: where it runs, and for how long before
+// the segment moves on (0: for good, never done).
+type leg struct {
+	cpu bool
+	run time.Duration
+}
+
+// movingBackend is a routed backend whose segment moves along legs as workers come and go,
+// round and round with loop. Without, a decode that gets past the last leg is done.
+type movingBackend struct {
+	*fakeBackend
+	legs  []leg
+	loop  bool
+	at    atomic.Int32
+	tries atomic.Int32
+}
+
+func (b *movingBackend) Detect(context.Context) (asr.Capability, error) {
+	if b.legs[int(b.at.Load())%len(b.legs)].cpu {
+		return asr.Capability{Backend: "fake", Available: true, Device: asr.DeviceCPU}, nil
+	}
+	return asr.Capability{Backend: asr.IDWorker, Available: true, Device: "remote"}, nil
+}
+
+func (b *movingBackend) Transcribe(ctx context.Context, job asr.Job) error {
+	b.tries.Add(1)
+	for {
+		l := b.legs[int(b.at.Load())%len(b.legs)]
+		if l.run == 0 {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		if err := timeutil.SleepCtx(ctx, l.run); err != nil {
+			return err
+		}
+		if !b.loop && int(b.at.Load()) == len(b.legs)-1 {
+			return b.fakeBackend.Transcribe(ctx, job)
+		}
+		b.at.Add(1)
+	}
+}
+
+// A segment that moves starts again where it lands, with that route's bound from then: a
+// collapse on the worker that takes over is stopped at the worker's bound, not the CPU's,
+// and a worker that comes back is given its time. One that moves for ever still ends at
+// the longest bound it had. (An hour's chapter: 3 hours on a worker, 10 on this CPU.)
+func TestDecodeBoundFollowsAMove(t *testing.T) {
+	const h = time.Hour
+	for _, tc := range []struct {
+		name  string
+		legs  []leg
+		loop  bool
+		tries int32
+		took  time.Duration
+		park  state.ParkCode
+	}{
+		{"a worker takes over and collapses", []leg{{true, h}, {false, 0}}, false, 2, 7 * h, state.ParkASRDecodeTimeout},
+		{"a worker comes back", []leg{{false, h}, {true, 110 * time.Minute}, {false, h}}, false, 1, 230 * time.Minute, ""},
+		{"never settles", []leg{{false, h}, {true, h}}, true, 2, 20 * h, state.ParkASRDecodeTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := &movingBackend{fakeBackend: newFakeBackend(), legs: tc.legs, loop: tc.loop}
+				exe, rawDir := decodeTimeoutExec(t, b.fakeBackend)
+				started := time.Now()
+				_, err := exe.transcribeChapter(t.Context(), scheduler.StageReport{}, fakeASR(b), audio.ChapterFileName(1), rawDir,
+					filepath.Join(rawDir, transcript.RawName(1)), audio.Chapter{Chapter: 1, Duration: 3600}, &asr.Decode{})
+				if tc.park != "" {
+					assertPark(t, err, tc.park)
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				// A move is noticed within decodeBoundPoll.
+				if got := time.Since(started); got < tc.took || got > tc.took+decodeBoundPoll || b.tries.Load() != tc.tries {
+					t.Fatalf("took %v in %d tries, want %v in %d", got, b.tries.Load(), tc.took, tc.tries)
+				}
+			})
+		})
+	}
+}
+
 // The estimates ask the same of the executor: the route is the backend's now, whatever
 // was detected at startup.
 func TestASRRoute(t *testing.T) {

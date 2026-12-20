@@ -783,8 +783,10 @@ internal/
             on this machine's own CPU, where an N305 takes 2.8x) - a
             whisper repetition-collapse decode that blows past it is killed and retried
             ONCE with NoContext, and a second timeout parks asr_decode_timeout rather
-            than running for hours; withDecodeBound asks the bound per attempt and again
-            as it runs out, so a worker leaving mid-chapter gives the attempt the CPU's;
+            than running for hours; withDecodeBound asks the bound as the attempt runs
+            (every 30 s): one whose segment moved (its worker went, or one connected)
+            has the new route's bound from the move, and ends at the latest at the
+            longest bound it had, from its start;
             the ASR/retranscribe heartbeat ticker advances BOTH heartbeat_at AND
             progress_at, since those stages have no mid-chapter output, so a
             live-but-slow decode trips neither the supervisor's stale-heartbeat nor

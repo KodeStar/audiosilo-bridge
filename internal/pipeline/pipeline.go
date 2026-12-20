@@ -1044,15 +1044,21 @@ func (e *decodeTimeout) Error() string {
 	return "the decode exceeded its " + humanDuration(e.bound) + " bound"
 }
 
-// withDecodeBound is ctx ended (cause decodeTimeout) once bound has passed. The bound is
-// asked again as it runs out and can only grow: the routed backend moves a segment to
-// this machine's CPU when its worker goes mid-decode, and the attempt then has the
-// CPU's bound, counted from its start.
+// decodeBoundPoll is how often withDecodeBound asks whether the decode moved.
+const decodeBoundPoll = 30 * time.Second
+
+// withDecodeBound is ctx ended (cause decodeTimeout) once bound has passed. The routed
+// backend moves a segment mid-decode, and starts it again there: to this machine's CPU
+// when its worker goes, back to a worker that connects. So bound is asked as the decode
+// runs, and a changed one counts from the change. The whole attempt still ends at the
+// longest bound it had, counted from its start, however often it moves.
 func withDecodeBound(ctx context.Context, bound func() time.Duration) (context.Context, context.CancelFunc) {
 	dctx, cancel := context.WithCancelCause(ctx)
 	started, limit := time.Now(), bound()
 	go func() {
-		timer := time.NewTimer(limit)
+		moved, longest := started, limit
+		left := func() time.Duration { return min(limit-time.Since(moved), longest-time.Since(started)) }
+		timer := time.NewTimer(min(left(), decodeBoundPoll))
 		defer timer.Stop()
 		for {
 			select {
@@ -1060,13 +1066,19 @@ func withDecodeBound(ctx context.Context, bound func() time.Duration) (context.C
 				return
 			case <-timer.C:
 			}
-			now := bound()
-			if now <= limit {
-				cancel(&decodeTimeout{bound: limit})
+			if now := bound(); now != limit {
+				moved, limit, longest = time.Now(), now, max(longest, now)
+			}
+			rest := left()
+			if rest <= 0 {
+				over := limit
+				if longest-time.Since(started) <= 0 {
+					over = longest
+				}
+				cancel(&decodeTimeout{bound: over})
 				return
 			}
-			limit = now
-			timer.Reset(limit - time.Since(started))
+			timer.Reset(min(rest, decodeBoundPoll))
 		}
 	}()
 	return dctx, func() { cancel(nil) }
@@ -1086,7 +1098,8 @@ func asrDecodeTimeoutMsg(chapter int, bound time.Duration) string {
 //
 //   - A pathologically slow decode (a whisper repetition collapse running many times the
 //     audio length): each decode runs under a deadline of asrChapterDecodeBound for the
-//     audio's length and where the attempt runs (withDecodeBound: a worker can leave mid-book).
+//     audio's length and where the attempt runs (withDecodeBound: a segment can move
+//     mid-decode).
 //     A first (context-conditioned) decode that times out is retried ONCE with NoContext
 //     (which usually breaks a deterministic collapse); if the NoContext decode ALSO times out
 //     the book parks (ParkASRDecodeTimeout) rather than running for hours. A parent-context
