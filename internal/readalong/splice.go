@@ -22,7 +22,8 @@ const (
 	// window's edge for the patch to have heard a half of it: word times are no closer.
 	edgeSound = 0.1
 	// edgeDrift is how much earlier than the first transcript a patch may time the half
-	// of a word its clip ends in: whisper hurries the end of a clip. Its last word only.
+	// of a word its clip ends in: whisper hurries the end of a clip. Its last word only, and
+	// only one that sounds into the word or starts with its letter: else it is the word before.
 	edgeDrift = 0.2
 	// edgeNear is how far apart two decodes may time one word.
 	edgeNear = 0.5
@@ -182,7 +183,8 @@ func spliceEnd(words []heard, gone []bool, p Patch, again []heard) []heard {
 	gone[k] = false
 	if w.cut(p.End) {
 		again = again[:len(again)-halves(again, words, k, 1, w.letters(math.Inf(-1), p.End), func(n int, h heard) bool {
-			return h.middle() > w.from || n == 0 && h.middle() > w.from-edgeDrift
+			return h.middle() > w.from ||
+				n == 0 && h.middle() > w.from-edgeDrift && (h.to > w.from || sameStart(w, h))
 		})]
 	}
 	if n := len(again); n > 0 { // after every word the patch keeps
@@ -327,6 +329,13 @@ func capital(w, h heard) bool {
 	word := strings.TrimLeftFunc(h.raw(), func(r rune) bool { return !isWordRune(r) })
 	r, _ := utf8.DecodeRuneInString(word)
 	return unicode.IsUpper(r) && !sameEnding(w, h)
+}
+
+// sameStart reports two words with the same first letter, as a word and its first half
+// heard again have ("clasped", "clay").
+func sameStart(a, b heard) bool {
+	x, y := a.text(), b.text()
+	return x != "" && y != "" && x[0] == y[0]
 }
 
 // sameEnding reports two words with the same last two letters, as a word and its second
