@@ -432,9 +432,13 @@ internal/
             span and aren't in the map); one space, outside the spans, between two.
             Sentence.ID is that id, so the spans in the file and the map's spans and
             gaps are one list (TestNarrationMapIsTheSentenceSpans). Same transcript,
-            same ids; another transcript may number them differently, so an id is never
-            a saved place. Changing this layout changes every EPUB's sha256 and KOReader
-            digest, and the CFIs and XPointers inside its paragraphs.
+            same ids; another transcript numbers every sentence after the first
+            difference differently, later chapters' too. The map and the server go by the
+            CFI's steps, but the player's reader saves a page that starts at a whole
+            sentence as /4/6/4[as-3], and foliate looks that id up before the steps: in
+            an EPUB remade from another transcript such a place moves by the difference.
+            Changing this layout changes every EPUB's sha256 and KOReader digest, and the
+            CFIs and XPointers inside its paragraphs.
             BYTE-DETERMINISTIC: stored zip entries written raw with their CRCs, a 1980
             date, fixed versions and modes; dcterms:modified 2000-01-01, the
             identifier urn:audiosilo:narration:<sha256 of the section bodies>; a
