@@ -14,10 +14,10 @@ import (
 
 type routedStub struct {
 	*StubExecutor
-	remote bool
+	route eta.ASRRoute
 }
 
-func (r *routedStub) RemoteASR() bool { return r.remote }
+func (r *routedStub) ASRRoute(context.Context) eta.ASRRoute { return r.route }
 
 func TestLiveASRRateFollowsRoute(t *testing.T) {
 	h := newHarness(t)
@@ -33,7 +33,7 @@ func TestLiveASRRateFollowsRoute(t *testing.T) {
 	if got := s.ASRSecondsPerAudioHour(); got != 600 {
 		t.Fatalf("local rate %v", got)
 	}
-	exec.remote = true
+	exec.route = eta.ASRRemote
 	if got := s.ASRSecondsPerAudioHour(); got != eta.SeedASRSecondsPerAudioHour {
 		t.Fatalf("unseen route %v", got)
 	}
@@ -45,9 +45,27 @@ func TestLiveASRRateFollowsRoute(t *testing.T) {
 	if rate, ok, err := db.GetRate(ctx, eta.ASRRateKey(true)); err != nil || !ok || rate != 60 {
 		t.Fatalf("persisted %v %v %v", rate, ok, err)
 	}
-	exec.remote = false
+	exec.route = eta.ASRLocal
 	if got := s.ASRSecondsPerAudioHour(); got != 600 {
 		t.Fatalf("local rate after disconnect %v", got)
+	}
+}
+
+func TestASRSeedFollowsTheLocalDevice(t *testing.T) {
+	h := newHarness(t)
+	exec := &routedStub{StubExecutor: NewStubExecutor(0, 0), route: eta.ASRLocalCPU}
+	s := New(h.openDB(t), h.hub, exec, 1, h.workRoot, false)
+	if got := s.ASRSecondsPerAudioHour(); got != eta.SeedCPUASRSecondsPerAudioHour {
+		t.Fatalf("a CPU with nothing decoded: %v", got)
+	}
+	exec.route = eta.ASRRemote
+	if got := s.ASRSecondsPerAudioHour(); got != eta.SeedASRSecondsPerAudioHour {
+		t.Fatalf("a worker with nothing decoded: %v", got)
+	}
+	exec.route = eta.ASRLocalCPU
+	s.recordASRRate(t.Context(), false, 3600, 7200)
+	if got := s.ASRSecondsPerAudioHour(); got != 7200 {
+		t.Fatalf("a CPU that decoded an hour in two: %v", got)
 	}
 }
 

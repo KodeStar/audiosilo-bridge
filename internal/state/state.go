@@ -516,6 +516,13 @@ func NextState(kind Kind, cur State, o Outcome) (State, Status, error) {
 	return next, StatusNone, nil
 }
 
+// JumpsASRQueue reports whether a stage goes ahead of every first transcription in
+// the ASR lane, and is what a first transcription gives its turn up to between
+// chapters: correcting chapters (retranscribing) and lining up a read-along, minutes
+// of speech recognition each where a whole book takes hours. The scheduler's order,
+// its queue snapshot and the ETA simulation all ask it.
+func JumpsASRQueue(s State) bool { return s == Retranscribing || s == ReadalongAligning }
+
 // CanStart reports whether a book at state cur/status may be dispatched to its
 // lane now. It is a pure guard: the scheduler supplies the series-lock verdict
 // (lowestInSeries), since only the lowest-position unfinished book in a series

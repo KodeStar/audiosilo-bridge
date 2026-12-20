@@ -354,8 +354,11 @@ internal/
             time is the scheduler's job (Lane A cap 1); this package doesn't
             self-serialize. Never seeds the initial prompt with a guess. Gated live
             smoke: -tags asrlive. Phase 1b: Job.Start/Duration place the audio in
-            the book (informational for a local backend; a worker task carries them);
-            the Bridge's engine runs every Job through workers.Router.
+            the book (a worker task carries them; a local backend reads only Duration);
+            the Bridge's engine runs every Job through workers.Router. DecodeLimit is
+            the backstop on a local backend's tool: at least 2 h, else 4x the audio
+            (12x on a CPU), always past the pipeline's asrChapterDecodeBound, whose
+            timeout retries and parks where a tool killed here fails the book.
   transcript/ the normalized transcript contract (audiosilo-transcript/v1) + Sanitize
             (NaN/Infinity->null, string-aware) + format-detecting adapters (openai-whisper
             /mlx AND whisper.cpp -ojf; its special tokens, [_..._] and <|...|>, are no
@@ -781,13 +784,20 @@ internal/
   pipeline/ composite scheduler.Executor: routes inspecting -> audio.Inspect,
             splitting -> audio.Split, asr -> the per-chapter internal/asr loop
             (resumable: skip complete raws, delete+retry malformed, freeze each raw
-            0444, write asr.json provenance, account scratch; each chapter decode is
-            bounded by asrChapterDecodeBound = max(10min, 3x audio duration) - a
+            0444, write asr.json provenance, account scratch; after a chapter done in
+            this run, with one left and shorter work waiting for the lane, it returns
+            scheduler.ErrYield and goes on later as any resume does; each chapter decode is
+            bounded by asrChapterDecodeBound = max(10min, 3x audio duration, or 10x
+            on this machine's own CPU, where an N305 takes 2.8x) - a
             whisper repetition-collapse decode that blows past it is killed and retried
             ONCE with NoContext, and a second timeout parks asr_decode_timeout rather
-            than running for hours; the ASR/retranscribe heartbeat ticker advances BOTH
-            heartbeat_at AND progress_at, since those stages have no mid-chapter output,
-            so a live-but-slow decode trips neither the supervisor's stale-heartbeat nor
+            than running for hours; withDecodeBound asks the bound as the attempt runs
+            (every 30 s): one whose segment moved (its worker went, or one connected)
+            has the new route's bound from the move, and ends at the latest at the
+            longest bound it had, from its start;
+            the ASR/retranscribe heartbeat ticker advances BOTH heartbeat_at AND
+            progress_at, since those stages have no mid-chapter output, so a
+            live-but-slow decode trips neither the supervisor's stale-heartbeat nor
             its no_progress detector), sanitizing ->
             internal/transcript normalization, qa_sweep -> the internal/qa sweep
             (writes both reports, branches on Report.Clean()). M5 made EVERY remaining
@@ -1957,10 +1967,10 @@ internal/
             EWMA Observe (alpha 0.3), book ETA = rate x remaining units over the
             optimistic mainline (loops are not predicted - documented), queue ETA = a
             greedy three-lane event simulation (LaneCaps injected from the scheduler,
-            series locks via state.HoldsSeriesLock, retranscribe-first then
-            breadth-first-across-series ASR ordering). The post-M9 round added
-            LaneCaps.MechanicalSourceIO: the simulation charges a mechanical stage
-            with state.ReadsSource against that scarce sub-slot (continue, never
+            series locks via state.HoldsSeriesLock, state.JumpsASRQueue first then
+            breadth-first-across-series ASR ordering; yields are not simulated). The
+            post-M9 round added LaneCaps.MechanicalSourceIO: the simulation charges a
+            mechanical stage with state.ReadsSource against that scarce sub-slot (continue, never
             break - a work-dir-only stage still overlaps a library read), so the
             queue ETA models the scheduler's source-IO serialization instead of
             predicting 2x the real inspect/split parallelism. Phase 1a: a parked or
@@ -1982,8 +1992,19 @@ internal/
             The ASR lane is ONE serial MLX slot shared by full-book and corrective
             transcription - the post-M9 round REMOVED the separate corrective slot
             (overlapping decodes pushed the second process into the OOM killer on
-            unified-memory Macs); corrective work takes priority when the slot
-            frees. The mechanical lane additionally serializes SOURCE-READING
+            unified-memory Macs). v2.8.0 ASR turns (bridge#193, #34): the short work,
+            state.JumpsASRQueue (retranscribing and readalong_aligning), goes ahead of
+            every first transcription, by book id, in sortASRLane, the board's
+            retranscription bucket and the ETA simulation alike. The asr stage asks
+            StageReport.YieldWanted (shortASRWaiting: such a book startable now, so
+            not parked, held or in flight) between chapters, never before it
+            published one in this run, and returns ErrYield. runStage then closes
+            the run with store.YieldStageRun ({"yielded":true}, no error, no status
+            change; CountStageRuns leaves it out, so the run that goes on has the same
+            attempt number) and remembers the book (yieldedASR), which goes on
+            before the other first transcriptions, whatever their series rank.
+            First transcriptions never yield to each other.
+            The mechanical lane additionally serializes SOURCE-READING
             stages (inspect/split/extract, the state.Def SourceIO column read via
             state.ReadsSource) to sourceIOCapacity 1 - concurrent random access
             through one SMB share can wedge macOS's SMB client - while
@@ -4787,10 +4808,21 @@ internal/
             scheduler restartReadmitCodes, and runs a describe job again). The reasons
             speak of "a job paused at the cap": a generate job's description and the
             contributing stage's only log the description step's. Estimates (the heartbeat's): the
-            ASR rate for the current route in seconds per audio hour. Each route starts
-            at 900 until its first measured decode. Agent spend per
+            ASR rate for the current route in seconds per audio hour. Until its first
+            measured decode a route starts at its seed: 900, or 10,000 for the Bridge's
+            own CPU (the pipeline Executor's ASRRoute, read live). Agent spend per
             audio hour summed over finished audio books, per ebook averaged, nil until
             one finished; this month's spend (MonthBounds, deleted books included).
+            A new job reuses an ended run's transcripts (fromKeptTranscript, retention
+            above 0: a fresh engine book seeded with the raws, on at sanitizing, or at
+            chapter_detecting for a chapters job after a windowed read-along run, so
+            QA and every agent stage run afresh). transcriptRepaired says which runs,
+            continueReadalongRun's too: done, or stopped at or past readalong_aligning
+            (bridge#206), never one its transcript may have failed (bridge#24).
+            KeptTranscription (every raw complete, the same settings; a done read-along
+            needs only the settings, its lost text named in a warning, bridge#165),
+            AudioCurrent and the retention still decide, and store.ReplaceMappedBook
+            swaps the books only while the old one is as it was read.
             Retention (decision 5) is policy here: SweepTranscripts (daily) purges
             each finished (done, or failed/cancelled) book whose job ended at least
             retention_days ago and wasn't swept, through scratch.PurgeTranscripts,
@@ -5089,9 +5121,11 @@ internal/
             spans, audio_gaps, heal_windows, transcribed (an asr run since the job took
             the book), ebook_sha256, optional warning from align_report.json, shown
             on the Bridge's Jobs tab}; no cost_usd in its progress. The job's end
-            records ended_at (release), the retention's clock. A generate job continues a done
-            read-along run at qa_sweep with goal "" (continueReadalongRun via
-            ContinueChapters, decision 7). Before that sweep it restores a chapter
+            records ended_at (release), the retention's clock. A generate job continues a
+            read-along run, done or failed lining up (transcriptRepaired; a failed one
+            only with every raw complete, KeptTranscription, else it is transcribed
+            again), at qa_sweep with goal "" (continueReadalongRun via ContinueChapters,
+            decision 7). Before that sweep it restores a chapter
             marked from_incomplete_raw if the complete raw is available, dropping
             its repaired and corrected text (made from the partial one; a stale
             file that can't be removed keeps the chapter partial and named). Alignment applies the same restore

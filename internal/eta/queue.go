@@ -81,7 +81,8 @@ func (sb *simBook) holdsSeriesLock() bool {
 // its series lock, as in the scheduler, so a later volume's carryover stages wait
 // behind it (and what can't run is left out of the makespan); a failed one is left
 // out entirely. Lane capacities come from caps (each clamped to >= 1). The
-// ASR lane serves retranscribing before other work then breadth-first across series;
+// ASR lane serves the short work that jumps its queue (state.JumpsASRQueue) first, then
+// breadth-first across series;
 // the agent lane
 // runs a book only while it holds its series lock (the lowest-position book with
 // agent work remaining per series; seriesless books are always eligible), recomputed
@@ -213,13 +214,16 @@ func startWaiting(sim []*simBook, caps map[state.Lane]int, sourceIOFree int, now
 	}
 }
 
-// sortLane orders a lane's waiting candidates: the ASR lane puts retranscribing
-// first, then ordinary ASR by series breadth rank and id; other lanes are FIFO.
+// sortLane orders a lane's waiting candidates: the ASR lane puts the short work
+// that jumps its queue first (state.JumpsASRQueue, as the scheduler's sortASRLane),
+// then ordinary ASR by series breadth rank and id; other lanes are FIFO. A first
+// transcription giving its turn up between chapters is not simulated: the lane is
+// serial, so it changes which book ends first, hardly the whole queue's time.
 func sortLane(lane state.Lane, cands []*simBook) {
 	if lane == state.LaneASR {
 		sort.Slice(cands, func(i, j int) bool {
-			ri := cands[i].cur().stage == state.Retranscribing
-			rj := cands[j].cur().stage == state.Retranscribing
+			ri := state.JumpsASRQueue(cands[i].cur().stage)
+			rj := state.JumpsASRQueue(cands[j].cur().stage)
 			if ri != rj {
 				return ri
 			}

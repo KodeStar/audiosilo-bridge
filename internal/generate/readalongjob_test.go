@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -872,31 +873,64 @@ func TestReadalongRefusedWhileGenerating(t *testing.T) {
 	hr.waitFor("generated", func() bool { s, _ := hr.srv.final(211); return s == link.StateDone })
 }
 
-// A generate job continues a done read-along run at qa_sweep with goal "" (its
-// repaired transcript reviewed, never transcribed again), the same engine book.
+// A generate job continues a read-along run that is done, or that failed lining up,
+// at qa_sweep with goal "" (its repaired transcript reviewed, never transcribed
+// again), the same engine book. A failed one with a chapter's raw lost or cut short
+// is transcribed again in a run of its own: that chapter may be what it failed on.
 func TestGenerateContinuesAReadalongRun(t *testing.T) {
 	t.Parallel()
-	hr := readalongHarness(t)
-	rec := hr.recordPublishes()
-	old := seedEarlier(hr, state.GoalReadalong, state.Done, "")
-	before := len(hr.stagesRun(old.ID))
-	hr.srv.add(213, "Author/Book", `{"source":"audio"}`)
-	stop := hr.runner(hr.h, hr.h.ReadalongJob())
-	defer stop()
-	hr.waitFor("done", func() bool { s, _ := hr.srv.final(213); return s == link.StateDone })
-	b := hr.engineBook(213)
-	if b.ID != old.ID || b.Goal != "" || b.Series != "The Saga" {
-		t.Fatalf("engine book = %+v (earlier %d)", b, old.ID)
-	}
-	if !rec.published(b.ID) {
-		t.Fatal("the continue wasn't published")
-	}
-	stages := hr.stagesRun(b.ID)[before:]
-	if len(stages) == 0 || stages[0] != string(state.QASweep) || slices.Contains(stages, string(state.ASR)) {
-		t.Fatalf("stages run %v, want from qa_sweep, no asr", stages)
-	}
-	if _, err := os.Stat(filepath.Join(hr.root, "Author", "Book", AttachDir, "characters.json")); err != nil {
-		t.Fatal(err)
+	const whole = `{"text":"kept transcript","segments":[]}`
+	for _, tc := range []struct {
+		name   string
+		st     state.State
+		status state.Status
+		raws   []string // the chapters' raws, "" for none
+		again  bool
+	}{
+		{"done", state.Done, "", nil, false},
+		{"failed lining up", state.ReadalongAligning, state.StatusFailed, []string{whole, whole}, false},
+		{"failed lining up, a raw cut short", state.ReadalongAligning, state.StatusFailed, []string{whole, "{"}, true},
+		{"failed lining up, a raw lost", state.ReadalongAligning, state.StatusFailed, []string{whole, ""}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			hr := readalongHarness(t)
+			rec := hr.recordPublishes()
+			old := seedEarlier(hr, state.GoalReadalong, tc.st, string(tc.status))
+			if tc.raws != nil {
+				mustWrite(t, filepath.Join(old.WorkDir, "asr.json"), `{"backend":"whisper-cli"}`)
+			}
+			for i, raw := range tc.raws {
+				if raw != "" {
+					mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(i+1)), raw)
+				}
+			}
+			before := len(hr.stagesRun(old.ID))
+			hr.srv.add(213, "Author/Book", `{"source":"audio"}`)
+			stop := hr.runner(hr.h, hr.h.ReadalongJob())
+			defer stop()
+			waitDone(hr, 213)
+			b := hr.engineBook(213)
+			if tc.again {
+				if b.ID == old.ID || !slices.Contains(hr.stagesRun(b.ID), string(state.ASR)) {
+					t.Fatalf("engine book %d (earlier %d) ran %v, want a new run with asr", b.ID, old.ID, hr.stagesRun(b.ID))
+				}
+				return
+			}
+			if b.ID != old.ID || b.Goal != "" || b.Series != "The Saga" {
+				t.Fatalf("engine book = %+v (earlier %d)", b, old.ID)
+			}
+			if !rec.published(b.ID) {
+				t.Fatal("the continue wasn't published")
+			}
+			stages := hr.stagesRun(b.ID)[before:]
+			if len(stages) == 0 || stages[0] != string(state.QASweep) || slices.Contains(stages, string(state.ASR)) {
+				t.Fatalf("stages run %v, want from qa_sweep, no asr", stages)
+			}
+			if _, err := os.Stat(filepath.Join(hr.root, "Author", "Book", AttachDir, "characters.json")); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 
@@ -1212,8 +1246,11 @@ func TestReadalongRightAfterACancelIsNotRefused(t *testing.T) {
 }
 
 func TestRegenerateUsesCompleteRetainedTranscript(t *testing.T) {
-	for _, tc := range []string{"kept", "same settings", "unrecorded settings", "incomplete", "swept", "expired", "changed",
-		"bad fingerprint", "other language", "other model"} {
+	failedAt := map[string]state.State{"failed at fact_pass": state.FactPass, "failed at spelling_research": state.SpellingResearch,
+		"failed lining up": state.ReadalongAligning, "failed at qa_sweep": state.QASweep, "failed at retranscribing": state.Retranscribing,
+		"failed at asr": state.ASR, "failed at fact_pass, incomplete": state.FactPass, "failed at fact_pass, swept": state.FactPass}
+	for _, tc := range append(slices.Sorted(maps.Keys(failedAt)), "kept", "same settings", "unrecorded settings", "incomplete", "swept",
+		"expired", "changed", "bad fingerprint", "other language", "other model") {
 		t.Run(tc, func(t *testing.T) {
 			hr := newHarness(t)
 			hr.generated(301)
@@ -1234,14 +1271,19 @@ func TestRegenerateUsesCompleteRetainedTranscript(t *testing.T) {
 				mustWrite(t, filepath.Join(old.WorkDir, "asr.json"), `{"backend":"whisper-cli"}`)
 			}
 			hr.h.o.ASR = func() pipeline.ASRSettings { return pipeline.ASRSettings{Model: "large-v3", Language: "en"} }
+			if st, ok := failedAt[tc]; ok {
+				if err := hr.db.SetBookState(t.Context(), old.ID, string(st), string(state.StatusFailed), "the stage failed", ""); err != nil {
+					t.Fatal(err)
+				}
+			}
 			switch tc {
 			case "other language":
 				hr.h.o.ASR = func() pipeline.ASRSettings { return pipeline.ASRSettings{Model: "large-v3", Language: "de"} }
 			case "other model":
 				hr.h.o.ASR = func() pipeline.ASRSettings { return pipeline.ASRSettings{Model: "small", Language: "en"} }
-			case "incomplete":
+			case "incomplete", "failed at fact_pass, incomplete":
 				mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(2)), "{")
-			case "swept":
+			case "swept", "failed at fact_pass, swept":
 				if err := hr.db.MarkGenerateBookSwept(context.Background(), old.ID, time.Now()); err != nil {
 					t.Fatal(err)
 				}
@@ -1258,7 +1300,8 @@ func TestRegenerateUsesCompleteRetainedTranscript(t *testing.T) {
 			waitDone(hr, 302)
 			b := hr.engineBook(302)
 			stages := hr.stagesRun(b.ID)
-			if tc == "kept" || tc == "same settings" || tc == "unrecorded settings" {
+			if slices.Contains([]string{"kept", "same settings", "unrecorded settings", "failed at fact_pass",
+				"failed at spelling_research", "failed lining up"}, tc) {
 				if len(stages) == 0 || stages[0] != string(state.Sanitizing) || slices.Contains(stages, string(state.ASR)) {
 					t.Fatalf("regenerate stages = %v", stages)
 				}

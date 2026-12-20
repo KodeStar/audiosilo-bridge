@@ -3,8 +3,9 @@
 // (book, stage) pairs, and dispatches them to lane workers:
 //
 //   - Lane A (ASR), capacity 1: full-book and corrective transcription share the
-//     MLX worker. Ordinary ASR is breadth-first across series; queued corrective
-//     work takes priority when the worker becomes free.
+//     MLX worker. Ordinary ASR is breadth-first across series; the short work
+//     (corrections, lining up a read-along) goes first, and a first transcription
+//     gives the lane up to it between chapters (ErrYield).
 //   - Lane B (agent books), capacity config.agent.queue_concurrency: gated by a SERIES LOCK -
 //     only the lowest-position unfinished book of a series may hold an agent slot,
 //     so different series parallelize but a series is authored in order.
@@ -85,6 +86,10 @@ type Scheduler struct {
 	// books (holdDispatch, beginPass, dispatchableLocked). Both under mu.
 	held     map[int64]int
 	released map[int64]struct{}
+	// yieldedASR is the book whose first transcription gave the lane up last and
+	// hasn't gone on yet (0 for none): it goes on before the first transcriptions
+	// waiting, whose turn it already had. Under mu; a restart forgets it.
+	yieldedASR int64
 
 	// lastStats is the most recently published queue.stats, so an idle tick that
 	// recomputes an identical snapshot skips the SSE frame + durable insert. Only
@@ -483,6 +488,7 @@ func (s *Scheduler) dispatch() {
 			sourceIOActive++
 		}
 	}
+	yielded := s.yieldedASR
 	s.mu.Unlock()
 
 	// Collect eligible candidates per lane.
@@ -506,11 +512,11 @@ func (s *Scheduler) dispatch() {
 	}
 
 	// ASR is one serial slot, so the lane's ORDER is the whole policy: sortASRLane
-	// puts every corrective retranscription ahead of full-book work, and orders the
-	// rest breadth-first across series so each series opens an agent slot before ASR
-	// loops back to later books. One fill down that sorted slice offers the slot in
-	// exactly that priority.
-	sortASRLane(asr, books, finished)
+	// puts the short work (state.JumpsASRQueue) ahead of full-book work, then the book
+	// that gave the lane up to it, and orders the rest breadth-first across series so
+	// each series opens an agent slot before ASR loops back to later books. One fill
+	// down that sorted slice offers the slot in exactly that priority.
+	sortASRLane(asr, books, finished, yielded)
 	sortByID(agent)
 	sortByID(mech)
 
@@ -530,25 +536,31 @@ func (s *Scheduler) dispatch() {
 }
 
 // sortASRLane orders the ASR candidates; allBooks and finished are the pass's
-// books and the finished series volumes, which the breadth ranks count.
-func sortASRLane(candidates, allBooks []store.Book, finished []state.SeriesQueueItem) {
-	sortASRLaneWithRanks(candidates, asrBreadthRanks(allBooks, finished))
+// books and the finished series volumes, which the breadth ranks count, and yielded
+// is the book that goes on first (Scheduler.yieldedASR).
+func sortASRLane(candidates, allBooks []store.Book, finished []state.SeriesQueueItem, yielded int64) {
+	sortASRLaneWithRanks(candidates, asrBreadthRanks(allBooks, finished, yielded))
 }
 
 // asrBreadthRanks are the series breadth ranks of the pass's books, with the
-// finished volumes of their series (dispatchBooks) counted in.
-func asrBreadthRanks(allBooks []store.Book, finished []state.SeriesQueueItem) map[int64]int {
+// finished volumes of their series (dispatchBooks) counted in, and the yielded book
+// ahead of them all.
+func asrBreadthRanks(allBooks []store.Book, finished []state.SeriesQueueItem, yielded int64) map[int64]int {
 	items := make([]state.SeriesQueueItem, 0, len(allBooks)+len(finished))
 	for _, b := range allBooks {
 		items = append(items, state.SeriesQueueItem{ID: b.ID, Series: b.Series, SeriesPos: b.SeriesPos})
 	}
-	return state.SeriesBreadthRanks(append(items, finished...))
+	ranks := state.SeriesBreadthRanks(append(items, finished...))
+	if yielded != 0 {
+		ranks[yielded] = -1
+	}
+	return ranks
 }
 
 func sortASRLaneWithRanks(candidates []store.Book, ranks map[int64]int) {
 	sort.Slice(candidates, func(i, j int) bool {
-		ri := state.State(candidates[i].State) == state.Retranscribing
-		rj := state.State(candidates[j].State) == state.Retranscribing
+		ri := state.JumpsASRQueue(state.State(candidates[i].State))
+		rj := state.JumpsASRQueue(state.State(candidates[j].State))
 		if ri != rj {
 			return ri
 		}
@@ -556,6 +568,23 @@ func sortASRLaneWithRanks(candidates []store.Book, ranks map[int64]int) {
 			return ranks[candidates[i].ID] < ranks[candidates[j].ID]
 		}
 		return candidates[i].ID < candidates[j].ID
+	})
+}
+
+// shortASRWaiting reports whether a book other than self waits for the ASR lane at
+// a stage that jumps its queue and could take the slot now.
+func (s *Scheduler) shortASRWaiting(ctx context.Context, self int64) bool {
+	books, err := s.db.ListUnfinishedBooks(ctx)
+	if err != nil {
+		return false // asked again after the next chapter
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(books, func(b store.Book) bool {
+		st := state.State(b.State)
+		// Neither stage is an agent's, so no series lock holds it.
+		return b.ID != self && state.JumpsASRQueue(st) && state.CanStart(st, state.Status(b.Status), false) &&
+			s.inflight[b.ID] == nil && s.held[b.ID] == 0
 	})
 }
 
@@ -582,20 +611,21 @@ func (s *Scheduler) QueueSnapshot(books []store.Book, finished []state.SeriesQue
 	for id, ib := range s.inflight {
 		active[id] = *ib
 	}
+	yielded := s.yieldedASR
 	s.mu.Unlock()
-	return queueSnapshot(books, finished, active)
+	return queueSnapshot(books, finished, active, yielded)
 }
 
 // queueSnapshot is the pure half of QueueSnapshot, split out for exact ordering
-// tests. Books through their first full-book ASR form the ASR group; a corrective
-// retranscription rejoins it. Buckets keep corrective and full-book ASR apart even
-// though they now share one serial slot: the board answers "what is this book
-// waiting behind", and a corrective repair jumps the whole full-book queue (see
-// sortASRLane), so merging them into one numbered list would misstate every
+// tests. Books through their first full-book ASR form the ASR group; the short work
+// (a corrective retranscription, lining up a read-along) rejoins it. Buckets keep that
+// work and full-book ASR apart even though they now share one serial slot: the board
+// answers "what is this book waiting behind", and the short work jumps the whole
+// full-book queue (see sortASRLane), so merging them into one numbered list would misstate every
 // full-book position. Agent and mechanical work stays in separate buckets for the
 // stronger reason - those workers are genuinely independent, so no truthful total
 // order between them exists at all.
-func queueSnapshot(books []store.Book, finished []state.SeriesQueueItem, inflight map[int64]inflightBook) map[int64]QueueBook {
+func queueSnapshot(books []store.Book, finished []state.SeriesQueueItem, inflight map[int64]inflightBook, yielded int64) map[int64]QueueBook {
 	buckets := make(map[string][]store.Book)
 	holders := lockHolders(books)
 	for _, b := range books {
@@ -645,7 +675,7 @@ func queueSnapshot(books []store.Book, finished []state.SeriesQueueItem, infligh
 	}
 	// The ordinary full-book ASR worker is breadth-first across series. Compute the
 	// ranks once for all ASR buckets rather than rebuilding them for every view.
-	ranks := asrBreadthRanks(books, finished)
+	ranks := asrBreadthRanks(books, finished, yielded)
 	sortASRLaneWithRanks(buckets[queueBucketTranscribing], ranks)
 	sortASRLaneWithRanks(buckets[queueBucketTranscription], ranks)
 
@@ -685,7 +715,7 @@ func asrQueueBucket(b store.Book, ib inflightBook, running, holdsSeriesLock bool
 	st := state.State(b.State)
 	if running {
 		if ib.lane == state.LaneASR {
-			if ib.stage == state.Retranscribing {
+			if state.JumpsASRQueue(ib.stage) {
 				return queueBucketRetranscribing
 			}
 			return queueBucketTranscribing
@@ -699,7 +729,7 @@ func asrQueueBucket(b store.Book, ib inflightBook, running, holdsSeriesLock bool
 		if !state.CanStart(st, state.Status(b.Status), holdsSeriesLock) {
 			return queueBucketASRBlocked
 		}
-		if st == state.Retranscribing {
+		if state.JumpsASRQueue(st) {
 			return queueBucketRetranscription
 		}
 		return queueBucketTranscription
@@ -803,6 +833,9 @@ func (s *Scheduler) startWorker(b store.Book, lane state.Lane) bool {
 	wctx, cancel := context.WithCancel(s.ctx)
 	done := make(chan struct{})
 	s.inflight[b.ID] = &inflightBook{lane: lane, stage: state.State(b.State), cancel: cancel, done: done}
+	if state.State(b.State) == state.ASR {
+		s.yieldedASR = 0 // gone on, or another book's turn: one place is kept, no queue of them
+	}
 	s.mu.Unlock()
 
 	s.wg.Add(1)
@@ -860,6 +893,19 @@ func (s *Scheduler) runStage(ctx context.Context, b store.Book) {
 		closeCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = s.db.FinishStageRun(closeCtx, runID, false, json.RawMessage(`{"cancelled":true}`))
+		return
+	}
+	if errors.Is(err, ErrYield) {
+		// Not a failure: the book stays where it is with no status, and this worker's
+		// end wakes the dispatch loop, which offers the slot to the waiting work first.
+		// Closed whatever a cancel does meanwhile, as above: a run left open would read
+		// as a worker that died.
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = s.db.YieldStageRun(closeCtx, runID)
+		s.mu.Lock()
+		s.yieldedASR = b.ID
+		s.mu.Unlock()
 		return
 	}
 	if err != nil {
@@ -934,6 +980,7 @@ func (s *Scheduler) execute(ctx context.Context, b store.Book, stage state.State
 		Heartbeat: func() {
 			_ = s.db.TouchOpenStageRun(ctx, b.ID, string(stage), true)
 		},
+		YieldWanted: func() bool { return s.shortASRWaiting(ctx, b.ID) },
 	}
 	return s.exec.Execute(ctx, b, stage, r)
 }

@@ -291,7 +291,7 @@ func readalongReuse(e readalongEarlier) (to state.State, goal string, ok bool) {
 	kept := !e.Swept && e.Current && !e.OtherSettings
 	order := state.Order(st)
 	switch {
-	case kept && e.Goal == "" && order >= state.Order(state.ReadalongAligning):
+	case kept && e.Goal == "" && pastRepairs(st):
 		return state.ReadalongAligning, "", true
 	case kept && e.Goal == state.GoalReadalong && (st == state.Done || st == state.ReadalongAligning):
 		return state.ReadalongAligning, state.GoalReadalong, true
@@ -554,16 +554,20 @@ func (h *Handler) reuseForReadalong(ctx context.Context, eng Engine, r *run, old
 	return true, nil
 }
 
-// continueReadalongRun takes over a done read-along run of the same book for a new
-// generate job reading the audio (decision 7): on at qa_sweep with goal "", the
-// agent review then runs on the transcript the read-along already repaired, which
-// is never made again. Only while the run's transcripts are kept and its audio is
-// the book's, and never a run transcribed in windows (a chapterless file, or a
-// marker table it couldn't use): the whole pipeline would write characters and
-// recaps by window, its chapters never found; held throughout, as
+// continueReadalongRun takes over a read-along run of the same book, done or failed
+// lining up (transcriptRepaired), for a new generate job reading the audio
+// (decision 7): on at qa_sweep with goal "", the agent review then runs on the
+// transcript the read-along already repaired, which is never made again. Only while
+// the run's transcripts are kept and its audio is the book's, and never a run
+// transcribed in windows (a chapterless file, or a marker table it couldn't use):
+// the whole pipeline would write characters and recaps by window, its chapters
+// never found. A failed run goes on only with every chapter's raw complete
+// (pipeline.KeptTranscription): a lost chapter may be what it failed on, and a run
+// of its own transcribes it again. A done one read what it has, so it goes on with
+// a warning naming what is lost (bridge#165). The book is held throughout, as
 // continueChapters does. It reports whether it continued it.
 func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, old store.Book, ebookRun int64) (bool, error) {
-	if r.source != SourceAudio || old.Goal != state.GoalReadalong || state.State(old.State) != state.Done {
+	if r.source != SourceAudio || old.Goal != state.GoalReadalong || !transcriptRepaired(old) {
 		return false, nil
 	}
 	release, err := h.holdBook(ctx, old.ID)
@@ -577,7 +581,7 @@ func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, 
 		return false, nil
 	} else if err != nil {
 		return false, err
-	} else if old.Goal != state.GoalReadalong || state.State(old.State) != state.Done {
+	} else if old.Goal != state.GoalReadalong || !transcriptRepaired(old) {
 		return false, nil
 	}
 	m, err := audio.ReadManifest(old.WorkDir)
@@ -599,6 +603,11 @@ func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, 
 	if other, err := h.otherSettings(old); err != nil || other {
 		return false, err
 	}
+	if state.State(old.State) != state.Done {
+		if kept, err := pipeline.KeptTranscription(ctx, old.WorkDir, m, h.o.ASR()); err != nil || !kept {
+			return false, err
+		}
+	}
 	if err := pipeline.RestorePartialTranscripts(ctx, old.WorkDir, m); err != nil {
 		return false, fmt.Errorf("could not restore the book's read-along transcript: %w", err)
 	}
@@ -610,7 +619,7 @@ func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, 
 	}
 	nb, job := h.newBook(r, old.AudioSource(), ""), r.generateBook()
 	if ok, err := h.takeUp(ctx, eng, r, old.ID, func() error {
-		return h.o.DB.ContinueChapters(ctx, old.ID, string(state.Done), string(state.QASweep), nb, job)
+		return h.o.DB.ContinueChapters(ctx, old.ID, old.State, string(state.QASweep), nb, job)
 	}); !ok || err != nil {
 		return ok, err
 	}

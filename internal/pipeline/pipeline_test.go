@@ -1,6 +1,7 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,17 +14,21 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/kodestar/audiosilo-bridge/internal/agent"
 	"github.com/kodestar/audiosilo-bridge/internal/asr"
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
+	"github.com/kodestar/audiosilo-bridge/internal/eta"
 	"github.com/kodestar/audiosilo-bridge/internal/events"
 	"github.com/kodestar/audiosilo-bridge/internal/execfile"
 	"github.com/kodestar/audiosilo-bridge/internal/scheduler"
 	"github.com/kodestar/audiosilo-bridge/internal/state"
 	"github.com/kodestar/audiosilo-bridge/internal/store"
+	"github.com/kodestar/audiosilo-bridge/internal/timeutil"
 	"github.com/kodestar/audiosilo-bridge/internal/transcript"
 )
 
@@ -47,6 +52,7 @@ type fakeBackend struct {
 	// non-empty), "once" empty on the first attempt then non-empty, "always" empty on
 	// every attempt. An empty attempt writes a valid-but-segmentless raw transcript.
 	emptyMode string
+	device    string // where Detect says it runs ("" the cpu)
 }
 
 func newFakeBackend() *fakeBackend {
@@ -56,7 +62,7 @@ func newFakeBackend() *fakeBackend {
 func (f *fakeBackend) ID() string { return "fake" }
 
 func (f *fakeBackend) Detect(context.Context) (asr.Capability, error) {
-	return asr.Capability{Backend: "fake", Available: true, Device: "cpu", Version: "fake"}, nil
+	return asr.Capability{Backend: "fake", Available: true, Device: cmp.Or(f.device, asr.DeviceCPU), Version: "fake"}, nil
 }
 
 func (f *fakeBackend) EnsureReady(context.Context) error { return f.ensureErr }
@@ -652,6 +658,47 @@ func TestASRStageResumesSkippingCompleted(t *testing.T) {
 	}
 }
 
+// Asked to, the stage gives its turn up after the chapter it did in this run, never
+// before one nor with none left, and the next run transcribes only what is left.
+func TestASRStageYieldsBetweenChapters(t *testing.T) {
+	work := t.TempDir()
+	writeManifest(t, work, 3)
+	seedFLACs(t, work, 3)
+	fake := newFakeBackend()
+	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(fake)})
+	var notes []string
+	var progress []int
+	report := scheduler.StageReport{YieldWanted: func() bool { return true }, Note: func(n string) { notes = append(notes, n) },
+		Progress: func(done, _ int) { progress = append(progress, done) }}
+	run := func() error {
+		_, err := exe.Execute(t.Context(), store.Book{ID: 1, WorkDir: work}, state.ASR, report)
+		return err
+	}
+	for turn := 1; turn <= 2; turn++ {
+		if err := run(); !errors.Is(err, scheduler.ErrYield) {
+			t.Fatalf("turn %d: %v", turn, err)
+		}
+		if len(notes) != turn || !strings.Contains(notes[turn-1], fmt.Sprintf("%d of 3 chapters transcribed", turn)) {
+			t.Fatalf("turn %d's notes: %q", turn, notes)
+		}
+		if scheduler.SentinelExists(work, string(state.ASR)) {
+			t.Fatalf("turn %d: a stage with chapters left wrote its sentinel", turn)
+		}
+	}
+	if err := run(); err != nil {
+		t.Fatalf("the last chapter: %v", err)
+	}
+	if fake.count(1) != 1 || fake.count(2) != 1 || fake.count(3) != 1 {
+		t.Fatalf("transcribed %d, %d, %d times, want once each", fake.count(1), fake.count(2), fake.count(3))
+	}
+	if want := []int{0, 1, 1, 2, 2, 3}; !slices.Equal(progress, want) {
+		t.Fatalf("progress %v, want %v", progress, want)
+	}
+	if p := readASRProvenance(work); p.SettingsChanged || len(p.Segments) != 3 {
+		t.Fatalf("provenance after three turns: %+v", p)
+	}
+}
+
 // A resume learns only from newly decoded segments, and keeps each actual route.
 func TestASRSegmentProvenanceAndRates(t *testing.T) {
 	work := t.TempDir()
@@ -931,17 +978,204 @@ func TestASRStageHeartbeatDuringSlowChapter(t *testing.T) {
 // dominates a short chapter (and a zero/negative/unknown duration), the multiple dominates
 // a long one.
 func TestASRChapterDecodeBound(t *testing.T) {
-	if got := asrChapterDecodeBound(60); got != asrChapterDecodeFloor {
-		t.Errorf("bound(60s) = %v, want floor %v (floor dominates a short chapter)", got, asrChapterDecodeFloor)
+	for _, c := range []struct {
+		seconds float64
+		onCPU   bool
+		want    time.Duration
+	}{
+		{59, false, 10 * time.Minute}, {59, true, 10 * time.Minute}, // the floor covers a short chapter
+		{3600, false, 3 * time.Hour}, {3600, true, 10 * time.Hour},
+		{0, true, 10 * time.Minute}, {-5, false, 10 * time.Minute}, // unknown
+	} {
+		if got := asrChapterDecodeBound(c.seconds, c.onCPU); got != c.want {
+			t.Errorf("bound(%vs, cpu %v) = %v, want %v", c.seconds, c.onCPU, got, c.want)
+		}
 	}
-	if want := 3 * 3600 * time.Second; asrChapterDecodeBound(3600) != want {
-		t.Errorf("bound(3600s) = %v, want %v (multiple dominates a long chapter)", asrChapterDecodeBound(3600), want)
+}
+
+// The backend's own limit on its tool stays past the pipeline's bound: killed by that
+// limit first, a slow decode would fail the book with no retry and no park.
+func TestDecodeBoundEndsBeforeTheToolsLimit(t *testing.T) {
+	for _, device := range []string{asr.DeviceCPU, asr.DeviceMetal, asr.DeviceCUDA, asr.DeviceVulkan} {
+		for minutes := range 12 * 60 {
+			seconds := float64(minutes * 60)
+			bound, limit := asrChapterDecodeBound(seconds, device == asr.DeviceCPU), asr.DecodeLimit(seconds, device)
+			if bound >= limit {
+				t.Fatalf("a %d min chapter on %s: bound %v, the tool's limit %v", minutes, device, bound, limit)
+			}
+		}
 	}
-	if got := asrChapterDecodeBound(0); got != asrChapterDecodeFloor {
-		t.Errorf("bound(0) = %v, want floor %v (unknown duration -> floor)", got, asrChapterDecodeFloor)
+}
+
+// leavingBackend is a routed backend whose worker goes an hour into the first decode:
+// the segment starts again on this machine's CPU, where it takes local.
+type leavingBackend struct {
+	*fakeBackend
+	gone  atomic.Bool
+	tries atomic.Int32
+	local time.Duration
+}
+
+func (b *leavingBackend) ID() string {
+	if b.gone.Load() {
+		return b.fakeBackend.ID()
 	}
-	if got := asrChapterDecodeBound(-5); got != asrChapterDecodeFloor {
-		t.Errorf("bound(-5) = %v, want floor %v (negative duration -> floor)", got, asrChapterDecodeFloor)
+	return asr.IDWorker
+}
+
+func (b *leavingBackend) Detect(ctx context.Context) (asr.Capability, error) {
+	if b.gone.Load() {
+		return b.fakeBackend.Detect(ctx)
+	}
+	return asr.Capability{Backend: asr.IDWorker, Available: true, Device: "remote"}, nil
+}
+
+func (b *leavingBackend) Transcribe(ctx context.Context, job asr.Job) error {
+	b.tries.Add(1)
+	if !b.gone.Load() {
+		time.Sleep(time.Hour)
+		b.gone.Store(true)
+	}
+	if err := timeutil.SleepCtx(ctx, b.local); err != nil {
+		return err
+	}
+	return b.fakeBackend.Transcribe(ctx, job)
+}
+
+// A worker leaving mid-chapter gives the attempt the CPU's bound, from its start: an
+// hour's chapter that takes this CPU 2.8 hours is done in one go, context and all, and
+// so is the next chapter. A decode past the CPU's bound still ends there.
+func TestDecodeBoundFollowsAWorkerLeaving(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		local time.Duration
+		tries int32
+		took  time.Duration
+		park  state.ParkCode
+	}{
+		{"a healthy CPU decode", 168 * time.Minute, 1, 228 * time.Minute, ""},
+		{"a collapse", 40 * time.Hour, 2, 20 * time.Hour, state.ParkASRDecodeTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := &leavingBackend{fakeBackend: newFakeBackend(), local: tc.local}
+				exe, rawDir := decodeTimeoutExec(t, b.fakeBackend)
+				started := time.Now()
+				_, err := exe.transcribeChapter(t.Context(), scheduler.StageReport{}, fakeASR(b), audio.ChapterFileName(1), rawDir,
+					filepath.Join(rawDir, transcript.RawName(1)), audio.Chapter{Chapter: 1, Duration: 3600}, &asr.Decode{})
+				if tc.park != "" {
+					assertPark(t, err, tc.park)
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				if got := time.Since(started); got != tc.took || b.tries.Load() != tc.tries {
+					t.Fatalf("took %v in %d tries, want %v in %d", got, b.tries.Load(), tc.took, tc.tries)
+				}
+			})
+		})
+	}
+}
+
+// leg is one stretch of a movingBackend's decode: where it runs, and for how long before
+// the segment moves on (0: for good, never done).
+type leg struct {
+	cpu bool
+	run time.Duration
+}
+
+// movingBackend is a routed backend whose segment moves along legs as workers come and go,
+// round and round with loop. Without, a decode that gets past the last leg is done.
+type movingBackend struct {
+	*fakeBackend
+	legs  []leg
+	loop  bool
+	at    atomic.Int32
+	tries atomic.Int32
+}
+
+func (b *movingBackend) Detect(context.Context) (asr.Capability, error) {
+	if b.legs[int(b.at.Load())%len(b.legs)].cpu {
+		return asr.Capability{Backend: "fake", Available: true, Device: asr.DeviceCPU}, nil
+	}
+	return asr.Capability{Backend: asr.IDWorker, Available: true, Device: "remote"}, nil
+}
+
+func (b *movingBackend) Transcribe(ctx context.Context, job asr.Job) error {
+	b.tries.Add(1)
+	for {
+		l := b.legs[int(b.at.Load())%len(b.legs)]
+		if l.run == 0 {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		if err := timeutil.SleepCtx(ctx, l.run); err != nil {
+			return err
+		}
+		if !b.loop && int(b.at.Load()) == len(b.legs)-1 {
+			return b.fakeBackend.Transcribe(ctx, job)
+		}
+		b.at.Add(1)
+	}
+}
+
+// A segment that moves starts again where it lands, with that route's bound from then: a
+// collapse on the worker that takes over is stopped at the worker's bound, not the CPU's,
+// and a worker that comes back is given its time. One that moves for ever still ends at
+// the longest bound it had. (An hour's chapter: 3 hours on a worker, 10 on this CPU.)
+func TestDecodeBoundFollowsAMove(t *testing.T) {
+	const h = time.Hour
+	for _, tc := range []struct {
+		name  string
+		legs  []leg
+		loop  bool
+		tries int32
+		took  time.Duration
+		park  state.ParkCode
+	}{
+		{"a worker takes over and collapses", []leg{{true, h}, {false, 0}}, false, 2, 7 * h, state.ParkASRDecodeTimeout},
+		{"a worker comes back", []leg{{false, h}, {true, 110 * time.Minute}, {false, h}}, false, 1, 230 * time.Minute, ""},
+		{"never settles", []leg{{false, h}, {true, h}}, true, 2, 20 * h, state.ParkASRDecodeTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b := &movingBackend{fakeBackend: newFakeBackend(), legs: tc.legs, loop: tc.loop}
+				exe, rawDir := decodeTimeoutExec(t, b.fakeBackend)
+				started := time.Now()
+				_, err := exe.transcribeChapter(t.Context(), scheduler.StageReport{}, fakeASR(b), audio.ChapterFileName(1), rawDir,
+					filepath.Join(rawDir, transcript.RawName(1)), audio.Chapter{Chapter: 1, Duration: 3600}, &asr.Decode{})
+				if tc.park != "" {
+					assertPark(t, err, tc.park)
+				} else if err != nil {
+					t.Fatal(err)
+				}
+				// A move is noticed within decodeBoundPoll.
+				if got := time.Since(started); got < tc.took || got > tc.took+decodeBoundPoll || b.tries.Load() != tc.tries {
+					t.Fatalf("took %v in %d tries, want %v in %d", got, b.tries.Load(), tc.took, tc.tries)
+				}
+			})
+		})
+	}
+}
+
+// The estimates ask the same of the executor: the route is the backend's now, whatever
+// was detected at startup.
+func TestASRRoute(t *testing.T) {
+	ctx := t.Context()
+	routed := &leavingBackend{fakeBackend: newFakeBackend()}
+	exe := NewExecutor(Config{DataDir: t.TempDir(), ASR: fakeASR(routed)}) // detected on a cpu
+	if got := exe.ASRRoute(ctx); got != eta.ASRRemote {
+		t.Errorf("a worker is connected: route %v", got)
+	}
+	routed.gone.Store(true)
+	if got := exe.ASRRoute(ctx); got != eta.ASRLocalCPU {
+		t.Errorf("the worker went, the segment decodes on this CPU: route %v", got)
+	}
+	gpu := newFakeBackend()
+	gpu.device = asr.DeviceCUDA
+	for name, setup := range map[string]ASRSetup{"a GPU": fakeASR(gpu), "no backend": {}} {
+		if got := NewExecutor(Config{DataDir: t.TempDir(), ASR: setup}).ASRRoute(ctx); got != eta.ASRLocal {
+			t.Errorf("%s: route %v", name, got)
+		}
 	}
 }
 

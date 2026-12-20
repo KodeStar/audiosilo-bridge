@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
@@ -233,7 +232,7 @@ func (w *whisperCpp) Transcribe(ctx context.Context, job Job) error {
 	if err := os.Remove(jsonOut); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("whisper-cli chapter %d: remove stale output: %w", job.Chapter, err)
 	}
-	out, err := runTool(ctx, 2*time.Hour, cli, args...)
+	out, err := runTool(ctx, DecodeLimit(job.Duration, detectWhisperDevice()), cli, args...)
 	if err != nil {
 		return fmt.Errorf("whisper-cli chapter %d: %w: %s", job.Chapter, err, outputTail(out))
 	}

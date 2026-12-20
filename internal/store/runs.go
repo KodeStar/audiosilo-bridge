@@ -94,6 +94,16 @@ func (db *DB) FinishStageRun(ctx context.Context, runID int64, ok bool, metrics 
 	return tx.Commit()
 }
 
+// yieldedMetrics marks a run that gave its turn up (YieldStageRun).
+const yieldedMetrics = `{"yielded":true}`
+
+// YieldStageRun closes a run whose stage gave its lane up for others' work, to go on
+// from what it kept: neither a success nor a failure (it carries no error), and no
+// attempt of its own (CountStageRuns).
+func (db *DB) YieldStageRun(ctx context.Context, runID int64) error {
+	return db.FinishStageRun(ctx, runID, false, json.RawMessage(yieldedMetrics))
+}
+
 func boolToInt(b bool) int {
 	if b {
 		return 1
@@ -298,18 +308,20 @@ func (db *DB) FirstStageRunStart(ctx context.Context, bookID int64) (string, boo
 	return started.String, true, nil
 }
 
-// CountStageRuns returns how many runs of stage exist for a book (all attempts),
-// used to compute the next attempt number and the fix-loop count.
+// CountStageRuns returns how many attempts of stage a book has had, used to compute
+// the next attempt number: every run but those that gave their turn up, each part of
+// the attempt that went on from it (YieldStageRun).
 func (db *DB) CountStageRuns(ctx context.Context, bookID int64, stage string) (int, error) {
 	var n int
 	err := db.sql.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM stage_runs WHERE book_id=? AND stage=?`, bookID, stage).Scan(&n)
+		`SELECT COUNT(*) FROM stage_runs WHERE book_id=? AND stage=? AND metrics!=?`, bookID, stage, yieldedMetrics).Scan(&n)
 	return n, err
 }
 
 // NextStageAttempt is the attempt number a new run of stage on a book takes: one
-// past every run already recorded, so two runs never share one (an agent stage's
-// staging dir is named by it, and a new one wipes a dir of the same name).
+// past every attempt already recorded, so two never share one (an agent stage's
+// staging dir is named by it, and a new one wipes a dir of the same name; only
+// speech recognition, which stages nothing, gives its turn up).
 func (db *DB) NextStageAttempt(ctx context.Context, bookID int64, stage string) (int, error) {
 	n, err := db.CountStageRuns(ctx, bookID, stage)
 	return n + 1, err

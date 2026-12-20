@@ -144,17 +144,38 @@ func TestBookETASumsSeeds(t *testing.T) {
 
 func TestASRRouteRateAndAlignmentUnits(t *testing.T) {
 	rates := map[string]float64{ASRRateKey(true): 120, ASRRateKey(false): 800, "asr": 999}
-	b := Book{State: state.ASR, Chapters: 4, DurationSec: 7200, RemoteASR: true, Progress: map[string]Progress{"asr": {Done: 1, Total: 4}}}
+	b := Book{State: state.ASR, Chapters: 4, DurationSec: 7200, ASR: ASRRemote, Progress: map[string]Progress{"asr": {Done: 1, Total: 4}}}
 	if got := remainingSegments(b, rates)[0].seconds; got != 180 {
 		t.Fatalf("remote: %v", got)
 	}
-	b.RemoteASR = false
-	if got := remainingSegments(b, rates)[0].seconds; got != 1200 {
-		t.Fatalf("local: %v", got)
+	for _, route := range []ASRRoute{ASRLocal, ASRLocalCPU} { // a learned rate answers for either
+		b.ASR = route
+		if got := remainingSegments(b, rates)[0].seconds; got != 1200 {
+			t.Fatalf("local %v: %v", route, got)
+		}
 	}
 	align := Book{State: state.ReadalongAligning, Goal: state.GoalReadalong, Progress: map[string]Progress{"readalong_aligning": {Done: 18, Total: 36}}}
 	if got, ok := BookETA(align, nil); !ok || got != 90 {
 		t.Fatalf("align: %v, %v", got, ok)
+	}
+}
+
+// Until a route has decoded audio its seed answers, the CPU's about 11 times the
+// others': for the heartbeat's figure and for a book's own estimate, its length known
+// (2 hours) or not (10 chapters at the per-chapter seed's 144 s of audio).
+func TestASRSeedByRoute(t *testing.T) {
+	for route, want := range map[ASRRoute]float64{ASRLocal: 900, ASRRemote: 900, ASRLocalCPU: 10000} {
+		if got := ASRSecondsPerAudioHour(nil, route); got != want {
+			t.Errorf("route %v: seed %v, want %v", route, got, want)
+		}
+		long := Book{State: state.ASR, Chapters: 4, DurationSec: 7200, ASR: route}
+		if got := remainingSegments(long, nil)[0].seconds; math.Abs(got-2*want) > 1e-6 {
+			t.Errorf("route %v: a 2 hour book %v, want %v", route, got, 2*want)
+		}
+		unmeasured := Book{State: state.ASR, Chapters: 10, ASR: route}
+		if got := remainingSegments(unmeasured, nil)[0].seconds; math.Abs(got-0.4*want) > 1e-6 {
+			t.Errorf("route %v: a book of unknown length %v, want %v", route, got, 0.4*want)
+		}
 	}
 }
 

@@ -102,7 +102,7 @@ func TestRouterFallback(t *testing.T) {
 	if err := r.Transcribe(context.Background(), job(t)); parkCode(err) != state.ParkASRWorkerWaiting {
 		t.Fatalf("wait = %v", err)
 	}
-	if c, _ := r.Detect(context.Background()); !c.Available || c.Backend != asr.IDWorker {
+	if c, _ := r.Detect(context.Background()); !c.Available || c.Backend != asr.IDWorker || c.Device == asr.DeviceCPU {
 		t.Fatalf("detect, wait = %+v", c)
 	}
 	if local.runs.Load() != 1 {
@@ -135,8 +135,8 @@ func TestRouterRemote(t *testing.T) {
 			_ = h.Result(ctx, id, task.ID, workerproto.ResultMeta{Attempt: task.Attempt, Backend: "mlx-whisper", Model: "worker-model", Device: "metal", DecodeSeconds: 8}, []byte(okRaw))
 		}
 	}()
-	if r.ID() != asr.IDWorker {
-		t.Fatalf("id = %s", r.ID())
+	if c, _ := r.Detect(ctx); r.ID() != asr.IDWorker || c.Device == asr.DeviceCPU {
+		t.Fatalf("id = %s, detect = %+v", r.ID(), c)
 	}
 	j := job(t)
 	j.Result = &asr.Decode{}

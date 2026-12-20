@@ -43,6 +43,7 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/agent"
 	"github.com/kodestar/audiosilo-bridge/internal/asr"
 	"github.com/kodestar/audiosilo-bridge/internal/audio"
+	"github.com/kodestar/audiosilo-bridge/internal/eta"
 	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
 	"github.com/kodestar/audiosilo-bridge/internal/pricing"
 	"github.com/kodestar/audiosilo-bridge/internal/qa"
@@ -65,6 +66,17 @@ type ASRSetup struct {
 	Cap      asr.Capability
 	Model    string
 	Language string
+}
+
+// onCPU reports whether a segment would decode now on this machine's CPU. The backend
+// is asked, not Cap: the engine's routes each segment (workers.Router), so where one
+// goes changes as workers come and go.
+func (s ASRSetup) onCPU(ctx context.Context) bool {
+	if s.Backend == nil {
+		return false
+	}
+	c, err := s.Backend.Detect(ctx)
+	return err == nil && c.Device == asr.DeviceCPU
 }
 
 // ToolConfig carries the explicit ffmpeg/ffprobe config paths so the executor can
@@ -407,11 +419,18 @@ func (e *Executor) ToolPaths() (ffmpeg, ffprobe string) {
 	return e.ffmpeg, e.ffprobe
 }
 
-// RemoteASR reports which route would handle a new segment now.
-func (e *Executor) RemoteASR() bool {
+// ASRRoute is the route a new segment would take now.
+func (e *Executor) ASRRoute(ctx context.Context) eta.ASRRoute {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.asr.Backend != nil && e.asr.Backend.ID() == asr.IDWorker
+	setup := e.asr
+	e.mu.Unlock()
+	switch {
+	case setup.Backend != nil && setup.Backend.ID() == asr.IDWorker:
+		return eta.ASRRemote
+	case setup.onCPU(ctx):
+		return eta.ASRLocalCPU
+	}
+	return eta.ASRLocal
 }
 
 // ensureASR re-selects a backend when the frozen one is unavailable, adopting a
@@ -826,6 +845,11 @@ func (e *Executor) split(ctx context.Context, book store.Book, r scheduler.Stage
 // one book transcribes at a time (Metal-contention constraint). Normalization is a
 // separate stage (sanitizing) so the raw layer stays untouched.
 //
+// Between chapters it gives its turn up (scheduler.ErrYield) to the short work waiting
+// for the lane, once it has published a chapter in this run: a long book is never
+// held back for good, nor a correction or a read-along for hours. It goes on as any
+// resume does, transcribing nothing twice.
+//
 // It re-detects the ASR backend on entry (ensureASR) so an operator who installs a
 // backend after startup can Retry into it, and it fingerprints the manifest: if the
 // recorded fingerprint no longer matches (the source/chapter layout changed since
@@ -920,6 +944,12 @@ func (e *Executor) asrStage(ctx context.Context, book store.Book, r scheduler.St
 			}
 			continue
 		}
+		if done > completed && r.YieldWanted != nil && r.YieldWanted() {
+			if r.Note != nil {
+				r.Note(fmt.Sprintf("asr: %d of %d chapters transcribed; letting shorter work waiting for speech recognition go first", done, total))
+			}
+			return scheduler.StageResult{}, scheduler.ErrYield
+		}
 		_ = os.Remove(rawPath) // clear any malformed/partial output before retrying
 		flac := filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(ch.Chapter))
 		if !fsutil.IsFile(flac) {
@@ -984,19 +1014,74 @@ func (e *Executor) asrStage(ctx context.Context, book store.Book, r scheduler.St
 	return result, nil
 }
 
-// asrChapterDecodeFloor / asrChapterDecodeMultiple bound a single chapter's decode.
-// A whisper repetition-collapse decode can run many times the audio length; past this
-// bound the decode is killed and retried ONCE with NoContext (context-conditioning off,
-// which usually breaks a deterministic collapse), and if that also exceeds the bound the
-// book parks. Bound = max(floor, multiple x audio-duration). Vars so tests can shorten them.
+// asrChapterDecodeFloor and the multiples bound a single chapter's decode. A whisper
+// repetition-collapse decode can run many times the audio length; past this bound the
+// decode is killed and retried ONCE with NoContext (context-conditioning off, which
+// usually breaks a deterministic collapse), and if that also exceeds the bound the book
+// parks. Bound = max(floor, multiple x audio-duration). A healthy decode on a small
+// machine's CPU runs at about 2.8x the audio (an Intel N305), so the CPU has a multiple
+// of its own, well clear of that. Vars so tests can shorten them.
 var asrChapterDecodeFloor = 10 * time.Minute
 var asrChapterDecodeMultiple = 3.0
+var asrCPUChapterDecodeMultiple = 10.0
 
 // asrChapterDecodeBound returns the per-chapter decode deadline for a chapter of the given
-// audio duration: max(floor, multiple x duration). A zero/negative/unknown duration yields
-// the floor (the multiple term is non-positive, so the floor dominates).
-func asrChapterDecodeBound(audioDurationSec float64) time.Duration {
-	return max(asrChapterDecodeFloor, time.Duration(asrChapterDecodeMultiple*audioDurationSec*float64(time.Second)))
+// audio duration, decoded on this machine's CPU or not (a worker or a GPU): max(floor,
+// multiple x duration). A zero/negative/unknown duration yields the floor (the multiple
+// term is non-positive, so the floor dominates).
+func asrChapterDecodeBound(audioDurationSec float64, onCPU bool) time.Duration {
+	multiple := asrChapterDecodeMultiple
+	if onCPU {
+		multiple = asrCPUChapterDecodeMultiple
+	}
+	return max(asrChapterDecodeFloor, time.Duration(multiple*audioDurationSec*float64(time.Second)))
+}
+
+// decodeTimeout is the cause a decode's context ends with past its bound.
+type decodeTimeout struct{ bound time.Duration }
+
+func (e *decodeTimeout) Error() string {
+	return "the decode exceeded its " + humanDuration(e.bound) + " bound"
+}
+
+// decodeBoundPoll is how often withDecodeBound asks whether the decode moved.
+const decodeBoundPoll = 30 * time.Second
+
+// withDecodeBound is ctx ended (cause decodeTimeout) once bound has passed. The routed
+// backend moves a segment mid-decode, and starts it again there: to this machine's CPU
+// when its worker goes, back to a worker that connects. So bound is asked as the decode
+// runs, and a changed one counts from the change. The whole attempt still ends at the
+// longest bound it had, counted from its start, however often it moves.
+func withDecodeBound(ctx context.Context, bound func() time.Duration) (context.Context, context.CancelFunc) {
+	dctx, cancel := context.WithCancelCause(ctx)
+	started, limit := time.Now(), bound()
+	go func() {
+		moved, longest := started, limit
+		left := func() time.Duration { return min(limit-time.Since(moved), longest-time.Since(started)) }
+		timer := time.NewTimer(min(left(), decodeBoundPoll))
+		defer timer.Stop()
+		for {
+			select {
+			case <-dctx.Done():
+				return
+			case <-timer.C:
+			}
+			if now := bound(); now != limit {
+				moved, limit, longest = time.Now(), now, max(longest, now)
+			}
+			rest := left()
+			if rest <= 0 {
+				over := limit
+				if longest-time.Since(started) <= 0 {
+					over = longest
+				}
+				cancel(&decodeTimeout{bound: over})
+				return
+			}
+			timer.Reset(min(rest, decodeBoundPoll))
+		}
+	}()
+	return dctx, func() { cancel(nil) }
 }
 
 // asrDecodeTimeoutMsg is the needs_attention reason a chapter parks with when its whisper
@@ -1012,7 +1097,9 @@ func asrDecodeTimeoutMsg(chapter int, bound time.Duration) string {
 // guards against two known ASR failure modes.
 //
 //   - A pathologically slow decode (a whisper repetition collapse running many times the
-//     audio length): each decode runs under a deadline of asrChapterDecodeBound(audioDuration).
+//     audio length): each decode runs under a deadline of asrChapterDecodeBound for the
+//     audio's length and where the attempt runs (withDecodeBound: a segment can move
+//     mid-decode).
 //     A first (context-conditioned) decode that times out is retried ONCE with NoContext
 //     (which usually breaks a deterministic collapse); if the NoContext decode ALSO times out
 //     the book parks (ParkASRDecodeTimeout) rather than running for hours. A parent-context
@@ -1027,7 +1114,7 @@ func asrDecodeTimeoutMsg(chapter int, bound time.Duration) string {
 // error is returned as-is.
 func (e *Executor) transcribeChapter(ctx context.Context, r scheduler.StageReport, setup ASRSetup, flac, rawDir, rawPath string, ch audio.Chapter, decoded *asr.Decode) (empty bool, err error) {
 	chapter := ch.Chapter
-	bound := asrChapterDecodeBound(ch.Duration)
+	bound := func() time.Duration { return asrChapterDecodeBound(ch.Duration, setup.onCPU(ctx)) }
 	// noContext escalates on a decode timeout (context-conditioning drives the collapse we
 	// are here to break); emptyRetried tracks the one allowed empty-transcript retry. Both
 	// are independent one-shot state, so the two failure modes compose cleanly.
@@ -1048,7 +1135,7 @@ func (e *Executor) transcribeChapter(ctx context.Context, r scheduler.StageRepor
 		// within the bound.
 		*decoded = asr.Decode{Backend: setup.Backend.ID(), Device: setup.Cap.Device, Model: setup.Model}
 		started := time.Now()
-		dctx, cancel := context.WithTimeout(ctx, bound)
+		dctx, cancel := withDecodeBound(ctx, bound)
 		terr := transcribeWithHeartbeat(dctx, r, "asr", chapter, func() error {
 			return setup.Backend.Transcribe(dctx, job)
 		})
@@ -1057,19 +1144,19 @@ func (e *Executor) transcribeChapter(ctx context.Context, r scheduler.StageRepor
 			if ctx.Err() != nil {
 				return false, ctx.Err() // PARENT cancelled: a clean pause/shutdown, not a failure
 			}
-			if dctx.Err() == context.DeadlineExceeded {
+			if late, ok := errors.AsType[*decodeTimeout](context.Cause(dctx)); ok {
 				// The CHILD deadline fired while the parent is alive: a decode timeout.
 				if !noContext {
 					e.log.Warn("asr: chapter decode exceeded its time bound; retrying without context-conditioning",
-						"chapter", chapter, "bound", bound)
+						"chapter", chapter, "bound", late.bound)
 					if r.Note != nil {
-						r.Note(fmt.Sprintf("asr: chapter %d exceeded its %s decode bound; retrying without context-conditioning", chapter, humanDuration(bound)))
+						r.Note(fmt.Sprintf("asr: chapter %d exceeded its %s decode bound; retrying without context-conditioning", chapter, humanDuration(late.bound)))
 					}
 					noContext = true
 					continue
 				}
 				// Already NoContext and it timed out AGAIN: stop and park for a human.
-				return false, scheduler.ParkWithCode(state.ParkASRDecodeTimeout, asrDecodeTimeoutMsg(chapter, bound))
+				return false, scheduler.ParkWithCode(state.ParkASRDecodeTimeout, asrDecodeTimeoutMsg(chapter, late.bound))
 			}
 			return false, fmt.Errorf("asr: transcribe chapter %d: %w", chapter, terr)
 		}
