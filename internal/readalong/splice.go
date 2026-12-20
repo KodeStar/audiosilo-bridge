@@ -35,8 +35,8 @@ const (
 // tokens and closing punctuation, joined by wordTail.
 type heard struct {
 	pieces []Word
-	// from and to bound the pieces with letters or digits (all of them when none has);
-	// tail is where the last of those starts.
+	// from and to bound the pieces with letters or digits (all of them when none has), to
+	// never past limit; tail is where the last of those starts.
 	from, to, tail float64
 	// whole: the pieces carry their spaces and the script is written with them, so the
 	// pieces are known to be one word.
@@ -64,6 +64,7 @@ func hear(pieces []Word, limit float64) []heard {
 				h.to, h.tail, letters = p.End, p.Start, true
 			}
 		}
+		h.to = min(h.to, limit)
 		out = append(out, h)
 	}
 	return out
@@ -110,6 +111,7 @@ func splice(chapters []PlacedChapter, byChapter map[int][]Word, patches []Patch)
 		}
 		if k > 0 && gone[k-1] && w.whole {
 			parted(words[k-1], w)
+			opening(w)
 		}
 		out = append(out, w.pieces...)
 	}
@@ -118,6 +120,17 @@ func splice(chapters []PlacedChapter, byChapter map[int][]Word, patches []Patch)
 	}
 	slices.SortStableFunc(out, func(a, b Word) int { return cmp.Compare(a.Start, b.Start) })
 	return out
+}
+
+// opening times w's opening quote with its letters when the word before it goes: the quote
+// is then read after the patch's words, though it starts in the window.
+func opening(w heard) {
+	for j := range w.pieces {
+		if pc := &w.pieces[j]; pc.Start < w.from {
+			pc.Start = w.from
+			pc.End = max(pc.End, pc.Start)
+		}
+	}
 }
 
 // spliceStart settles the words at patch p's start: marks the first transcript's that go
@@ -130,9 +143,9 @@ func spliceStart(words []heard, gone []bool, p Patch, again []heard) []heard {
 	w := words[k]
 	if !w.past(p.Start) {
 		if k+1 < len(words) && words[k+1].from < p.End {
-			again = after(again, max(shared(again, words, k+1, -1), 0))
+			again = after(again, max(shared(again, words, gone, k+1, -1), 0))
 		}
-	} else if n := shared(again, words, k, -1); n >= 0 && !gone[k] {
+	} else if n := shared(again, words, gone, k, -1); n >= 0 && !gone[k] {
 		gone[k] = true
 		return after(again, n)
 	} else if w.cut(p.Start) {
@@ -163,7 +176,7 @@ func spliceEnd(words []heard, gone []bool, p Patch, again []heard) []heard {
 		return again
 	}
 	w := words[k]
-	if n := shared(again, words, k, 1); n >= 0 || !w.past(p.End) {
+	if n := shared(again, words, gone, k, 1); n >= 0 || !w.past(p.End) {
 		return again[:len(again)-max(n, 0)]
 	}
 	gone[k] = false
@@ -196,7 +209,7 @@ func lastBefore(words []heard, t float64) int {
 // of a half of words[c], of about that many letters: the first that is over the half, and
 // a second that still fits. Never the word the first transcript has next to words[c].
 func halves(again, words []heard, c, step, letters int, over func(int, heard) bool) int {
-	beside := wordAt(words, c-step).text()
+	beside := lettered(words, c, -step, 1).text()
 	n := 0
 	for n < min(len(again), edgeHalves) {
 		h := again[n]
@@ -213,12 +226,17 @@ func halves(again, words []heard, c, step, letters int, over func(int, heard) bo
 	return n
 }
 
-// wordAt is words[i], or no word past either end.
-func wordAt(words []heard, i int) heard {
-	if i < 0 || i >= len(words) {
-		return heard{}
+// lettered is the n-th word with letters or digits from words[c], going by step, or no
+// word: the dash of "no--no" is no word beside either.
+func lettered(words []heard, c, step, n int) heard {
+	for i := c + step; i >= 0 && i < len(words); i += step {
+		if words[i].text() != "" {
+			if n--; n == 0 {
+				return words[i]
+			}
+		}
 	}
-	return words[i]
+	return heard{}
 }
 
 // after is a patch's words without the first n.
@@ -243,7 +261,8 @@ func parted(before, w heard) {
 // first transcript "went|to the street", and the patch's "to the" goes. Words the narration
 // says twice look the same from the edge alone and must stay: the two must time words[c]
 // and the word after it alike, and the first transcript not have words[c] just before too.
-func shared(again, words []heard, c, step int) int {
+// Nor do a patch's words go for the first transcript's that went with another window.
+func shared(again, words []heard, gone []bool, c, step int) int {
 	w, edge := words[c], 0
 	if step > 0 {
 		edge = len(again) - 1
@@ -255,12 +274,16 @@ next:
 			continue
 		}
 		for i := 1; i <= n+1; i++ {
-			if wordAt(words, c-i*step).same(w) {
+			if lettered(words, c, -step, i).same(w) {
 				continue next
 			}
 		}
 		for i := 1; i <= n; i++ {
-			x, y := again[edge-(n-i)*step], wordAt(words, c+i*step)
+			j := c + i*step
+			if j < 0 || j >= len(words) || gone[j] {
+				continue next
+			}
+			x, y := again[edge-(n-i)*step], words[j]
 			if !x.same(y) || y.limit != w.limit || i == 1 && math.Abs(x.from-y.from) > edgeNear {
 				continue next
 			}

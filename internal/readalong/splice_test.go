@@ -137,10 +137,22 @@ func TestBookWordsAtAWindowsEdges(t *testing.T) {
 			[]Word{{" said", 19.4, 19.7}, {" -", 19.8, 20.2}, {" loop", 20.5, 21}},
 			[]Word{{" he", 20, 20.15}, {" went", 20.2, 20.4}},
 			" said - he went"},
+		{"an opening quote inside the window, its word past it", 20, 40,
+			[]Word{{" loop", 39, 39.4}, {" \"", 39.6, 39.9}, {"You", 40.1, 40.4}, {" went", 40.4, 40.6}},
+			[]Word{{" he", 39.3, 39.6}, {" said", 39.7, 39.95}},
+			" he said \"You went"},
+		{"a dash between the half and the word before it", 20, 40,
+			[]Word{{" so", 39.4, 39.6}, {"—", 39.6, 39.65}, {" honour", 39.7, 40.1}, {"able", 40.1, 40.4}},
+			[]Word{{" and", 39.2, 39.4}, {" so", 39.5, 39.75}},
+			" and so honourable"},
 
 		// Words said twice are the same words on both sides of an edge too.
 		{"a word said again over the end", 20, 40,
 			[]Word{{" no", 39.5, 39.7}, {" no", 39.8, 40.2}, {" more", 40.3, 40.5}},
+			[]Word{{" said", 39.2, 39.4}, {" no", 39.5, 39.7}},
+			" said no no more"},
+		{"a word said again after a dash the patch has not", 20, 40,
+			[]Word{{" no", 39.4, 39.7}, {"—", 39.7, 39.75}, {"no", 39.85, 40.2}, {" more", 40.3, 40.5}},
 			[]Word{{" said", 39.2, 39.4}, {" no", 39.5, 39.7}},
 			" said no no more"},
 		{"a word said again over the start", 20, 40,
@@ -221,6 +233,12 @@ func TestBookWordsWindowAtAChaptersStart(t *testing.T) {
 	if want := " the end two days now"; got != want {
 		t.Errorf("%q, want %q", got, want)
 	}
+	// Nor is the next chapter's first word its half, when the window starts inside it.
+	words[1][1].Start = 9.45
+	got = joined(tl.BookWords(words, []Patch{{File: 0, Start: 9.6, End: 15, Words: []Word{{" two", 10.1, 10.4}, {" days", 10.5, 10.8}}}}))
+	if want := " the end two days now"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
 	// Nor does the next chapter open with the last one's words heard again.
 	words = map[int][]Word{1: {{" loop", 6, 6.5}, {" the", 9.2, 9.4}}, 2: {{" end", 0.1, 0.4}, {" comes", 0.5, 0.8}}}
 	got = joined(tl.BookWords(words, []Patch{{File: 0, Start: 5, End: 10, Words: []Word{{" the", 9.2, 9.4}, {" end", 9.7, 9.9}}}}))
@@ -253,6 +271,16 @@ func TestBookWordsWindowsCloseTogether(t *testing.T) {
 		if got := joined(tl.BookWords(words, patches)); got != tc.wantWords {
 			t.Errorf("%s: %q, want %q", tc.name, got, tc.wantWords)
 		}
+	}
+	// A word both decodes have at the first window's end stays when the first transcript's
+	// goes with the second, which may not have heard it.
+	words = map[int][]Word{1: {{" went", 9.6, 9.95}, {" to", 10.1, 10.3}, {" loop", 10.4, 10.8}, {" end", 21, 21.2}}}
+	got := joined(tl.BookWords(words, []Patch{
+		{File: 0, Start: 5, End: 10, Words: []Word{{" he", 9, 9.2}, {" went", 9.5, 9.75}, {" to", 9.8, 9.98}}},
+		{File: 0, Start: 10.05, End: 20, Words: []Word{{" the", 10.3, 10.5}, {" street", 10.5, 10.8}}},
+	}))
+	if want := " he went to the street end"; got != want {
+		t.Errorf("%q, want %q", got, want)
 	}
 }
 
