@@ -291,7 +291,7 @@ func readalongReuse(e readalongEarlier) (to state.State, goal string, ok bool) {
 	kept := !e.Swept && e.Current && !e.OtherSettings
 	order := state.Order(st)
 	switch {
-	case kept && e.Goal == "" && order >= state.Order(state.ReadalongAligning):
+	case kept && e.Goal == "" && pastRepairs(st):
 		return state.ReadalongAligning, "", true
 	case kept && e.Goal == state.GoalReadalong && (st == state.Done || st == state.ReadalongAligning):
 		return state.ReadalongAligning, state.GoalReadalong, true
@@ -556,9 +556,8 @@ func (h *Handler) reuseForReadalong(ctx context.Context, eng Engine, r *run, old
 
 // continueReadalongRun takes over a read-along run of the same book, done or failed
 // lining up (transcriptRepaired), for a new generate job reading the audio
-// (decision 7): on at qa_sweep with goal "", the
-// agent review then runs on the transcript the read-along already repaired, which
-// is never made again. Only while the run's transcripts are kept and its audio is
+// (decision 7): on at qa_sweep with goal "", the agent review then runs on the
+// transcript the read-along already repaired, which is never made again. Only while the run's transcripts are kept and its audio is
 // the book's, and never a run transcribed in windows (a chapterless file, or a
 // marker table it couldn't use): the whole pipeline would write characters and
 // recaps by window, its chapters never found; held throughout, as
