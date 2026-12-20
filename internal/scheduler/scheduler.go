@@ -898,7 +898,11 @@ func (s *Scheduler) runStage(ctx context.Context, b store.Book) {
 	if errors.Is(err, ErrYield) {
 		// Not a failure: the book stays where it is with no status, and this worker's
 		// end wakes the dispatch loop, which offers the slot to the waiting work first.
-		_ = s.db.YieldStageRun(ctx, runID)
+		// Closed whatever a cancel does meanwhile, as above: a run left open would read
+		// as a worker that died.
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_ = s.db.YieldStageRun(closeCtx, runID)
 		s.mu.Lock()
 		s.yieldedASR = b.ID
 		s.mu.Unlock()
