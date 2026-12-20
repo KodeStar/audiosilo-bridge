@@ -4811,9 +4811,10 @@ internal/
             QA and every agent stage run afresh). transcriptRepaired says which runs,
             continueReadalongRun's too: done, or stopped at or past readalong_aligning
             (bridge#206), never one its transcript may have failed (bridge#24).
-            KeptTranscription (every raw complete, the same settings), AudioCurrent and
-            the retention still decide, and store.ReplaceMappedBook swaps the books
-            only while the old one is as it was read.
+            KeptTranscription (every raw complete, the same settings; a done read-along
+            needs only the settings, its lost text named in a warning, bridge#165),
+            AudioCurrent and the retention still decide, and store.ReplaceMappedBook
+            swaps the books only while the old one is as it was read.
             Retention (decision 5) is policy here: SweepTranscripts (daily) purges
             each finished (done, or failed/cancelled) book whose job ended at least
             retention_days ago and wasn't swept, through scratch.PurgeTranscripts,
@@ -5113,8 +5114,10 @@ internal/
             the book), ebook_sha256, optional warning from align_report.json, shown
             on the Bridge's Jobs tab}; no cost_usd in its progress. The job's end
             records ended_at (release), the retention's clock. A generate job continues a
-            read-along run, done or failed lining up (transcriptRepaired), at qa_sweep
-            with goal "" (continueReadalongRun via ContinueChapters, decision 7). Before that sweep it restores a chapter
+            read-along run, done or failed lining up (transcriptRepaired; a failed one
+            only with every raw complete, KeptTranscription, else it is transcribed
+            again), at qa_sweep with goal "" (continueReadalongRun via ContinueChapters,
+            decision 7). Before that sweep it restores a chapter
             marked from_incomplete_raw if the complete raw is available, dropping
             its repaired and corrected text (made from the partial one; a stale
             file that can't be removed keeps the chapter partial and named). Alignment applies the same restore

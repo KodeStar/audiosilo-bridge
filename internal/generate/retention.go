@@ -359,10 +359,11 @@ func pastRepairs(st state.State) bool { return state.Order(st) >= state.Order(st
 
 // transcriptRepaired reports whether audio engine book b ended with its transcript
 // made and its repairs behind it: done, or failed past them (a cancel is a failure).
-// What failed there (an agent stage, the alignment) says nothing against the
-// transcript, so a new job goes on from it. A run that failed earlier is the caller's older rules' to continue or
-// clear: its transcript may be what failed it, and asking again must not fail the
-// same way for ever (bridge#24).
+// What failed there (an agent stage, the alignment) isn't held against the
+// transcript, so a new job goes on from it once the caller has checked what is kept
+// (pipeline.KeptTranscription). A run that failed earlier is the caller's older
+// rules' to continue or clear: its transcript may be what failed it, and asking
+// again must not fail the same way for ever (bridge#24).
 func transcriptRepaired(b store.Book) bool {
 	return b.Kind == string(state.KindAudio) && finished(b.State, b.Status) && pastRepairs(state.State(b.State))
 }

@@ -875,40 +875,62 @@ func TestReadalongRefusedWhileGenerating(t *testing.T) {
 
 // A generate job continues a read-along run that is done, or that failed lining up,
 // at qa_sweep with goal "" (its repaired transcript reviewed, never transcribed
-// again), the same engine book.
+// again), the same engine book. A failed one with a chapter's raw lost or cut short
+// is transcribed again in a run of its own: that chapter may be what it failed on.
 func TestGenerateContinuesAReadalongRun(t *testing.T) {
 	t.Parallel()
-	for st, status := range map[state.State]state.Status{state.Done: "", state.ReadalongAligning: state.StatusFailed} {
-		t.Run(string(st), func(t *testing.T) {
+	const whole = `{"text":"kept transcript","segments":[]}`
+	for _, tc := range []struct {
+		name   string
+		st     state.State
+		status state.Status
+		raws   []string // the chapters' raws, "" for none
+		again  bool
+	}{
+		{"done", state.Done, "", nil, false},
+		{"failed lining up", state.ReadalongAligning, state.StatusFailed, []string{whole, whole}, false},
+		{"failed lining up, a raw cut short", state.ReadalongAligning, state.StatusFailed, []string{whole, "{"}, true},
+		{"failed lining up, a raw lost", state.ReadalongAligning, state.StatusFailed, []string{whole, ""}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			testGenerateContinuesAReadalongRun(t, st, status)
+			hr := readalongHarness(t)
+			rec := hr.recordPublishes()
+			old := seedEarlier(hr, state.GoalReadalong, tc.st, string(tc.status))
+			if tc.raws != nil {
+				mustWrite(t, filepath.Join(old.WorkDir, "asr.json"), `{"backend":"whisper-cli"}`)
+			}
+			for i, raw := range tc.raws {
+				if raw != "" {
+					mustWrite(t, filepath.Join(old.WorkDir, transcript.RawDir, transcript.RawName(i+1)), raw)
+				}
+			}
+			before := len(hr.stagesRun(old.ID))
+			hr.srv.add(213, "Author/Book", `{"source":"audio"}`)
+			stop := hr.runner(hr.h, hr.h.ReadalongJob())
+			defer stop()
+			waitDone(hr, 213)
+			b := hr.engineBook(213)
+			if tc.again {
+				if b.ID == old.ID || !slices.Contains(hr.stagesRun(b.ID), string(state.ASR)) {
+					t.Fatalf("engine book %d (earlier %d) ran %v, want a new run with asr", b.ID, old.ID, hr.stagesRun(b.ID))
+				}
+				return
+			}
+			if b.ID != old.ID || b.Goal != "" || b.Series != "The Saga" {
+				t.Fatalf("engine book = %+v (earlier %d)", b, old.ID)
+			}
+			if !rec.published(b.ID) {
+				t.Fatal("the continue wasn't published")
+			}
+			stages := hr.stagesRun(b.ID)[before:]
+			if len(stages) == 0 || stages[0] != string(state.QASweep) || slices.Contains(stages, string(state.ASR)) {
+				t.Fatalf("stages run %v, want from qa_sweep, no asr", stages)
+			}
+			if _, err := os.Stat(filepath.Join(hr.root, "Author", "Book", AttachDir, "characters.json")); err != nil {
+				t.Fatal(err)
+			}
 		})
-	}
-}
-
-func testGenerateContinuesAReadalongRun(t *testing.T, st state.State, status state.Status) {
-	t.Helper()
-	hr := readalongHarness(t)
-	rec := hr.recordPublishes()
-	old := seedEarlier(hr, state.GoalReadalong, st, string(status))
-	before := len(hr.stagesRun(old.ID))
-	hr.srv.add(213, "Author/Book", `{"source":"audio"}`)
-	stop := hr.runner(hr.h, hr.h.ReadalongJob())
-	defer stop()
-	hr.waitFor("done", func() bool { s, _ := hr.srv.final(213); return s == link.StateDone })
-	b := hr.engineBook(213)
-	if b.ID != old.ID || b.Goal != "" || b.Series != "The Saga" {
-		t.Fatalf("engine book = %+v (earlier %d)", b, old.ID)
-	}
-	if !rec.published(b.ID) {
-		t.Fatal("the continue wasn't published")
-	}
-	stages := hr.stagesRun(b.ID)[before:]
-	if len(stages) == 0 || stages[0] != string(state.QASweep) || slices.Contains(stages, string(state.ASR)) {
-		t.Fatalf("stages run %v, want from qa_sweep, no asr", stages)
-	}
-	if _, err := os.Stat(filepath.Join(hr.root, "Author", "Book", AttachDir, "characters.json")); err != nil {
-		t.Fatal(err)
 	}
 }
 
