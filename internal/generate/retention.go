@@ -353,13 +353,30 @@ func capHeld(held []link.HeldTranscript, maxRows, maxBytes int) []link.HeldTrans
 	return held[:n]
 }
 
-// fromKeptTranscript starts a fresh generate or chapters job after ASR. The
-// finished run stays intact until its inputs have been checked and staged.
+// transcriptRepaired reports whether audio engine book b ended with its transcript
+// made and its repairs behind it: done, or failed (a cancel is a failure) at or past
+// readalong_aligning, the line readalongReuse draws too. What failed there (an agent
+// stage, the alignment) says nothing against the transcript, so a new job goes on
+// from it. A run that failed earlier is the caller's older rules' to continue or
+// clear: its transcript may be what failed it, and asking again must not fail the
+// same way for ever (bridge#24).
+func transcriptRepaired(b store.Book) bool {
+	if b.Kind != string(state.KindAudio) {
+		return false
+	}
+	st := state.State(b.State)
+	return st == state.Done ||
+		(state.Status(b.Status) == state.StatusFailed && state.Order(st) >= state.Order(state.ReadalongAligning))
+}
+
+// fromKeptTranscript starts a fresh generate or chapters job after ASR, from the
+// transcript an ended run kept (transcriptRepaired), so every stage past it runs
+// anew. The ended run stays intact until its inputs have been checked and staged.
 // A fresh book gives the new job its own costs, stage runs and filing state.
 func (h *Handler) fromKeptTranscript(ctx context.Context, eng Engine, r *run, old store.Book, nb store.NewBook) (bool, error) {
 	goal := old.Goal
 	eligible := func(b store.Book) bool {
-		return b.Goal == goal && b.State == string(state.Done) && b.Kind == string(state.KindAudio)
+		return b.Goal == goal && transcriptRepaired(b)
 	}
 	if h.o.RetentionDays == 0 || !eligible(old) {
 		return false, nil

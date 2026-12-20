@@ -378,3 +378,42 @@ func TestAudioRunKey(t *testing.T) {
 		t.Fatalf("continued = %+v", got)
 	}
 }
+
+// ReplaceMappedBook takes the place of a run that ended where the caller read it, done
+// or failed, and of no other: not one gone on since, one with no status the engine may
+// still run, nor one waiting for a person.
+func TestReplaceMappedBookNeedsAnEndedRun(t *testing.T) {
+	db := open(t)
+	ctx := context.Background()
+	for i, tc := range []struct {
+		name, read, state, status string
+		want                      error
+	}{
+		{"done", "done", "done", "", nil},
+		{"failed at fact_pass", "fact_pass", "fact_pass", "failed", nil},
+		{"gone on since", "fact_pass", "synthesizing", "failed", ErrNotContinuable},
+		{"running", "fact_pass", "fact_pass", "", ErrNotContinuable},
+		{"parked", "fact_pass", "fact_pass", "needs_attention", ErrNotContinuable},
+	} {
+		src := "/lib/" + tc.name
+		old, err := db.CreateBook(ctx, NewBook{SourcePath: src, WorkDir: "/w/" + tc.name, Title: "B", Kind: "audio"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.SetBookState(ctx, old.ID, tc.state, tc.status, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		old.State = tc.read
+		b, err := db.ReplaceMappedBook(ctx, &old, NewBook{SourcePath: src, WorkDir: "/w/new " + tc.name, Title: "B", Kind: "audio", State: "sanitizing"},
+			GenerateBook{ServerJobID: int64(50 + i), LibraryID: 1, RelPath: "B"})
+		if !errors.Is(err, tc.want) {
+			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
+		}
+		if _, gerr := db.GetBook(ctx, old.ID); errors.Is(gerr, ErrNotFound) != (tc.want == nil) {
+			t.Errorf("%s: the earlier run afterwards: %v", tc.name, gerr)
+		}
+		if tc.want == nil && b.State != "sanitizing" {
+			t.Errorf("%s: the new run starts at %s", tc.name, b.State)
+		}
+	}
+}

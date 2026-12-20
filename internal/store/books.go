@@ -276,8 +276,11 @@ func (db *DB) CreateMappedBook(ctx context.Context, nb NewBook, g GenerateBook) 
 	return db.ReplaceMappedBook(ctx, nil, nb, g)
 }
 
-// ReplaceMappedBook queues a fresh book, optionally replacing the finished
-// audio run whose retained inputs the caller staged under the engine hold.
+// ReplaceMappedBook queues a fresh book, optionally replacing the ended audio run
+// old whose retained inputs the caller staged under the engine hold. The caller
+// decides which runs give their inputs; the write holds only while the run is still
+// at the state it read, done or failed there (ErrNotContinuable), so one the engine
+// may still run is never replaced.
 func (db *DB) ReplaceMappedBook(ctx context.Context, old *Book, nb NewBook, g GenerateBook) (Book, error) {
 	tx, err := db.sql.BeginTx(ctx, nil)
 	if err != nil {
@@ -286,10 +289,10 @@ func (db *DB) ReplaceMappedBook(ctx context.Context, old *Book, nb NewBook, g Ge
 	defer func() { _ = tx.Rollback() }()
 	if old != nil {
 		var ok bool
-		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM books WHERE id=?1 AND state='done' AND kind='audio'
+		err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM books WHERE id=?1 AND state=?3 AND (state='done' OR status='failed') AND kind='audio'
 			AND NOT EXISTS (SELECT 1 FROM books other WHERE other.work_dir=books.work_dir AND other.id!=books.id)
 			AND NOT EXISTS (SELECT 1 FROM generate_books WHERE book_id=?1 AND swept_at!='')
-			AND NOT EXISTS (SELECT 1 FROM `+openJobsSQL+` AND g.book_id=?1 AND g.server_job_id!=?2))`, old.ID, g.ServerJobID).Scan(&ok)
+			AND NOT EXISTS (SELECT 1 FROM `+openJobsSQL+` AND g.book_id=?1 AND g.server_job_id!=?2))`, old.ID, g.ServerJobID, old.State).Scan(&ok)
 		if err != nil {
 			return Book{}, err
 		}

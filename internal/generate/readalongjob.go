@@ -554,8 +554,9 @@ func (h *Handler) reuseForReadalong(ctx context.Context, eng Engine, r *run, old
 	return true, nil
 }
 
-// continueReadalongRun takes over a done read-along run of the same book for a new
-// generate job reading the audio (decision 7): on at qa_sweep with goal "", the
+// continueReadalongRun takes over a read-along run of the same book, done or failed
+// lining up (transcriptRepaired), for a new generate job reading the audio
+// (decision 7): on at qa_sweep with goal "", the
 // agent review then runs on the transcript the read-along already repaired, which
 // is never made again. Only while the run's transcripts are kept and its audio is
 // the book's, and never a run transcribed in windows (a chapterless file, or a
@@ -563,7 +564,7 @@ func (h *Handler) reuseForReadalong(ctx context.Context, eng Engine, r *run, old
 // recaps by window, its chapters never found; held throughout, as
 // continueChapters does. It reports whether it continued it.
 func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, old store.Book, ebookRun int64) (bool, error) {
-	if r.source != SourceAudio || old.Goal != state.GoalReadalong || state.State(old.State) != state.Done {
+	if r.source != SourceAudio || old.Goal != state.GoalReadalong || !transcriptRepaired(old) {
 		return false, nil
 	}
 	release, err := h.holdBook(ctx, old.ID)
@@ -577,7 +578,7 @@ func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, 
 		return false, nil
 	} else if err != nil {
 		return false, err
-	} else if old.Goal != state.GoalReadalong || state.State(old.State) != state.Done {
+	} else if old.Goal != state.GoalReadalong || !transcriptRepaired(old) {
 		return false, nil
 	}
 	m, err := audio.ReadManifest(old.WorkDir)
@@ -610,7 +611,7 @@ func (h *Handler) continueReadalongRun(ctx context.Context, eng Engine, r *run, 
 	}
 	nb, job := h.newBook(r, old.AudioSource(), ""), r.generateBook()
 	if ok, err := h.takeUp(ctx, eng, r, old.ID, func() error {
-		return h.o.DB.ContinueChapters(ctx, old.ID, string(state.Done), string(state.QASweep), nb, job)
+		return h.o.DB.ContinueChapters(ctx, old.ID, old.State, string(state.QASweep), nb, job)
 	}); !ok || err != nil {
 		return ok, err
 	}

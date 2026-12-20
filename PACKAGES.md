@@ -4799,6 +4799,19 @@ internal/
             own CPU (eta.ASRRoute; pipeline's LocalCPUASR, from workers.Router.Device).
             Agent spend per audio hour summed over finished audio books, per ebook averaged, nil until
             one finished; this month's spend (MonthBounds, deleted books included).
+            A new job reuses an ended run's transcripts (fromKeptTranscript, retention
+            above 0: a fresh engine book seeded with the raws, on at sanitizing, or at
+            chapter_detecting for a chapters job after a windowed read-along run, so
+            QA and every agent stage run afresh). transcriptRepaired says which runs
+            (bridge#206): done, or failed or cancelled at or past readalong_aligning,
+            readalongReuse's line, for generate, chapters.detect and
+            continueReadalongRun alike, since what failed there is not the
+            transcript's fault. A run that failed between sanitizing and
+            retranscribing, or at asr, is cleared as before, the way out when the
+            transcript itself is the problem (bridge#24). KeptTranscription (every raw
+            complete, the same settings), AudioCurrent and the retention still decide,
+            and store.ReplaceMappedBook swaps the books only while the old one is as
+            it was read.
             Retention (decision 5) is policy here: SweepTranscripts (daily) purges
             each finished (done, or failed/cancelled) book whose job ended at least
             retention_days ago and wasn't swept, through scratch.PurgeTranscripts,
@@ -5097,9 +5110,9 @@ internal/
             spans, audio_gaps, heal_windows, transcribed (an asr run since the job took
             the book), ebook_sha256, optional warning from align_report.json, shown
             on the Bridge's Jobs tab}; no cost_usd in its progress. The job's end
-            records ended_at (release), the retention's clock. A generate job continues a done
-            read-along run at qa_sweep with goal "" (continueReadalongRun via
-            ContinueChapters, decision 7). Before that sweep it restores a chapter
+            records ended_at (release), the retention's clock. A generate job continues a
+            read-along run, done or failed lining up (transcriptRepaired), at qa_sweep
+            with goal "" (continueReadalongRun via ContinueChapters, decision 7). Before that sweep it restores a chapter
             marked from_incomplete_raw if the complete raw is available, dropping
             its repaired and corrected text (made from the partial one; a stale
             file that can't be removed keeps the chapter partial and named). Alignment applies the same restore

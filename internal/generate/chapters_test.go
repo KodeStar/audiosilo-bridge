@@ -1847,10 +1847,28 @@ func TestConcurrentEndsStopTheBook(t *testing.T) {
 	}
 }
 
+// A chapters job finds the chapters in the windows a read-along run transcribed, done
+// or failed lining up; one that failed sweeping them is transcribed again.
 func TestChaptersUsesRetainedReadalongWindows(t *testing.T) {
+	for _, tc := range []struct {
+		st     state.State
+		status state.Status
+		first  state.State
+	}{
+		{state.Done, "", state.ChapterDetecting},
+		{state.ReadalongAligning, state.StatusFailed, state.ChapterDetecting},
+		{state.QASweep, state.StatusFailed, state.Inspecting},
+	} {
+		t.Run(string(tc.st), func(t *testing.T) { testChaptersAfterAReadalong(t, tc.st, tc.status, tc.first) })
+	}
+}
+
+func testChaptersAfterAReadalong(t *testing.T, st state.State, status state.Status, first state.State) {
+	t.Helper()
 	hr := newHarness(t)
+	hr.exec.windowed = true
 	key, _ := filepath.EvalSymlinks(filepath.Join(hr.root, "Loose.m4b"))
-	old := seedEarlierAt(hr, key, state.GoalReadalong, state.Done, "")
+	old := seedEarlierAt(hr, key, state.GoalReadalong, st, string(status))
 	windowLayer(t, old)
 	// The run finished before fingerprints existed. The retained raws and the
 	// book's probe still identify these windows after the FLACs are purged.
@@ -1865,8 +1883,8 @@ func TestChaptersUsesRetainedReadalongWindows(t *testing.T) {
 	defer stop()
 	waitDone(hr, 314)
 	b := hr.engineBook(314)
-	if stages := hr.stagesRun(b.ID); len(stages) != 1 || stages[0] != string(state.ChapterDetecting) {
-		t.Fatalf("stages = %v", stages)
+	if stages := hr.stagesRun(b.ID); len(stages) == 0 || stages[0] != string(first) || stages[len(stages)-1] != string(state.ChapterDetecting) {
+		t.Fatalf("stages = %v, want from %s", stages, first)
 	}
 	if _, err := os.Stat(filepath.Join(hr.root, AttachDir, "Loose.chapters.json")); err != nil {
 		t.Fatal(err)
