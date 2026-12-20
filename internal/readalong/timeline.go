@@ -6,11 +6,6 @@ import (
 	"math"
 	"slices"
 	"sort"
-	"strings"
-	"unicode"
-	"unicode/utf8"
-
-	"github.com/kodestar/audiosilo-bridge/internal/narration"
 )
 
 // Whole-book time (decision 10): a transcript's times are chapter-relative and the
@@ -145,102 +140,28 @@ type Patch struct {
 }
 
 // BookWords lays the chapters' words (chapter-relative, by chapter number) on the
-// whole-book timeline, file by file: a patch's window replaces the words that
-// start inside it, with the rest of one it cuts in two (wordTail; never a word a dash
-// joins to it), and each file's words are sorted by start.
+// whole-book timeline, file by file, a patch's window replacing the words in it (splice),
+// and each file's words are sorted by start.
 func (tl Timeline) BookWords(words map[int][]Word, patches []Patch) []Word {
 	var out []Word
-	for f := range tl.Files {
-		base := tl.FileStart[f]
-		var fileWords []Word
+	for f, base := range tl.FileStart {
+		var chapters []PlacedChapter
+		for _, c := range tl.Chapters {
+			if c.File == f {
+				chapters = append(chapters, c)
+			}
+		}
 		var own []Patch
 		for _, p := range patches {
 			if p.File == f {
 				own = append(own, p)
 			}
 		}
-		for _, c := range tl.Chapters {
-			if c.File != f {
-				continue
-			}
-			spaced := slices.ContainsFunc(words[c.Chapter], func(w Word) bool { return narration.StartsWithSpace(w.W) })
-			var dropped Word // the piece before this one when the patch replaced it, else zero
-			for _, w := range words[c.Chapter] {
-				inFile := c.Start + w.Start
-				if inPatch(own, inFile) || spaced && wordTail(dropped, w) {
-					dropped = w
-					continue
-				}
-				if spaced && afterDash(dropped, w) {
-					w.W = " " + w.W // its dash went with the patch: never joined to the patch's last word
-				}
-				dropped = Word{}
-				fileWords = append(fileWords, Word{W: w.W, Start: base + inFile, End: base + c.Start + w.End})
-			}
+		for _, w := range splice(chapters, words, own) {
+			out = append(out, Word{W: w.W, Start: base + w.Start, End: base + w.End})
 		}
-		for _, p := range own {
-			for _, w := range p.Words {
-				fileWords = append(fileWords, Word{W: w.W, Start: base + w.Start, End: base + w.End})
-			}
-		}
-		slices.SortStableFunc(fileWords, func(a, b Word) int {
-			switch {
-			case a.Start < b.Start:
-				return -1
-			case a.Start > b.Start:
-				return 1
-			}
-			return 0
-		})
-		out = append(out, fileWords...)
 	}
 	return out
-}
-
-// wordTail reports whether a recognised piece goes on with the word before it was part
-// of (whisper.cpp's sub-word tokens, "acher" after " pre"), by the rule that joins
-// pieces into words (narration.Continues): past the end of a patch it would be joined
-// to the patch's last word. Never after a piece of whitespace alone, or none. In a
-// script written without spaces a piece with none before it is as likely a word of its
-// own, and stays. So does a word a dash joins to the one before it ("-five" after
-// " twenty"): it is spoken on its own, past the patch's audio. Only for a chapter whose
-// pieces carry their spaces (some start with one).
-func wordTail(before, w Word) bool {
-	return strings.TrimSpace(before.W) != "" &&
-		narration.Continues(strings.TrimSpace(w.W), narration.StartsWithSpace(w.W), w.Start-before.End) &&
-		!unspacedScript(before.W) && !unspacedScript(w.W) &&
-		!startsWithDash(w.W) && !afterDash(before, w)
-}
-
-// startsWithDash reports a piece that starts with a dash or hyphen.
-func startsWithDash(s string) bool {
-	r, _ := utf8.DecodeRuneInString(strings.TrimSpace(s))
-	return unicode.Is(unicode.Pd, r)
-}
-
-// afterDash reports a piece with a letter or digit, no space before it, after one that
-// ends with a dash or hyphen.
-func afterDash(before, w Word) bool {
-	r, _ := utf8.DecodeLastRuneInString(before.W)
-	return unicode.Is(unicode.Pd, r) && !narration.StartsWithSpace(w.W) && !unspacedScript(w.W) &&
-		strings.ContainsFunc(w.W, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
-}
-
-// unspacedScript reports text in a script written without spaces between words.
-func unspacedScript(s string) bool {
-	return strings.ContainsFunc(s, func(r rune) bool {
-		return unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai, unicode.Lao, unicode.Khmer,
-			unicode.Myanmar, unicode.Tibetan)
-	})
-}
-
-func inPatch(patches []Patch, t float64) bool {
-	for _, p := range patches {
-		if p.Start <= t && t < p.End {
-			return true
-		}
-	}
-	return false
 }
 
 // Window is a stretch of one file to transcribe again: in-file seconds, and how
