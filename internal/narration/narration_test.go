@@ -56,7 +56,7 @@ func TestDeterministic(t *testing.T) {
 	if !bytes.Equal(a, b) {
 		t.Fatal("two builds differ")
 	}
-	const golden = "d19d31648bf89ccf6e258c9192d30ca2a0fd11b8e99107d6f2e9a778f72ffe53"
+	const golden = "102404bcf891ef43423f859db7698efa77eb4ec7c0b9741bce75f3348d7a5cfd"
 	if got := sum(a); got != golden {
 		t.Fatalf("sha256 = %s, want %s", got, golden)
 	}
@@ -158,19 +158,20 @@ func TestLayout(t *testing.T) {
 		}
 	}
 	c2 := read(t, zr, "OEBPS/text/c0002.xhtml")
-	if !strings.Contains(c2, `<p><span id="as-8">A looped bit, said once.</span> <span id="as-9">It goes on.</span></p>
-<p><span id="as-10">A second paragraph.</span></p>
-<p><span id="as-11">The end.</span></p>`) ||
+	if !strings.Contains(c2, `<p><span id="as-3">A looped bit, said once.</span> <span id="as-4">It goes on.</span></p>
+<p><span id="as-5">A second paragraph.</span></p>
+<p><span id="as-6">The end.</span></p>`) ||
 		strings.Contains(c2, "inside the passage") {
 		t.Errorf("c0002:\n%s", c2)
 	}
 }
 
 // spansOf are the spans of an XHTML document, "id text" each, parsed strictly: a
-// document that isn't well-formed XML, an id said twice (in seen, the book's), a
-// span that holds an element, or text of a paragraph outside a span fails the test.
-func spansOf(t *testing.T, doc string, seen map[string]bool) []string {
+// document that isn't well-formed XML, an id said twice, a span that holds an
+// element, or text of a paragraph outside a span fails the test.
+func spansOf(t *testing.T, doc string) []string {
 	t.Helper()
+	seen := map[string]bool{}
 	d := xml.NewDecoder(strings.NewReader(doc))
 	var out []string
 	inP, inSpan := false, false
@@ -217,7 +218,7 @@ func spansOf(t *testing.T, doc string, seen map[string]bool) []string {
 
 // Every sentence Build returns, spoken or with no times, is one span of the EPUB
 // with its id and its text, in order and nothing else; a heading is none. The ids
-// count through the whole book, over paragraphs, a passage and chapters, and the
+// count from 1 in each chapter's file, over its paragraphs and a passage, and the
 // documents stay well-formed whatever the words hold.
 func TestSentenceSpans(t *testing.T) {
 	b := fixture()
@@ -233,29 +234,31 @@ func TestSentenceSpans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	seen := map[string]bool{}
 	var got, want []string
 	for k := range 3 {
-		for _, s := range spansOf(t, read(t, zr, "OEBPS/"+sectionName(k)), seen) {
+		for _, s := range spansOf(t, read(t, zr, "OEBPS/"+sectionName(k))) {
 			got = append(got, fmt.Sprintf("%d %s", k, s))
 		}
 	}
+	n := 0 // the section's sentences so far
 	for _, s := range ss {
 		if s.Kind == Heading {
+			n = 0
 			if s.ID != "" {
 				t.Fatalf("the heading %q has the id %s", s.Text, s.ID)
 			}
 			continue
 		}
+		n++
 		want = append(want, fmt.Sprintf("%d %s %s", s.Section, s.ID, s.Text))
-		if s.ID != fmt.Sprintf("as-%d", len(want)) {
-			t.Fatalf("sentence %d has the id %q", len(want), s.ID)
+		if s.ID != fmt.Sprintf("as-%d", n) {
+			t.Fatalf("sentence %d of section %d has the id %q", n, s.Section, s.ID)
 		}
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("spans:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
-	for _, s := range []string{"1 as-14 The end.", "1 as-15 This one", "2 as-16 runs over the edge."} {
+	for _, s := range []string{"1 as-9 The end.", "1 as-10 This one", "2 as-1 runs over the edge."} {
 		if !slices.Contains(want, s) {
 			t.Fatalf("no %q in:\n%s", s, strings.Join(want, "\n"))
 		}

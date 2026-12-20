@@ -428,15 +428,18 @@ internal/
             paragraph at a 1 s pause once it holds 2 sentences or 30 words (at most 250).
             Every sentence, spoken or a Passage's, is a <span id="as-N"> (v2.8.0, for an
             EPUB with Media Overlays, server#737: its SMIL needs an element per
-            sentence), N counted through the whole book, headings left out (they have no
-            span and aren't in the map); one space, outside the spans, between two.
+            sentence), N from 1 in each chapter's file (one spine item a chapter, never
+            split, so an id is unique in its file and not in the book), headings left out
+            (they have no span and aren't in the map); one space, outside the spans,
+            between two.
             Sentence.ID is that id, so the spans in the file and the map's spans and
             gaps are one list (TestNarrationMapIsTheSentenceSpans). Same transcript,
-            same ids; another transcript numbers every sentence after the first
-            difference differently, later chapters' too. The map and the server go by the
-            CFI's steps, but the player's reader saves a page that starts at a whole
-            sentence as /4/6/4[as-3], and foliate looks that id up before the steps: in
-            an EPUB remade from another transcript such a place moves by the difference.
+            same ids. The map and the server go by the CFI's steps, but the player's
+            reader saves a page that starts at a whole sentence as /4/6/4[as-3], and
+            foliate looks that id up before the steps: that is why N starts again in each
+            chapter (a chapter heard the same keeps its file and its places when another
+            one changes). In a chapter that changed itself, such a place moves by the
+            sentences added or lost before it.
             Changing this layout changes every EPUB's sha256 and KOReader digest, and the
             CFIs and XPointers inside its paragraphs.
             BYTE-DETERMINISTIC: stored zip entries written raw with their CRCs, a 1980

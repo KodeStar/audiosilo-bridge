@@ -1,8 +1,12 @@
 package readalong
 
 import (
+	"archive/zip"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -113,7 +117,7 @@ func TestFromNarration(t *testing.T) {
 }
 
 // The map and the EPUB hold the same list: every span and gap of the map, in text
-// order, is one of the file's sentence spans (the same ids, in the file's order),
+// order, is one of the files' sentence spans (the same file and id, in its order),
 // its CFI from the first character inside that element to the last, reading its
 // text. Sentences said twice, quotes, characters of two UTF-16 units, a paragraph
 // of one sentence and sentences with no times included.
@@ -129,7 +133,7 @@ func TestNarrationMapIsTheSentenceSpans(t *testing.T) {
 	var want, inFile, inMap []string
 	for _, s := range ss {
 		if s.Kind != narration.Heading {
-			want = append(want, s.ID+" "+s.Text)
+			want = append(want, fmt.Sprintf("%d %s %s", s.Section, s.ID, s.Text))
 		}
 	}
 	for k, sec := range m.Sections {
@@ -141,7 +145,7 @@ func TestNarrationMapIsTheSentenceSpans(t *testing.T) {
 			if len(el.Children) != 1 {
 				t.Fatalf("%s holds %d nodes", el.ID(), len(el.Children))
 			}
-			inFile = append(inFile, el.ID()+" "+el.Children[0].Data)
+			inFile = append(inFile, fmt.Sprintf("%d %s %s", k, el.ID(), el.Children[0].Data))
 		}
 		var cfis []string
 		for _, sp := range sec.Spans {
@@ -166,10 +170,10 @@ func TestNarrationMapIsTheSentenceSpans(t *testing.T) {
 			if n.Type != epubcfi.TextNode || r.End.Node != n || r.Start.Offset != 0 || r.End.Offset != n.Len16() {
 				t.Fatalf("%s isn't the whole of one text: %+v", cfi, r)
 			}
-			if id := n.Parent.ID(); !strings.Contains(cfi, "["+id+"]") {
-				t.Fatalf("%s lies in the element %q", cfi, id)
+			if id := n.Parent.ID(); !strings.HasPrefix(cfi, fmt.Sprintf("epubcfi(/6/%d!", 2*(k+1))) || !strings.Contains(cfi, "["+id+"]") {
+				t.Fatalf("%s lies in the element %q of section %d", cfi, id, k)
 			}
-			inMap = append(inMap, n.Parent.ID()+" "+r.Text(doc))
+			inMap = append(inMap, fmt.Sprintf("%d %s %s", k, n.Parent.ID(), r.Text(doc)))
 		}
 	}
 	if len(want) != 12 || strings.Join(inFile, "|") != strings.Join(want, "|") {
@@ -178,6 +182,79 @@ func TestNarrationMapIsTheSentenceSpans(t *testing.T) {
 	if strings.Join(inMap, "|") != strings.Join(want, "|") {
 		t.Fatalf("the map's sentences %q\nwant                %q", inMap, want)
 	}
+}
+
+// A book made again from a transcript that hears more sentences in chapter 1 has the
+// same chapter 2, byte for byte, and a place saved there at a whole sentence (its
+// element, the id asserted, which foliate looks up before the steps) is the same
+// sentence in the new file.
+func TestNarrationPlaceOutlivesAnotherChapter(t *testing.T) {
+	const ch2 = "Chapter Two. Morning came, café and all. They left. Nobody spoke."
+	build := func(ch1 string) (string, *Text, []string) {
+		b := narration.Book{Title: "Book", Language: "en", Chapters: []narration.Chapter{{Title: "One", Start: 0}, {Title: "Two", Start: 20}},
+			Words: slices.Concat(narrationWords(0, ch1), narrationWords(20, ch2))}
+		raw, _, err := narration.Build(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := zr.Open("OEBPS/text/c0002.xhtml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = f.Close() }()
+		doc, err := io.ReadAll(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, ss := narrated(t, b)
+		res, err := FromNarration(text, ss)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfis []string
+		for _, sp := range narrationMap(t, res, text, 70, "readalong.epub").Sections[1].Spans {
+			cfis = append(cfis, sp.CFI)
+		}
+		return string(doc), text, cfis
+	}
+	before, old, cfis := build("It rained and nobody came home that night.")
+	after, remade, _ := build("It rained. And nobody came. Home. That night.")
+	if before != after {
+		t.Errorf("chapter 2 changed with chapter 1:\n%s\n%s", before, after)
+	}
+	if len(cfis) != 4 {
+		t.Fatalf("%d sentences in chapter 2", len(cfis))
+	}
+	for _, cfi := range cfis {
+		parent, _, _ := strings.Cut(cfi, ",")
+		place := parent + ")" // the sentence's element: epubcfi(/6/4!/4/4/2[as-1])
+		was, now := elementAt(t, old, 1, place), elementAt(t, remade, 1, place)
+		if was == "" || was != now {
+			t.Errorf("%s was %q and is %q in the remade file", place, was, now)
+		}
+	}
+}
+
+// elementAt is the text of the element a CFI names in spine item k.
+func elementAt(t *testing.T, text *Text, k int, cfi string) string {
+	t.Helper()
+	doc, err := text.EPUB.Document(text.EPUB.Spine[k])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := epubcfi.Resolve(doc, cfi)
+	if err != nil {
+		t.Fatalf("%s: %v", cfi, err)
+	}
+	n := r.Start.Node
+	if n.Type != epubcfi.ElementNode || len(n.Children) != 1 {
+		t.Fatalf("%s isn't a sentence's element", cfi)
+	}
+	return n.Children[0].Data
 }
 
 // A sentence that isn't in its section's text is the builder's bug: an error, not

@@ -54,7 +54,7 @@ func xhtmlHead(b *strings.Builder, lang, title, css string) {
 	b.WriteString("</head>\n")
 }
 
-// sentenceID is the id of the book's n-th sentence (from 1), headings not counted.
+// sentenceID is the id of a section's n-th sentence (from 1), its heading not counted.
 func sentenceID(n int) string { return fmt.Sprintf("as-%d", n) }
 
 // sectionXHTML is one chapter's document: its title as the heading, then a p per
