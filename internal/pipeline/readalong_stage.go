@@ -494,16 +494,19 @@ func (e *Executor) resplitMissing(ctx context.Context, book store.Book, m audio.
 	return missing, nil
 }
 
-// healKey names a heal window's clip and raw: dot-free (an ASR tool's file stem
-// must round-trip) and the window's own, so a resumed stage reuses a finished raw.
-func healKey(w readalong.Window) string {
-	return fmt.Sprintf("f%03d_%09d_%09d", w.File, int64(math.Round(w.Start*1000)), int64(math.Round(w.End*1000)))
+// healKey names a heal clip (readalong.HealClip) and its raw: dot-free (an ASR tool's
+// file stem must round-trip) and the clip's own span, so a resumed stage reuses a
+// finished raw. "c" for a clip: a raw kept under the "f" key of a window decoded as
+// long as itself (before bridge#209) is never read for a wider clip.
+func healKey(clip readalong.Window) string {
+	return fmt.Sprintf("c%03d_%09d_%09d", clip.File, int64(math.Round(clip.Start*1000)), int64(math.Round(clip.End*1000)))
 }
 
 // healWindows transcribes each heal window again (NoContext, through the engine's
 // ASR backend: a worker when one is connected) from a clip cut across its
-// chapters' FLACs, and returns the words as patches in in-file time. A finished
-// raw is reused; each clip is deleted once transcribed.
+// chapters' FLACs, readalong.HealClipPad wider than the window each side, and returns
+// the words as patches in in-file time. A finished raw is reused; each clip is
+// deleted once transcribed.
 //
 // healed[k] reports window k heard as words with no loop left in them
 // (qa.LoopSpans): a narration read-along's rule for using a chapter's words.
@@ -528,13 +531,13 @@ func (e *Executor) healWindows(ctx context.Context, book store.Book, r scheduler
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		key := healKey(w)
+		span := tl.HealClip(w)
+		key := healKey(span)
 		clip := filepath.Join(dir, key+".flac")
 		rawPath := filepath.Join(dir, key+".json")
-		dur := w.End - w.Start
 		if !rawComplete(rawPath) {
 			var parts []audio.SpanPart
-			for _, p := range tl.Parts(w) {
+			for _, p := range tl.Parts(span) {
 				flac := filepath.Join(book.WorkDir, audio.ChaptersDir, audio.ChapterFileName(p.Chapter))
 				parts = append(parts, audio.SpanPart{File: flac, Start: p.From, Dur: p.To - p.From})
 			}
@@ -545,7 +548,7 @@ func (e *Executor) healWindows(ctx context.Context, book store.Book, r scheduler
 				return nil, nil, fmt.Errorf("readalong_aligning: cut heal window %d: %w", k+1, err)
 			}
 			job := asr.Job{Audio: clip, OutDir: dir, Language: setup.Language, NoContext: true,
-				Start: tl.FileStart[w.File] + w.Start, Duration: dur}
+				Start: tl.FileStart[w.File] + span.Start, Duration: span.End - span.Start}
 			terr := runWithStageHeartbeat(ctx, r, func(elapsed time.Duration) string {
 				return fmt.Sprintf("readalong_aligning: heal window %d of %d still transcribing (%s elapsed)", k+1, len(wins), humanDuration(elapsed))
 			}, func() error { return setup.Backend.Transcribe(ctx, job) })
@@ -565,17 +568,9 @@ func (e *Executor) healWindows(ctx context.Context, book store.Book, r scheduler
 		if err != nil {
 			return nil, nil, fmt.Errorf("readalong_aligning: heal window %d: %w", k+1, err)
 		}
-		var pw []readalong.Word
-		for _, wd := range transcriptWords(tr) {
-			if wd.Start < 0 || wd.Start >= dur {
-				continue // decoded past the clip's ends
-			}
-			pw = append(pw, readalong.Word{W: wd.W, Start: w.Start + wd.Start, End: w.Start + math.Min(wd.End, dur)})
-		}
-		// A window heard as nothing keeps the words it had: an empty patch would
-		// only remove them.
-		if len(pw) > 0 {
-			patches = append(patches, readalong.Patch{File: w.File, Start: w.Start, End: w.End, Words: pw})
+		// A window heard as nothing keeps the words it had.
+		if p, ok := readalong.HealPatch(w, span, transcriptWords(tr)); ok {
+			patches = append(patches, p)
 			healed[k] = len(qa.LoopSpans(tr)) == 0
 		}
 		if r.Progress != nil {

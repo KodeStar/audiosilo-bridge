@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -229,6 +230,14 @@ func TestReadalongAligningStage(t *testing.T) {
 	if fileExists(hb.jobs[0].Audio) {
 		t.Fatal("the heal clip was kept")
 	}
+	// The clip is the window and HealClipPad of audio each side of it.
+	healRep, err := ReadReadalongReport(book.WorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := hb.jobs[0].Duration - healRep.HealSeconds; math.Abs(d-2*readalong.HealClipPad) > 0.06 {
+		t.Fatalf("a clip of %g s for a window of %g s", hb.jobs[0].Duration, healRep.HealSeconds)
+	}
 	raw, m, err := ReadalongMap(book.WorkDir)
 	if err != nil {
 		t.Fatal(err)
@@ -274,6 +283,30 @@ func TestReadalongAligningStage(t *testing.T) {
 	}
 	if fmt.Sprint(again.Sections) != fmt.Sprint(m.Sections) {
 		t.Fatal("a resumed stage wrote other spans")
+	}
+	// A raw kept before bridge#209 (a window's clip as long as itself, named
+	// f<file>_<start>_<end>) is never read for the wider clip: it is transcribed again.
+	heal := filepath.Join(book.WorkDir, readalong.HealPath)
+	raws, _ := filepath.Glob(filepath.Join(heal, "c*.json"))
+	if len(raws) != 1 {
+		t.Fatalf("heal raws %v", raws)
+	}
+	var file, from, to int64
+	if _, err := fmt.Sscanf(filepath.Base(raws[0]), "c%03d_%09d_%09d.json", &file, &from, &to); err != nil {
+		t.Fatal(err)
+	}
+	pad := int64(readalong.HealClipPad * 1000)
+	if err := os.Rename(raws[0], filepath.Join(heal, fmt.Sprintf("f%03d_%09d_%09d.json", file, from+pad, to-pad))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(scheduler.SentinelPath(book.WorkDir, string(state.ReadalongAligning))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exe.Execute(context.Background(), book, state.ReadalongAligning, scheduler.StageReport{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(hb.jobs) != 2 {
+		t.Fatalf("a raw under the old key was reused: %d jobs", len(hb.jobs))
 	}
 }
 

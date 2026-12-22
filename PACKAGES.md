@@ -479,19 +479,18 @@ internal/
             unit, and the second cluster's threshold is max(20, 0.02 nB) as the spike
             meant), Compose (whole-book time = the SERVER's file durations in its order
             + the in-file chapter start + the word time, never the manifest's cross-file
-            starts; a heal's patch replaces the words starting in its window (splice.go),
-            WHOLE words, their pieces joined by the rule that makes words (wordTail,
-            narration.Continues; not in a script written without spaces, nor a word a
-            dash joins to it, "-five" after " twenty": it is spoken on its own). A word
-            that sounds past a window's edge comes out once: the patch's when the patch
-            has it, else the first transcript's, full stop included, and where the edge
-            cuts it the patch's hearing of its half goes ("Lady Al|roy." with "boy." is
-            "Lady Alroy."; at most two words, by time and length, never the first
-            transcript's next word nor a capital). Words both decodes have at an edge,
-            timed a little apart, come out once only when both also have the same word
-            next to them inside the window, the first transcript not twice ("went to
-            the|" with "went|to the street"; shared), so what the narration says twice
-            stays. An edge where another patch goes on is left alone),
+            starts; a heal's patch replaces the words in its window (splice.go). Its clip is
+            decoded HealClipPad (1 s, measured over 19a-2's edges corpus, bridge#209)
+            wider each side (HealClip: never past its file's chapters), so both decodes
+            hear the edge words whole; WHOLE words change hands, their pieces joined by
+            the rule that makes words (wordTail, narration.Continues; not in a script
+            written without spaces, nor a word a dash joins to it, "-five" after
+            " twenty": it is spoken on its own). At each edge the two are stitched at a
+            word both have within 0.5 s, the first transcript's within 1 s of the edge
+            (seam), the pair whose two words outside the window agree first, so "no, no"
+            pairs with its own; else each word goes by its middle (cut). A long window in
+            two goes on from the first half's words. HealPatch keeps no patch for a clip
+            that heard no word in the window),
             HealWindows ([prev.end - 0.5, next.start + 0.5] per unaligned run,
             2-600 s; a section's TRAILING run from prev.end - 0.5 for its text at 10
             characters a second + 10 s, never past its chapter's end nor the next
@@ -1330,8 +1329,9 @@ internal/
             opens the EPUB (its sentences as the job's
             refusals), aligns, heals (the windows: HealWindows' plus tail_verdicts' plus
             the stretches qa.LoopSpans finds in each normalized transcript. Each
-            window is a clip cut across its chapter FLACs
-            into readalong/heal/<f###_start_end>.flac, transcribed NoContext through the
+            window is a clip (HealClip: 1 s wider each side) cut across its chapter FLACs
+            into readalong/heal/<c###_start_end>.flac (the clip's span; the "f" key of a
+            window decoded as long as itself is never read again), transcribed NoContext through the
             engine's backend: a worker when one is connected; a complete raw reused, the
             clip deleted, an empty answer keeps the words it had), aligns again, snaps
             on energies from an ffmpeg f32le pipe per chapter FLAC (only the energies
