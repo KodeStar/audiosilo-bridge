@@ -265,10 +265,14 @@ type lookupVal struct {
 type workVal struct {
 	// id is the slug the API answered under: for a slug a merge RETIRED, meta's 301
 	// is followed and the body names the survivor.
-	id         string
-	title      string
-	series     *SeriesRef
-	recordings []RecordingRef
+	id     string
+	title  string
+	series *SeriesRef
+	// memberships are every series the work is listed in, as works/{id} sends
+	// them: series is readingSeries' pick of them, seriesNamed another (the one a
+	// book is stored under, for the carryover).
+	memberships []SeriesRef
+	recordings  []RecordingRef
 	// charNames are the work's character names and aliases, in sidecar order and
 	// unfiltered. SeriesGlossary filters them; caching them raw keeps this the
 	// single decode of the works/{id} payload.
@@ -314,6 +318,25 @@ func readingSeries(refs []SeriesRef) *SeriesRef {
 	}
 	i := max(slices.IndexFunc(refs, func(r SeriesRef) bool { return r.OrderingOf == "" }), 0)
 	return cloneSeriesRef(&refs[i])
+}
+
+// seriesNamed picks the membership named series out of a work's memberships, by
+// the Bridge's tolerant series-name rule (match.NormalizeSeries, as the import
+// matches a book's series): "The Discworld Series" names "Discworld". Of several
+// so named, readingSeries chooses. nil when none is, or series has no name: a
+// book stored in a series the work isn't listed in has no community series.
+func seriesNamed(refs []SeriesRef, series string) *SeriesRef {
+	target := match.NormalizeSeries(series)
+	if target == "" {
+		return nil
+	}
+	var named []SeriesRef
+	for _, r := range refs {
+		if match.NormalizeSeries(r.Name) == target {
+			named = append(named, r)
+		}
+	}
+	return readingSeries(named)
 }
 
 // WorkSearchResult is one work hit from the /meta/search proxy, flattened to the
@@ -687,6 +710,7 @@ func (c *Client) readWorkDetail(ctx context.Context, workID string) (workVal, er
 	}
 	v := workVal{id: res.ID, title: res.Title, hasChars: len(res.Characters) > 0, hasRecap: len(res.Recaps) > 0}
 	v.series = readingSeries(res.Series)
+	v.memberships = slices.Clone(res.Series)
 	for _, ch := range res.Characters {
 		v.charNames = append(v.charNames, ch.Name)
 		v.charNames = append(v.charNames, ch.Aliases...)

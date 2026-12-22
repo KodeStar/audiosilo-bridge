@@ -49,7 +49,7 @@ type MetaCoverage interface {
 	// EarlierVolumes and CarryoverSidecars feed the fact pass's series carryover
 	// from community recaps (resolveCarryover, series.go), held here for the same
 	// reason: a dropped method would quietly turn a book 2 into a series opener.
-	EarlierVolumes(ctx context.Context, workID string, limit int) ([]metaops.Volume, bool)
+	EarlierVolumes(ctx context.Context, workID, series string, limit int) (vols []metaops.Volume, inSeries, ok bool)
 	CarryoverSidecars(ctx context.Context, workID string) (metaops.VolumeSidecars, error)
 }
 

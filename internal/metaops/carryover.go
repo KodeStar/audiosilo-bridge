@@ -13,7 +13,7 @@ import (
 // caller applies it around both calls.
 const CarryoverBudget = glossaryFetchBudget
 
-// Volume is one earlier member of a work's reading series, as EarlierVolumes
+// Volume is one earlier member of a work's series, as EarlierVolumes
 // walks it: the listing's (live) work id, the work's title, the listing's
 // position, and whether the community holds characters or recaps for it.
 type Volume struct {
@@ -23,13 +23,14 @@ type Volume struct {
 	HasSidecars bool
 }
 
-// EarlierVolumes walks workID's reading series (readingSeries' choice, as the
-// glossary) backwards from the work, nearest first, at most limit volumes, and
-// stops after the first that carries community sidecars: a series carryover
-// builds on the nearest volume it can, and a caller comparing its own notes'
-// volume needs only the ones up to that point. Volumes with no sidecars are kept
-// in the list (HasSidecars false), so a caller can place its own predecessor
-// among them.
+// EarlierVolumes walks workID's membership in series, the series the book is
+// stored under (seriesNamed's choice: a work listed in Discworld and City Watch,
+// stored as City Watch #2, walks City Watch), backwards from the work, nearest
+// first, at most limit volumes, and stops after the first that carries community
+// sidecars: a series carryover builds on the nearest volume it can, and a caller
+// comparing its own notes' volume needs only the ones up to that point. Volumes
+// with no sidecars are kept in the list (HasSidecars false), so a caller can
+// place its own predecessor among them.
 //
 // The listing order alone is no spoiler bound: metaserve sorts by a position's
 // numeric START, so an omnibus "1-6" comes right after book 1, a same-position
@@ -38,26 +39,31 @@ type Volume struct {
 // position starts is an earlier volume; every other one is passed over unread,
 // and a work whose own position has no numeric reading has nothing earlier.
 //
-// ok=false is a read that failed (a transport failure, a 5xx, a refusal, the
-// budget spent) on the work, its series or any walked volume: never cached, and
-// the caller falls back to what it does without community data. A disabled
-// client, a work with no series, a work the listing doesn't name (it can't be
-// placed) or a first volume are all a settled "nothing earlier": nil, true. A
-// listed volume that 404s counts as one with no sidecars.
-func (c *Client) EarlierVolumes(ctx context.Context, workID string, limit int) ([]Volume, bool) {
+// inSeries reports whether metaserve lists the work in a series of that name:
+// false is a work it doesn't know or one in no series so named, and nothing is
+// walked (the caller says why). ok=false is a read that failed (a transport
+// failure, a 5xx, a refusal, the budget spent) on the work, its series or any
+// walked volume: never cached, and the caller falls back to what it does
+// without community data. A disabled client, a work the listing doesn't name
+// (it can't be placed) or a first volume are all a settled "nothing earlier":
+// nil, with inSeries and ok true. A listed volume that 404s counts as one with no sidecars.
+func (c *Client) EarlierVolumes(ctx context.Context, workID, series string, limit int) (vols []Volume, inSeries, ok bool) {
 	workID = strings.TrimSpace(workID)
 	if !c.Enabled() || workID == "" || limit <= 0 {
-		return nil, true
+		return nil, true, true
 	}
-	place, ok := c.findInSeries(ctx, workID)
+	place, ok := c.placeIn(ctx, workID, func(w workVal) *SeriesRef {
+		ref := seriesNamed(w.memberships, series)
+		inSeries = ref != nil
+		return ref
+	})
 	if !ok || place.at < 0 {
-		return nil, ok
+		return nil, inSeries, ok
 	}
 	selfStart, _, placed := positionSpan(place.members[place.at].position)
 	if !placed {
-		return nil, true
+		return nil, true, true
 	}
-	var vols []Volume
 	for i := place.at - 1; i >= 0 && len(vols) < limit; i-- {
 		m := place.members[i]
 		if place.isSelf(m.id) {
@@ -68,7 +74,7 @@ func (c *Client) EarlierVolumes(ctx context.Context, workID string, limit int) (
 		}
 		v, found, ok := c.workDetail(ctx, m.id)
 		if !ok {
-			return nil, false
+			return nil, true, false
 		}
 		vol := Volume{WorkID: m.id, Position: m.position}
 		if found {
@@ -80,7 +86,7 @@ func (c *Client) EarlierVolumes(ctx context.Context, workID string, limit int) (
 			break
 		}
 	}
-	return vols, true
+	return vols, true, true
 }
 
 // positionSpan reads a listing position as the volumes it covers: a single

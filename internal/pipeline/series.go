@@ -126,20 +126,22 @@ func ownCarryover(pred *store.Book, why string) carryover {
 }
 
 // resolveCarryover decides where book's inherited context comes from. It walks
-// the work's reading series in the community metadata database backwards from the
-// book, nearest first, at most maxCarryoverVolumes: the first volume that is the
-// own predecessor's work gives OWN carryover (own notes win on the same work), the
-// first with community characters or recaps gives COMMUNITY carryover. Nearest,
-// because book 1 generated here, book 2 community-only and book 3 now must not
-// inherit book 1's end state and skip book 2.
+// the book's series (the work's community membership named book.Series, never
+// another series the work is also in) backwards from the book, nearest first, at
+// most maxCarryoverVolumes: the first volume that is the own predecessor's work
+// gives OWN carryover (own notes win on the same work), the first with community
+// characters or recaps gives COMMUNITY carryover. Nearest, because book 1
+// generated here, book 2 community-only and book 3 now must not inherit book 1's
+// end state and skip book 2.
 //
 // Every way the community can't help falls back to today's behaviour (the own
 // predecessor, else a series opener) with a note saying why: no series, no work
 // id, metadata off, the service unreachable (after metaops.CarryoverBudget), the
-// work not in its listing, or no volume with sidecars within reach. An own
-// predecessor with no work id, or one no walked volume carries, is placed by
-// position instead: its SeriesPos against the listing's, own winning a tie or an
-// unparseable one. It never parks.
+// work in no community series of the book's series name, the work not in its
+// listing, or no volume with sidecars within reach. An own predecessor with no
+// work id, or one no walked volume carries, is placed by position instead: its
+// SeriesPos against the listing's, own winning a tie or an unparseable one. It
+// never parks.
 func (e *Executor) resolveCarryover(ctx context.Context, book store.Book) (carryover, error) {
 	pred, _, err := findSeriesPredecessor(ctx, e.db, book)
 	if err != nil {
@@ -157,9 +159,12 @@ func (e *Executor) resolveCarryover(ctx context.Context, book store.Book) (carry
 
 	ctx, cancel := context.WithTimeout(ctx, metaops.CarryoverBudget)
 	defer cancel()
-	vols, ok := e.meta.EarlierVolumes(ctx, workID, maxCarryoverVolumes)
-	if !ok {
+	vols, inSeries, ok := e.meta.EarlierVolumes(ctx, workID, book.Series, maxCarryoverVolumes)
+	switch {
+	case !ok:
 		return ownCarryover(pred, "the community metadata service is unreachable"), nil
+	case !inSeries:
+		return ownCarryover(pred, fmt.Sprintf("the community lists the work in no series named %q", book.Series)), nil
 	}
 	// The own predecessor's work under its live slug too (a merge may have
 	// retired the id it was matched under; the listing names the survivor), asked

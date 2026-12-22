@@ -1437,9 +1437,10 @@ internal/
             v2.8.0 21c, carryover from community recaps (series.go, carryover_sheet.go):
             the fact pass's inherited sheet no longer comes only from the own
             predecessor (findSeriesPredecessor, unchanged: spelling_research still reads
-            its prior-* files). resolveCarryover walks the work's reading series in
-            the metadata database (metaops.EarlierVolumes) nearest first, at most 6
-            volumes: the own predecessor's work (its live slug too) gives OWN
+            its prior-* files). resolveCarryover walks the work's membership named
+            book.Series in the metadata database (metaops.EarlierVolumes; a work in
+            Discworld and City Watch stored as City Watch walks City Watch) nearest
+            first, at most 6 volumes: the own predecessor's work (its live slug too) gives OWN
             carryover, else the first volume with community characters or recaps
             gives COMMUNITY carryover (nearest, so book 1 here + book 2 community-only
             + book 3 never inherits book 1's end state). An own predecessor with no
@@ -1448,7 +1449,8 @@ internal/
             fallback is today's behaviour (own, else
             opener) with a stage note: no series, no work id, metadata off, the
             service unreachable after metaops.CarryoverBudget (no park, owner
-            2026-12-22), the work not in its listing, nothing within 6.
+            2026-12-22), the work in no community series of book.Series' name, the
+            work not in its listing, nothing within 6.
             renderCommunityCarryover (pure) makes the sheet staged under the SAME
             name knowledge-inherited.md: SOURCE (CC BY-SA, no chapter notes), ROSTER
             (role order, <= 80, descriptions cut at ~400 bytes on a sentence),
@@ -2385,8 +2387,10 @@ internal/
             additively with what this Bridge has since contributed, and ONLY when the
             book's work_id agrees with the verdict's. (sidecars' folder-scan job
             manager, candidate overrides and library sightings were not imported.)
-            v2.8.0 21c (carryover.go): EarlierVolumes(work, limit) walks the work's
-            reading series backwards from it, nearest first, at most limit volumes,
+            v2.8.0 21c (carryover.go): EarlierVolumes(work, series, limit) walks the
+            work's membership named series (seriesNamed: match.NormalizeSeries, as
+            the import compares series names; readingSeries among several so named;
+            none is inSeries=false, nothing walked) backwards from it, nearest first, at most limit volumes,
             and stops after the first with community characters or recaps; the
             ones without are kept (HasSidecars false) so the pipeline can place its
             own predecessor among them. The spoiler bound is the position, not the
@@ -2398,8 +2402,9 @@ internal/
             is any read that failed (never
             cached); a disabled client, no series, a work the listing doesn't name
             or a first volume are a settled none. It and SeriesGlossary place the
-            work in its listing through one walk (findInSeries: the members, the
-            work's index under its asked or live id); the listing (seriesWorks)
+            work in its listing through one walk (placeIn: the members, the work's
+            index under its asked or live id; the glossary keeps readingSeries'
+            pick, findInSeries, as it has no book series to match); the listing (seriesWorks)
             now decodes each member's position.
             CarryoverSidecars(work) is an uncached full read of the one volume
             chosen (workPayload decodes role, description, typed recaps and

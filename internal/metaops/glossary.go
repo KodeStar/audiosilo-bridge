@@ -233,25 +233,36 @@ type seriesPlace struct {
 func (p seriesPlace) isSelf(id string) bool { return id == p.workID || id == p.self }
 
 // findInSeries places workID in its reading series (workDetail's readingSeries
-// choice), the walk SeriesGlossary and EarlierVolumes share. members is nil for a
-// work metaserve doesn't know or one with no series. ok=false is a failed read of
-// the work or its listing (never cached).
+// choice), SeriesGlossary's walk. members is nil for a work metaserve doesn't
+// know or one with no series. ok=false is a failed read of the work or its
+// listing (never cached).
 func (c *Client) findInSeries(ctx context.Context, workID string) (seriesPlace, bool) {
+	return c.placeIn(ctx, workID, func(w workVal) *SeriesRef { return w.series })
+}
+
+// placeIn places workID in the series pick chooses out of its works/{id} detail
+// (nil: none), the walk findInSeries and EarlierVolumes share, with
+// findInSeries' answers.
+func (c *Client) placeIn(ctx context.Context, workID string, pick func(workVal) *SeriesRef) (seriesPlace, bool) {
 	work, found, ok := c.workDetail(ctx, workID)
 	if !ok {
 		return seriesPlace{}, false
 	}
 	place := seriesPlace{at: -1, workID: workID}
-	if !found || work.series == nil || work.series.ID == "" {
+	if !found {
 		return place, true
 	}
-	members, ok := c.seriesWorks(ctx, work.series.ID)
+	series := pick(work)
+	if series == nil || series.ID == "" {
+		return place, true
+	}
+	members, ok := c.seriesWorks(ctx, series.ID)
 	if !ok {
 		return seriesPlace{}, false
 	}
 	// The listing names the work by its live slug (a merge's survivor), so a
 	// retired workID is placed under the id works/{id} answered with.
-	place.name, place.members, place.self = work.series.Name, members, liveWorkID(workID, work.id)
+	place.name, place.members, place.self = series.Name, members, liveWorkID(workID, work.id)
 	place.at = slices.IndexFunc(members, func(m seriesMember) bool { return place.isSelf(m.id) })
 	return place, true
 }

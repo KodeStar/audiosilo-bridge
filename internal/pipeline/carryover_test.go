@@ -327,6 +327,32 @@ func TestResolveCarryover(t *testing.T) {
 			seriesBook(t, db, root, "1", "saga-1", true)
 			return seriesBook(t, db, root, "3", "saga-3", false)
 		}, wantOwn: "Saga 1", wantNote: "unreachable"},
+		{name: "the series name matched tolerantly", setup: func(t *testing.T, f *fakeMetaserve, _ *store.DB, _ string) store.Book {
+			f.add("saga-1", "Saga One", "1", communitySidecars)
+			f.add("saga-2", "Saga Two", "2", "")
+			return store.Book{ID: 9, Title: "Saga 2", Series: "The Saga Series", SeriesPos: "2", WorkID: "saga-2", WorkDir: t.TempDir()}
+		}, wantComm: "saga-1"},
+		{name: "stored in a series the work isn't in: own", setup: func(t *testing.T, f *fakeMetaserve, db *store.DB, root string) store.Book {
+			f.add("saga-1", "Saga One", "1", communitySidecars)
+			f.add("saga-2", "Saga Two", "2", communitySidecars)
+			facts := filepath.Join(root, spelling.FactsDir)
+			if err := os.MkdirAll(facts, 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(facts, knowledgeFinalName), []byte("ENDING\n"), 0o644); err != nil { //nolint:gosec // test artifact
+				t.Fatal(err)
+			}
+			if _, err := db.CreateBook(context.Background(), store.NewBook{SourcePath: filepath.Join(root, "t1.m4b"),
+				WorkDir: root, Title: "Tales 1", Series: "Tales", SeriesPos: "1"}); err != nil {
+				t.Fatal(err)
+			}
+			return store.Book{ID: 99, Title: "Tales 3", Series: "Tales", SeriesPos: "3", WorkID: "saga-3", WorkDir: t.TempDir()}
+		}, wantOwn: "Tales 1", wantNote: `in no series named "Tales"`},
+		{name: "stored in a series the work isn't in: opener", setup: func(t *testing.T, f *fakeMetaserve, _ *store.DB, _ string) store.Book {
+			f.add("saga-1", "Saga One", "1", communitySidecars)
+			f.add("saga-2", "Saga Two", "2", "")
+			return store.Book{ID: 9, Title: "Tales 2", Series: "Tales", SeriesPos: "2", WorkID: "saga-2", WorkDir: t.TempDir()}
+		}, wantNote: `none (the series opener) (the community lists the work in no series named "Tales")`},
 		{name: "service down: opener", setup: func(t *testing.T, f *fakeMetaserve, _ *store.DB, _ string) store.Book {
 			f.down.Store(true)
 			return store.Book{ID: 9, Title: "Saga 2", Series: "Saga", SeriesPos: "2", WorkID: "saga-2", WorkDir: t.TempDir()}
