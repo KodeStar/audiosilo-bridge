@@ -328,10 +328,21 @@ func slugify(s string) string {
 }
 
 // isSeriesOpener reports whether this book opens its series (so it must NOT carry a
-// chapter-0 "previously" recap). A seriesless book is trivially an opener; otherwise
-// it is an opener when no same-series predecessor exists. findSeriesPredecessor is
-// owned by series.go (shared with the spelling/fact-pass carryover discovery).
+// chapter-0 "previously" recap). A book whose fact pass inherited an earlier volume's
+// community recaps (the snapshot, series.go) is not: its notes were built on them,
+// and the snapshot, not the metadata service, says so, so a service outage after the
+// fact pass can't make it an opener. Otherwise a seriesless book is trivially an
+// opener, and a series book is one when no same-series predecessor exists.
+// findSeriesPredecessor is owned by series.go (shared with the spelling/fact-pass
+// carryover discovery).
 func (e *Executor) isSeriesOpener(ctx context.Context, book store.Book) (bool, error) {
+	snap, err := readCommunityCarryover(book.WorkDir)
+	if err != nil {
+		return false, err
+	}
+	if snap != nil {
+		return false, nil
+	}
 	if strings.TrimSpace(book.Series) == "" {
 		return true, nil
 	}

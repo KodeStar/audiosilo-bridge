@@ -349,6 +349,20 @@ func TestLockHoldersEndedPredecessorReleasesSeries(t *testing.T) {
 	}
 }
 
+// Bridge 21c: an earlier volume whose recaps exist only in the community database
+// is not in the store, so it holds nothing: book 2, the series' lowest book here,
+// holds the lock at once and its carryover stages run (they build on book 1's
+// community recaps). The lock is about books this Bridge runs, never the catalogue.
+func TestLockCommunityOnlyEarlierVolumeNeverBlocks(t *testing.T) {
+	books := []store.Book{bk(2, "S", "2", string(state.FactPass)), bk(3, "S", "3", string(state.SpellingResearch))}
+	if h := lockHolders(books); !h[2] || h[3] {
+		t.Fatalf("holders = %v, want book 2 (no book 1 in the store)", h)
+	}
+	if blocked := SeriesBlockers(books[:1]); len(blocked) != 0 {
+		t.Fatalf("a lone later volume is blocked: %v", blocked)
+	}
+}
+
 // The scheduler runs a later volume whose earlier one was cancelled before its
 // carryover was ready (a sidecars.generate job cancelled mid-run): before, the
 // cancelled book kept the lock and the later one waited at its first carryover

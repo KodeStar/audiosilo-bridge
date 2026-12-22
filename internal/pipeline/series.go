@@ -1,9 +1,19 @@
 package pipeline
 
 import (
+	"cmp"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
+	"github.com/kodestar/audiosilo-bridge/internal/metaops"
 	"github.com/kodestar/audiosilo-bridge/internal/state"
 	"github.com/kodestar/audiosilo-bridge/internal/store"
 )
@@ -53,4 +63,193 @@ func findSeriesPredecessor(ctx context.Context, db *store.DB, book store.Book) (
 		return nil, false, nil
 	}
 	return best, true, nil
+}
+
+// maxCarryoverVolumes is how far back resolveCarryover walks the series listing
+// for a volume with community recaps.
+const maxCarryoverVolumes = 6
+
+// communityCarryoverName is the fact pass's record of a carryover from community
+// recaps, under facts/. It is .json, never .md, so mdFilter never stages it into
+// the notes-only stages (the sheet in it is CC BY-SA text, not this book's notes),
+// and under facts/ so the transcript retention keeps it with the notes it shaped.
+const communityCarryoverName = "carryover-community.json"
+
+// communityCarryover is the snapshot of one carryover from an earlier volume's
+// community sidecars: decided once on a fresh fact pass, then read by a resumed
+// chunk, the assembly and isSeriesOpener, so the stages agree whatever the
+// metadata service does after.
+type communityCarryover struct {
+	WorkID    string    `json:"work_id"`
+	Title     string    `json:"title"`
+	Position  string    `json:"position"`
+	FetchedAt time.Time `json:"fetched_at"`
+	Sheet     string    `json:"sheet"`
+}
+
+// label names the volume for a stage note: `"Saga One" (book 1)`.
+func (c communityCarryover) label() string {
+	l := fmt.Sprintf("%q", cmp.Or(c.Title, c.WorkID))
+	if c.Position != "" {
+		l += " (book " + c.Position + ")"
+	}
+	return l
+}
+
+// carryover is where a later volume's inherited context comes from: an own
+// predecessor's notes (pred), an earlier volume's community recaps (community),
+// or neither (a series opener). note says which, and why when a fallback chose.
+type carryover struct {
+	pred      *store.Book
+	community *communityCarryover
+	note      string
+}
+
+// none reports a series opener: nothing is inherited.
+func (c carryover) none() bool { return c.pred == nil && c.community == nil }
+
+// ownCarryover is today's carryover (the own predecessor, else none), noted with
+// why the community wasn't asked or used ("" for no reason).
+func ownCarryover(pred *store.Book, why string) carryover {
+	c := carryover{pred: pred}
+	switch {
+	case pred != nil:
+		c.note = fmt.Sprintf("carryover: own notes of %q", pred.Title)
+	default:
+		c.note = "carryover: none (the series opener)"
+	}
+	if why != "" {
+		c.note += " (" + why + ")"
+	}
+	return c
+}
+
+// resolveCarryover decides where book's inherited context comes from. It walks
+// the work's reading series in the community metadata database backwards from the
+// book, nearest first, at most maxCarryoverVolumes: the first volume that is the
+// own predecessor's work gives OWN carryover (own notes win on the same work), the
+// first with community characters or recaps gives COMMUNITY carryover. Nearest,
+// because book 1 generated here, book 2 community-only and book 3 now must not
+// inherit book 1's end state and skip book 2.
+//
+// Every way the community can't help falls back to today's behaviour (the own
+// predecessor, else a series opener) with a note saying why: no series, no work
+// id, metadata off, the service unreachable (after metaops.CarryoverBudget), the
+// work not in its listing, or no volume with sidecars within reach. An own
+// predecessor with no work id is placed by position instead: its SeriesPos
+// against the listing's, own winning a tie or an unparseable one. It never parks.
+func (e *Executor) resolveCarryover(ctx context.Context, book store.Book) (carryover, error) {
+	pred, hasOwn, err := findSeriesPredecessor(ctx, e.db, book)
+	if err != nil {
+		return carryover{}, err
+	}
+	if !hasOwn {
+		pred = nil
+	}
+	workID := strings.TrimSpace(book.WorkID)
+	switch {
+	case strings.TrimSpace(book.Series) == "":
+		return carryover{}, nil // a standalone book: nothing to say
+	case e.meta == nil || !e.meta.Enabled():
+		return ownCarryover(pred, "the community metadata service is off"), nil
+	case workID == "":
+		return ownCarryover(pred, "the book has no community match"), nil
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, metaops.CarryoverBudget)
+	defer cancel()
+	vols, ok := e.meta.EarlierVolumes(ctx, workID, maxCarryoverVolumes)
+	if !ok {
+		return ownCarryover(pred, "the community metadata service is unreachable"), nil
+	}
+	// The own predecessor's work under its live slug too (a merge may have
+	// retired the id it was matched under; the listing names the survivor).
+	ownIDs := map[string]bool{}
+	if pred != nil {
+		if id := strings.TrimSpace(pred.WorkID); id != "" {
+			ownIDs[id] = true
+			if cov, cerr := e.meta.CoverageForWork(ctx, id); cerr == nil && cov.WorkID != "" {
+				ownIDs[cov.WorkID] = true
+			}
+		}
+	}
+	for _, v := range vols {
+		if pred != nil {
+			if len(ownIDs) > 0 && ownIDs[v.WorkID] {
+				return ownCarryover(pred, ""), nil
+			}
+			if len(ownIDs) == 0 && ownAtOrNearer(pred.SeriesPos, v.Position) {
+				return ownCarryover(pred, ""), nil
+			}
+		}
+		if !v.HasSidecars {
+			continue
+		}
+		sc, serr := e.meta.CarryoverSidecars(ctx, v.WorkID)
+		if serr != nil {
+			return ownCarryover(pred, fmt.Sprintf("couldn't read the community recaps of %q", cmp.Or(v.Title, v.WorkID))), nil
+		}
+		sheet := renderCommunityCarryover(sc, v.Position)
+		if sheet == "" {
+			continue
+		}
+		snap := &communityCarryover{WorkID: v.WorkID, Title: cmp.Or(sc.Title, v.Title), Position: v.Position,
+			FetchedAt: time.Now().UTC(), Sheet: sheet}
+		return carryover{community: snap, note: "carryover: community recaps of " + snap.label()}, nil
+	}
+	if pred != nil {
+		return ownCarryover(pred, ""), nil
+	}
+	return ownCarryover(nil, fmt.Sprintf("no earlier volume within %d has community recaps", maxCarryoverVolumes)), nil
+}
+
+// ownAtOrNearer reports whether an own predecessor at ownPos is at least as near
+// as a listed volume at volPos: own wins a tie and an unparseable position.
+func ownAtOrNearer(ownPos, volPos string) bool {
+	o, v := state.ParseSeriesPos(ownPos), state.ParseSeriesPos(volPos)
+	if o == state.ParseSeriesPos("") || v == state.ParseSeriesPos("") {
+		return true
+	}
+	return o >= v
+}
+
+// communityCarryoverPath is book's snapshot file.
+func communityCarryoverPath(workDir string) string {
+	return filepath.Join(factsDirPath(workDir), communityCarryoverName)
+}
+
+// readCommunityCarryover returns book's snapshot, nil when it has none.
+func readCommunityCarryover(workDir string) (*communityCarryover, error) {
+	raw, err := os.ReadFile(communityCarryoverPath(workDir)) //nolint:gosec // path derives from the book's work dir
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var c communityCarryover
+	if err := json.Unmarshal(raw, &c); err != nil {
+		return nil, fmt.Errorf("read %s: %w", communityCarryoverName, err)
+	}
+	if strings.TrimSpace(c.Sheet) == "" {
+		return nil, fmt.Errorf("read %s: no sheet", communityCarryoverName)
+	}
+	return &c, nil
+}
+
+// writeCommunityCarryover records snap as book's carryover, or removes a stale
+// one when snap is nil (a fresh fact pass that chose own notes or none).
+func writeCommunityCarryover(workDir string, snap *communityCarryover) error {
+	path := communityCarryoverPath(workDir)
+	if snap == nil {
+		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	raw, err := json.MarshalIndent(snap, "", "  ")
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomic(path, append(raw, '\n'), 0o644)
 }

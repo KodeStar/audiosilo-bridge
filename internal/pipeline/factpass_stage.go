@@ -36,7 +36,8 @@ func HoldsNotes(workDir string) bool {
 }
 
 // knowledgeInheritedName is the staged filename for the SERIES PREDECESSOR's
-// knowledge-final.md when it seeds a later book's opening chunk.
+// knowledge-final.md, or an earlier volume's community carryover sheet, when it
+// seeds a later book's chunks and assembly.
 const knowledgeInheritedName = "knowledge-inherited.md"
 
 // needsAudioReviewMarker is the fact-pass escape hatch: an unclear word affecting a
@@ -65,7 +66,10 @@ type factPassPromptData struct {
 	From         int
 	To           int
 	HasInherited bool
-	ChunkNote    string
+	// InheritedCommunity: the inherited sheet is an earlier volume's community
+	// cast and recap (renderCommunityCarryover), not its own notes.
+	InheritedCommunity bool
+	ChunkNote          string
 	// SpellingSheet is empty for an ebook, whose spellings are exact by
 	// construction, which drops the sheet's bullet and its ASR-trust rules.
 	SpellingSheet string
@@ -82,17 +86,19 @@ type factPassPromptData struct {
 // has completed. AssembleNote is the fact-pass ASSEMBLE edge note - the ONE renumbering
 // boundary, carrying the concrete file->spoken mapping when there is a leading exclusion.
 type factAssemblePromptData struct {
-	Title         string
-	HasInherited  bool
-	ChapterCount  int
-	AssembleNote  string
-	SpellingSheet string
-	IsEbook       bool
+	Title              string
+	HasInherited       bool
+	InheritedCommunity bool
+	ChapterCount       int
+	AssembleNote       string
+	SpellingSheet      string
+	IsEbook            bool
 }
 
 // factPass is the chunked, resumable fact-extraction pass. Chunks are independent:
 // each sees only its chapter range, its spoiler-bounded spelling sheet, and (for a
-// later series book) the predecessor's compact final knowledge. They can therefore
+// later series book) the inherited sheet: the predecessor's compact final knowledge
+// or an earlier volume's community carryover (factPassCarryover). They can therefore
 // run concurrently and write only chapter-attributed delta facts, instead of
 // repeatedly rewriting a growing cumulative sheet. Once every chunk exists, one
 // bounded assembly invocation writes knowledge-final.md from the notes only.
@@ -124,13 +130,12 @@ func (e *Executor) factPass(ctx context.Context, book store.Book, r scheduler.St
 	if r.Note != nil {
 		r.Note(fmt.Sprintf("fact pass over %s", countNoun(len(plan.Chunks), "chunk")))
 	}
-	pred, hasCarryover, err := findSeriesPredecessor(ctx, e.db, book)
-	if err != nil {
-		return scheduler.StageResult{}, fmt.Errorf("fact_pass: find series predecessor: %w", err)
-	}
-
 	totalChunks := len(plan.Chunks)
 	completed := countCompleteChunks(book.WorkDir, plan)
+	inherited, err := e.factPassCarryover(ctx, book, r, completed == 0 && !HoldsNotes(book.WorkDir))
+	if err != nil {
+		return scheduler.StageResult{}, fmt.Errorf("fact_pass: series carryover: %w", err)
+	}
 	if r.Progress != nil {
 		r.Progress(completed, totalChunks)
 	}
@@ -154,7 +159,7 @@ func (e *Executor) factPass(ctx context.Context, book store.Book, r scheduler.St
 		go func() {
 			defer wg.Done()
 			for idx := range jobs {
-				usage, chunkReview, chunkErr := e.factPassChunk(ctx, book, r, plan, idx, hasCarryover, pred, class)
+				usage, chunkReview, chunkErr := e.factPassChunk(ctx, book, r, plan, idx, inherited, class)
 				workerSeconds[workerID] += usage.Seconds
 				mu.Lock()
 				usageTotal.add(usage.Usage)
@@ -206,7 +211,7 @@ sendJobs:
 	// compact facts (never transcripts), runs once, and is resumable on re-entry.
 	assembledThisRun := false
 	if !HoldsNotes(book.WorkDir) {
-		usage, aerr := e.assembleFacts(ctx, book, r, plan, hasCarryover, pred, class)
+		usage, aerr := e.assembleFacts(ctx, book, r, plan, inherited, class)
 		usageTotal.add(usage.Usage)
 		usageTotal.Invocations += usage.Invocations
 		usageTotal.Seconds += usage.Seconds
@@ -246,7 +251,7 @@ sendJobs:
 // factPassChunk stages and runs one independent chunk. The staged dir contains ONLY
 // that range's corrected chapters, its spelling sheet, and optionally the previous
 // BOOK's compact final knowledge. It never receives a prior current-book chunk.
-func (e *Executor) factPassChunk(ctx context.Context, book store.Book, r scheduler.StageReport, plan chunkPlan, idx int, hasCarryover bool, pred *store.Book, class edgeClassification) (agentUsage, int, error) {
+func (e *Executor) factPassChunk(ctx context.Context, book store.Book, r scheduler.StageReport, plan chunkPlan, idx int, inherited carryover, class edgeClassification) (agentUsage, int, error) {
 	chunk := plan.Chunks[idx]
 
 	st, err := agent.New(book.WorkDir, fmt.Sprintf("%s-c%02d", state.FactPass, idx+1), e.stageAttempt(ctx, book, state.FactPass))
@@ -274,16 +279,8 @@ func (e *Executor) factPassChunk(ctx context.Context, book store.Book, r schedul
 
 	// The predecessor is safe context for every independent chunk. Current-book
 	// knowledge is deliberately absent so no chunk depends on another.
-	hasInherited := false
-	if hasCarryover && pred != nil {
-		src := filepath.Join(pred.WorkDir, factsDir, knowledgeFinalName)
-		if !fsutil.IsFile(src) {
-			return agentUsage{}, 0, fmt.Errorf("fact_pass: predecessor knowledge-final.md missing (%s)", src)
-		}
-		if err := st.CopyFile(src, knowledgeInheritedName); err != nil {
-			return agentUsage{}, 0, fmt.Errorf("fact_pass: stage inherited knowledge sheet: %w", err)
-		}
-		hasInherited = true
+	if err := stageInherited(st, inherited); err != nil {
+		return agentUsage{}, 0, fmt.Errorf("fact_pass: stage inherited knowledge sheet: %w", err)
 	}
 
 	// The chunk's chapters ONLY - the load-bearing spoiler-scope invariant. The
@@ -314,14 +311,15 @@ func (e *Executor) factPassChunk(ctx context.Context, book store.Book, r schedul
 	}
 
 	data := factPassPromptData{
-		Title:         book.Title,
-		From:          chunk.From,
-		To:            chunk.To,
-		HasInherited:  hasInherited,
-		ChunkNote:     class.ChunkNote,
-		IsEbook:       isEbook,
-		TextDir:       textDir,
-		SpellingSheet: sheet,
+		Title:              book.Title,
+		From:               chunk.From,
+		To:                 chunk.To,
+		HasInherited:       !inherited.none(),
+		InheritedCommunity: inherited.community != nil,
+		ChunkNote:          class.ChunkNote,
+		IsEbook:            isEbook,
+		TextDir:            textDir,
+		SpellingSheet:      sheet,
 	}
 	// Capture the NEEDS AUDIO REVIEW count from the successful attempt's facts file so
 	// no whole-dir re-read is needed for the metric.
@@ -372,7 +370,7 @@ func validateFactPassChunk(outDir string, from, to int) (int, error) {
 
 // assembleFacts builds one compact book-level knowledge sheet after all independent
 // chunk facts have been harvested. This is the only current-book aggregation call.
-func (e *Executor) assembleFacts(ctx context.Context, book store.Book, r scheduler.StageReport, plan chunkPlan, hasCarryover bool, pred *store.Book, class edgeClassification) (agentUsage, error) {
+func (e *Executor) assembleFacts(ctx context.Context, book store.Book, r scheduler.StageReport, plan chunkPlan, inherited carryover, class edgeClassification) (agentUsage, error) {
 	st, err := agent.New(book.WorkDir, string(state.FactPass)+"-assemble", e.stageAttempt(ctx, book, state.FactPass))
 	if err != nil {
 		return agentUsage{}, err
@@ -390,15 +388,8 @@ func (e *Executor) assembleFacts(ctx context.Context, book store.Book, r schedul
 			return agentUsage{}, fmt.Errorf("fact_pass: stage final spelling sheet for assembly: %w", err)
 		}
 	}
-	hasInherited := hasCarryover && pred != nil
-	if hasInherited {
-		src := filepath.Join(pred.WorkDir, factsDir, knowledgeFinalName)
-		if !fsutil.IsFile(src) {
-			return agentUsage{}, fmt.Errorf("fact_pass: predecessor knowledge-final.md missing (%s)", src)
-		}
-		if err := st.CopyFile(src, knowledgeInheritedName); err != nil {
-			return agentUsage{}, fmt.Errorf("fact_pass: stage inherited knowledge for assembly: %w", err)
-		}
+	if err := stageInherited(st, inherited); err != nil {
+		return agentUsage{}, fmt.Errorf("fact_pass: stage inherited knowledge for assembly: %w", err)
 	}
 	validate := func(_ agent.Result, s *agent.Staging) error {
 		data, rerr := readNonEmptyFile(filepath.Join(s.OutDir(), knowledgeFinalName))
@@ -408,7 +399,8 @@ func (e *Executor) assembleFacts(ctx context.Context, book store.Book, r schedul
 		return requireSections(string(data), knowledgeFinalName, "ROSTER", "REVEALS", "THREADS", "ENDING")
 	}
 	usage, err := e.runAgent(ctx, book, state.FactPass, r, st, "factpass_assemble.md", factAssemblePromptData{
-		Title: book.Title, HasInherited: hasInherited, ChapterCount: class.LogicalCount, AssembleNote: class.AssembleNote, SpellingSheet: finalSpellingSheet,
+		Title: book.Title, HasInherited: !inherited.none(), InheritedCommunity: inherited.community != nil,
+		ChapterCount: class.LogicalCount, AssembleNote: class.AssembleNote, SpellingSheet: finalSpellingSheet,
 		IsEbook: state.ParseKind(book.Kind) == state.KindEbook,
 	}, false, validate)
 	if err != nil {
@@ -544,4 +536,61 @@ func removeFactArtifacts(dir string) (bool, error) {
 		removed = true
 	}
 	return removed, nil
+}
+
+// factPassCarryover decides the fact pass's series carryover. A fresh pass (no
+// complete chunk, no knowledge sheet) decides it (resolveCarryover) and records a
+// community choice in the snapshot, removing a stale one otherwise; a resumed
+// pass reads the snapshot, never the metadata service, so every chunk and the
+// assembly inherit the same sheet, and without one it inherits the own
+// predecessor as before.
+func (e *Executor) factPassCarryover(ctx context.Context, book store.Book, r scheduler.StageReport, fresh bool) (carryover, error) {
+	note := func(c carryover) carryover {
+		if r.Note != nil && c.note != "" {
+			r.Note(c.note)
+		}
+		return c
+	}
+	if fresh {
+		c, err := e.resolveCarryover(ctx, book)
+		if err != nil {
+			return carryover{}, err
+		}
+		if err := writeCommunityCarryover(book.WorkDir, c.community); err != nil {
+			return carryover{}, err
+		}
+		return note(c), nil
+	}
+	snap, err := readCommunityCarryover(book.WorkDir)
+	if err != nil {
+		return carryover{}, err
+	}
+	if snap != nil {
+		return note(carryover{community: snap, note: "carryover: community recaps of " + snap.label() + " (as decided when the fact pass started)"}), nil
+	}
+	pred, ok, err := findSeriesPredecessor(ctx, e.db, book)
+	if err != nil {
+		return carryover{}, err
+	}
+	if !ok {
+		return carryover{}, nil
+	}
+	return note(ownCarryover(pred, "")), nil
+}
+
+// stageInherited stages the inherited sheet as knowledge-inherited.md: the own
+// predecessor's knowledge-final.md, or the community carryover's sheet. Nothing
+// for a series opener.
+func stageInherited(st *agent.Staging, c carryover) error {
+	switch {
+	case c.community != nil:
+		return st.WriteFile(knowledgeInheritedName, []byte(c.community.Sheet))
+	case c.pred != nil:
+		src := filepath.Join(c.pred.WorkDir, factsDir, knowledgeFinalName)
+		if !fsutil.IsFile(src) {
+			return fmt.Errorf("predecessor knowledge-final.md missing (%s)", src)
+		}
+		return st.CopyFile(src, knowledgeInheritedName)
+	}
+	return nil
 }

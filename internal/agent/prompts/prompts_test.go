@@ -1,6 +1,7 @@
 package prompts
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -140,14 +141,15 @@ func TestUnresolvedLedgerOverrideIsStatedByEveryPromptThatCanPublishAName(t *tes
 // asserts every load-bearing sentence appears in each.
 func TestFactPassBranchesShareTheSpoilerContract(t *testing.T) {
 	type data struct {
-		Title         string
-		From          int
-		To            int
-		HasInherited  bool
-		ChunkNote     string
-		SpellingSheet string
-		IsEbook       bool
-		TextDir       string
+		Title              string
+		From               int
+		To                 int
+		HasInherited       bool
+		InheritedCommunity bool
+		ChunkNote          string
+		SpellingSheet      string
+		IsEbook            bool
+		TextDir            string
 	}
 	audio, err := Render("factpass.md", data{
 		Title: "A Book", From: 5, To: 9,
@@ -211,6 +213,71 @@ func TestFactPassBranchesShareTheSpoilerContract(t *testing.T) {
 	}
 	if !strings.Contains(book, "ebook-text/") || strings.Contains(book, "transcripts-corrected/") {
 		t.Error("ebook branch names the wrong text directory")
+	}
+}
+
+// TestFactPassInheritedBranches: the inherited sheet's two sources (the own
+// predecessor's notes, an earlier volume's community record) render in both
+// prompts and both source kinds, the community one saying what the sheet lacks and
+// that its CC BY-SA text is never copied, and neither touching the shared rules.
+func TestFactPassInheritedBranches(t *testing.T) {
+	type chunk struct {
+		Title                            string
+		From, To                         int
+		HasInherited, InheritedCommunity bool
+		ChunkNote, SpellingSheet         string
+		IsEbook                          bool
+		TextDir                          string
+	}
+	type assemble struct {
+		Title                            string
+		HasInherited, InheritedCommunity bool
+		ChapterCount                     int
+		AssembleNote, SpellingSheet      string
+		IsEbook                          bool
+	}
+	for _, ebook := range []bool{false, true} {
+		for _, community := range []bool{false, true} {
+			name := fmt.Sprintf("ebook=%v community=%v", ebook, community)
+			c, err := Render("factpass.md", chunk{Title: "A Book", From: 5, To: 9, HasInherited: true, InheritedCommunity: community,
+				IsEbook: ebook, TextDir: "ebook-text"})
+			if err != nil {
+				t.Fatalf("%s: render chunk: %v", name, err)
+			}
+			a, err := Render("factpass_assemble.md", assemble{Title: "A Book", HasInherited: true, InheritedCommunity: community,
+				ChapterCount: 9, IsEbook: ebook})
+			if err != nil {
+				t.Fatalf("%s: render assembly: %v", name, err)
+			}
+			for prompt, body := range map[string]string{"chunk": c, "assembly": a} {
+				if !strings.Contains(body, "`knowledge-inherited.md`") || !strings.Contains(strings.ToLower(body), "previous book") {
+					t.Errorf("%s %s: the inherited sheet is not described", name, prompt)
+				}
+				fromCommunity := strings.Contains(body, "community\n  metadata database") || strings.Contains(body, "from the community")
+				if fromCommunity != community {
+					t.Errorf("%s %s: community wording = %v", name, prompt, fromCommunity)
+				}
+				if community && (!strings.Contains(body, "CC BY-SA") || !strings.Contains(body, "no chapter notes")) {
+					t.Errorf("%s %s: the community branch lacks its limits or its own-words rule", name, prompt)
+				}
+				if strings.Contains(body, "\u2014") {
+					t.Errorf("%s %s: an em dash", name, prompt)
+				}
+			}
+			for _, want := range []string{"out/facts-ch5-9.md", "Read no chapter beyond 9", "Write every fact in fresh, concise words"} {
+				if !strings.Contains(c, want) {
+					t.Errorf("%s: chunk lost the shared rule %q", name, want)
+				}
+			}
+		}
+	}
+	// No sheet: neither branch.
+	c, err := Render("factpass.md", chunk{Title: "A Book", From: 1, To: 2, TextDir: "ebook-text", IsEbook: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(c, "knowledge-inherited.md") {
+		t.Error("an opener's chunk prompt names an inherited sheet")
 	}
 }
 

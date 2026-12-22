@@ -340,7 +340,7 @@ type Client struct {
 	searchVerd *ttlCache[string, searchVal]          // key: normalized title|author
 	searchFeed *ttlCache[string, []WorkSearchResult] // key: "<limit>:<query>"
 	glossaries *ttlCache[string, Glossary]           // key: work id (see glossary.go)
-	seriesFeed *ttlCache[string, []string]           // key: series id -> member work ids
+	seriesFeed *ttlCache[string, []seriesMember]     // key: series id -> its members (glossary.go)
 }
 
 // ErrDisabled is returned by the search/manual-match paths when the client has no
@@ -363,7 +363,7 @@ func NewClient(baseURL string) *Client {
 		searchVerd: newTTLCacheCap[string, searchVal](time.Now, coverageTTL, verdictCacheCap),
 		searchFeed: newTTLCache[string, []WorkSearchResult](time.Now, searchProxyTTL),
 		glossaries: newTTLCache[string, Glossary](time.Now, coverageTTL),
-		seriesFeed: newTTLCache[string, []string](time.Now, coverageTTL),
+		seriesFeed: newTTLCache[string, []seriesMember](time.Now, coverageTTL),
 	}
 }
 
@@ -619,11 +619,25 @@ type workPayload struct {
 	// Characters carries the names too, not just presence: SeriesGlossary needs
 	// them, and decoding them here keeps one cache entry per work (a sibling of
 	// the book being processed is usually already warm from the coverage path).
+	// Role and description are read only by CarryoverSidecars (carryover.go),
+	// which never caches them: workDetail keeps names and presence alone.
 	Characters []struct {
-		Name    string   `json:"name"`
-		Aliases []string `json:"aliases"`
+		Name        string   `json:"name"`
+		Aliases     []string `json:"aliases"`
+		Role        string   `json:"role"`
+		Description string   `json:"description"`
 	} `json:"characters"`
-	Recaps     []json.RawMessage `json:"recaps"`
+	Recaps []struct {
+		Through struct {
+			Chapter int `json:"chapter"`
+		} `json:"through"`
+		Scope string `json:"scope"`
+		Text  string `json:"text"`
+	} `json:"recaps"`
+	RecapSummary *struct {
+		InShort string `json:"in_short"`
+		Ending  string `json:"ending"`
+	} `json:"recap_summary"`
 	Recordings []struct {
 		ID        string `json:"id"`
 		Narrators []struct {

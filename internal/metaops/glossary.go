@@ -107,10 +107,11 @@ func (c *Client) SeriesGlossary(ctx context.Context, workID string) (Glossary, e
 		return Glossary{}, nil
 	}
 
-	siblings, ok := c.seriesWorks(ctx, work.series.ID)
+	members, ok := c.seriesWorks(ctx, work.series.ID)
 	if !ok {
 		return Glossary{}, nil
 	}
+	siblings := memberIDs(members)
 
 	// work.series is readingSeries' choice, so the cut is taken in the order the
 	// book is read in.
@@ -187,15 +188,23 @@ func (c *Client) SeriesGlossary(ctx context.Context, workID string) (Glossary, e
 	return g, nil
 }
 
-// seriesWorks fetches a series' member work ids in series order. ok=false is a
-// transport failure or a clean 404.
-func (c *Client) seriesWorks(ctx context.Context, seriesID string) ([]string, bool) {
+// seriesMember is one entry of a series listing: the member's work id and its
+// position as metaserve states it ("2", "2.5", "1-3"; "" when none).
+type seriesMember struct {
+	id       string
+	position string
+}
+
+// seriesWorks fetches a series' members in series order. ok=false is a transport
+// failure or a clean 404.
+func (c *Client) seriesWorks(ctx context.Context, seriesID string) ([]seriesMember, bool) {
 	if cached, hit := c.seriesFeed.get(seriesID); hit {
 		return cached, true
 	}
 	var res struct {
 		Works []struct {
-			Work *struct {
+			Position string `json:"position"`
+			Work     *struct {
 				ID string `json:"id"`
 			} `json:"work"`
 		} `json:"works"`
@@ -204,14 +213,23 @@ func (c *Client) seriesWorks(ctx context.Context, seriesID string) ([]string, bo
 	if !ok || !found {
 		return nil, false
 	}
-	ids := make([]string, 0, len(res.Works))
+	members := make([]seriesMember, 0, len(res.Works))
 	for _, e := range res.Works {
 		if e.Work != nil && e.Work.ID != "" {
-			ids = append(ids, e.Work.ID)
+			members = append(members, seriesMember{id: e.Work.ID, position: strings.TrimSpace(e.Position)})
 		}
 	}
-	c.seriesFeed.put(seriesID, ids)
-	return ids, true
+	c.seriesFeed.put(seriesID, members)
+	return members, true
+}
+
+// memberIDs are a listing's work ids, in its order.
+func memberIDs(members []seriesMember) []string {
+	ids := make([]string, len(members))
+	for i, m := range members {
+		ids[i] = m.id
+	}
+	return ids
 }
 
 // workCharacterNames returns one work's usable character names and aliases. It
