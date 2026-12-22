@@ -107,7 +107,7 @@ func (c *Client) SeriesGlossary(ctx context.Context, workID string) (Glossary, e
 		return Glossary{}, nil
 	}
 
-	// work.series is readingSeries' choice, so the cut is taken in the order the
+	// findInSeries walks readingSeries' choice, so the cut is taken in the order the
 	// book is read in.
 	//
 	// Only volumes EARLIER in the series are consulted. A later volume's canonical
@@ -218,7 +218,7 @@ func (c *Client) seriesWorks(ctx context.Context, seriesID string) ([]seriesMemb
 	return members, true
 }
 
-// seriesPlace is a work's place in its reading series' listing, as findInSeries
+// seriesPlace is a work's place in a series listing, as locate
 // finds it: the series name, its members in reading order, the work's index
 // among them (-1 when the listing doesn't name it), and the ids it goes by.
 type seriesPlace struct {
@@ -232,27 +232,26 @@ type seriesPlace struct {
 // isSelf reports whether a listed id is the work itself (under either id).
 func (p seriesPlace) isSelf(id string) bool { return id == p.workID || id == p.self }
 
-// findInSeries places workID in its reading series (workDetail's readingSeries
-// choice), SeriesGlossary's walk. members is nil for a work metaserve doesn't
+// findInSeries places workID in its reading series (readingSeries' choice of its
+// memberships), SeriesGlossary's walk. members is nil for a work metaserve doesn't
 // know or one with no series. ok=false is a failed read of the work or its
 // listing (never cached).
 func (c *Client) findInSeries(ctx context.Context, workID string) (seriesPlace, bool) {
-	return c.placeIn(ctx, workID, func(w workVal) *SeriesRef { return w.series })
-}
-
-// placeIn places workID in the series pick chooses out of its works/{id} detail
-// (nil: none), the walk findInSeries and EarlierVolumes share, with
-// findInSeries' answers.
-func (c *Client) placeIn(ctx context.Context, workID string, pick func(workVal) *SeriesRef) (seriesPlace, bool) {
 	work, found, ok := c.workDetail(ctx, workID)
 	if !ok {
 		return seriesPlace{}, false
 	}
-	place := seriesPlace{at: -1, workID: workID}
 	if !found {
-		return place, true
+		return seriesPlace{at: -1, workID: workID}, true
 	}
-	series := pick(work)
+	return c.locate(ctx, workID, work, readingSeries(work.memberships))
+}
+
+// locate places workID (its works/{id} detail work) in series' listing, the
+// step findInSeries and EarlierVolumes share. A nil or id-less series is no
+// listing: members nil. ok=false is a failed read of the listing (never cached).
+func (c *Client) locate(ctx context.Context, workID string, work workVal, series *SeriesRef) (seriesPlace, bool) {
+	place := seriesPlace{at: -1, workID: workID}
 	if series == nil || series.ID == "" {
 		return place, true
 	}

@@ -265,12 +265,11 @@ type lookupVal struct {
 type workVal struct {
 	// id is the slug the API answered under: for a slug a merge RETIRED, meta's 301
 	// is followed and the body names the survivor.
-	id     string
-	title  string
-	series *SeriesRef
+	id    string
+	title string
 	// memberships are every series the work is listed in, as works/{id} sends
-	// them: series is readingSeries' pick of them, seriesNamed another (the one a
-	// book is stored under, for the carryover).
+	// them: readingSeries picks the one it is read in, seriesNamed the one a book
+	// is stored under (the carryover).
 	memberships []SeriesRef
 	recordings  []RecordingRef
 	// charNames are the work's character names and aliases, in sidecar order and
@@ -467,7 +466,7 @@ func (c *Client) CoverageForWork(ctx context.Context, workID string) (Coverage, 
 	}
 	return Coverage{
 		Available: true, Known: true, WorkID: liveWorkID(workID, v.id),
-		MatchedBy: "manual", WorkTitle: v.title, Series: cloneSeriesRef(v.series),
+		MatchedBy: "manual", WorkTitle: v.title, Series: readingSeries(v.memberships),
 		HasCharacters: v.hasChars, HasRecaps: v.hasRecap,
 		Recordings: cloneRecordingRefs(v.recordings),
 	}, nil
@@ -521,7 +520,7 @@ func (c *Client) workCoverage(ctx context.Context, workID, matchedBy, workTitle 
 	if v, found, ok := c.workDetail(ctx, workID); ok && found {
 		cov.HasCharacters = v.hasChars
 		cov.HasRecaps = v.hasRecap
-		cov.Series = cloneSeriesRef(v.series)
+		cov.Series = readingSeries(v.memberships)
 		cov.Recordings = cloneRecordingRefs(v.recordings)
 	}
 	return cov
@@ -709,8 +708,7 @@ func (c *Client) readWorkDetail(ctx context.Context, workID string) (workVal, er
 		return workVal{}, err
 	}
 	v := workVal{id: res.ID, title: res.Title, hasChars: len(res.Characters) > 0, hasRecap: len(res.Recaps) > 0}
-	v.series = readingSeries(res.Series)
-	v.memberships = slices.Clone(res.Series)
+	v.memberships = res.Series
 	for _, ch := range res.Characters {
 		v.charNames = append(v.charNames, ch.Name)
 		v.charNames = append(v.charNames, ch.Aliases...)
