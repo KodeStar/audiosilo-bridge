@@ -17,6 +17,9 @@ func bk(id int64, series, pos, st string) store.Book {
 	return store.Book{ID: id, Series: series, SeriesPos: pos, State: st}
 }
 
+// The lock is about books this Bridge runs, never the catalogue: an earlier
+// volume whose recaps exist only in the community database is not in the store,
+// so the lowest book here holds it at once (Bridge 21c).
 func TestLockHoldersSeriesOrdering(t *testing.T) {
 	// Same series, positions 1 and 2, both mid-pipeline: only pos 1 holds.
 	books := []store.Book{
@@ -346,20 +349,6 @@ func TestLockHoldersEndedPredecessorReleasesSeries(t *testing.T) {
 		if blocked := SeriesBlockers(books); (len(blocked) == 1) != tc.holds {
 			t.Errorf("predecessor %s (%q): blockers = %v", tc.status, tc.err, blocked)
 		}
-	}
-}
-
-// Bridge 21c: an earlier volume whose recaps exist only in the community database
-// is not in the store, so it holds nothing: book 2, the series' lowest book here,
-// holds the lock at once and its carryover stages run (they build on book 1's
-// community recaps). The lock is about books this Bridge runs, never the catalogue.
-func TestLockCommunityOnlyEarlierVolumeNeverBlocks(t *testing.T) {
-	books := []store.Book{bk(2, "S", "2", string(state.FactPass)), bk(3, "S", "3", string(state.SpellingResearch))}
-	if h := lockHolders(books); !h[2] || h[3] {
-		t.Fatalf("holders = %v, want book 2 (no book 1 in the store)", h)
-	}
-	if blocked := SeriesBlockers(books[:1]); len(blocked) != 0 {
-		t.Fatalf("a lone later volume is blocked: %v", blocked)
 	}
 }
 

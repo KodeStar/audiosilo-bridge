@@ -139,12 +139,12 @@ func (f *setupServer) sent() (withSetup []bool, codes []int) {
 	return withSetup, append([]int(nil), f.codes...)
 }
 
-// internetSent reports each beat's internet_reachable as sent ("" for none).
-func (f *setupServer) internetSent() (got []string) {
+// fieldSent reports each beat's key as sent, raw JSON ("" for none).
+func (f *setupServer) fieldSent(key string) (got []string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for _, b := range f.beats {
-		got = append(got, string(b["internet_reachable"]))
+		got = append(got, string(b[key]))
 	}
 	return got
 }
@@ -742,7 +742,7 @@ func TestHeartbeatInternetReachable(t *testing.T) {
 			b.beat(ctx)
 			dial(true)
 			b.beat(ctx)
-			if got := f.internetSent(); !slices.Equal(got, tc.want) {
+			if got := f.fieldSent("internet_reachable"); !slices.Equal(got, tc.want) {
 				t.Fatalf("heartbeat connectivity = %v, want %v", got, tc.want)
 			}
 			if with, codes := f.sent(); !slices.Equal(with, tc.setup) {
@@ -839,7 +839,7 @@ func TestHeartbeatRefusedSetupKeepsInternetReachable(t *testing.T) {
 	drainKick(b)
 	b.beat(ctx)
 	with, codes := f.sent()
-	internet := f.internetSent()
+	internet := f.fieldSent("internet_reachable")
 	if !slices.Equal(with, []bool{false, true, false, false}) || !slices.Equal(internet, []string{"", "true", "true", "false"}) ||
 		!slices.Equal(codes, []int{200, 400, 200, 200}) {
 		t.Fatalf("setup %v, internet %v, codes %v", with, internet, codes)
@@ -865,7 +865,7 @@ func TestHeartbeatRefusedBothFieldsHoldsBoth(t *testing.T) {
 	b.beat(ctx) // both: 400, without setup: 400, without internet_reachable: 400, plain: taken
 	b.beat(ctx) // plain
 	with, codes := f.sent()
-	internet := f.internetSent()
+	internet := f.fieldSent("internet_reachable")
 	if !slices.Equal(with, []bool{false, true, false, true, false, false}) ||
 		!slices.Equal(internet, []string{"", "true", "true", "", "", ""}) ||
 		!slices.Equal(codes, []int{200, 400, 400, 400, 200, 200}) {
@@ -929,7 +929,7 @@ func TestHeartbeatRefusedForACoreFieldHoldsNothingOff(t *testing.T) {
 	}
 	b.beat(ctx)
 	with, codes := f.sent()
-	internet := f.internetSent()
+	internet := f.fieldSent("internet_reachable")
 	if !slices.Equal(with, []bool{false, true, false, true, false, false, false, true}) ||
 		!slices.Equal(internet, []string{"", "true", "true", "", "", "", "", "true"}) ||
 		!slices.Equal(codes, []int{200, 400, 400, 400, 400, 400, 200, 200}) {
@@ -1011,16 +1011,6 @@ func TestHeartbeatReadalongNarration(t *testing.T) {
 	})
 }
 
-// flagsSent reports each beat's flags list as sent ("" for none).
-func (f *setupServer) flagsSent() (got []string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	for _, b := range f.beats {
-		got = append(got, string(b["flags"]))
-	}
-	return got
-}
-
 // 21c: the flags list (carryover_community) goes only to a server whose reply
 // accepts it, only while the metadata client is on, and one refused is held off
 // for the hour on its own while the setup block still goes.
@@ -1031,7 +1021,7 @@ func TestHeartbeatFlags(t *testing.T) {
 		b, ctx := pairedBridge(t, f)
 		b.beat(ctx)
 		b.beat(ctx)
-		if got := f.flagsSent(); !slices.Equal(got, []string{"", ""}) {
+		if got := f.fieldSent("flags"); !slices.Equal(got, []string{"", ""}) {
 			t.Fatalf("flags sent %v", got)
 		}
 	})
@@ -1043,14 +1033,14 @@ func TestHeartbeatFlags(t *testing.T) {
 			t.Fatal("no kick for the newly accepted flags")
 		}
 		b.beat(ctx)
-		if got := f.flagsSent(); !slices.Equal(got, []string{"", carry}) {
+		if got := f.fieldSent("flags"); !slices.Equal(got, []string{"", carry}) {
 			t.Fatalf("flags sent %v", got)
 		}
 		// A new pairing starts over.
 		b.linkChanged()
 		drainKick(b)
 		b.beat(ctx)
-		if got := f.flagsSent(); got[2] != "" {
+		if got := f.fieldSent("flags"); got[2] != "" {
 			t.Fatalf("the first beat after a re-pair sent %s", got[2])
 		}
 	})
@@ -1062,7 +1052,7 @@ func TestHeartbeatFlags(t *testing.T) {
 		b.cfg.Store(&cfg)
 		b.beat(ctx)
 		b.beat(ctx)
-		if got := f.flagsSent(); !slices.Equal(got, []string{"", ""}) {
+		if got := f.fieldSent("flags"); !slices.Equal(got, []string{"", ""}) {
 			t.Fatalf("flags sent %v with the metadata client off", got)
 		}
 	})
@@ -1074,7 +1064,7 @@ func TestHeartbeatFlags(t *testing.T) {
 		b.beat(ctx) // setup and flags: 400; without setup: 400; without flags: taken
 		b.beat(ctx)
 		with, codes := f.sent()
-		if got := f.flagsSent(); !slices.Equal(got, []string{"", carry, carry, "", ""}) ||
+		if got := f.fieldSent("flags"); !slices.Equal(got, []string{"", carry, carry, "", ""}) ||
 			!slices.Equal(with, []bool{false, true, false, true, true}) || !slices.Equal(codes, []int{200, 400, 400, 200, 200}) {
 			t.Fatalf("flags %v, setup %v, codes %v", got, with, codes)
 		}
