@@ -157,6 +157,11 @@ type Status struct {
 	// book with no ebook (Phase 3d; the server's GET /server lists it in
 	// bridge.features). Sent only once a reply accepts it, as the blocks above.
 	ReadalongNarration bool `json:"readalong_narration,omitempty"`
+	// Flags are this Bridge's optional abilities that need no block of their own
+	// (FlagCarryoverCommunity), one list so a later flag needs no negotiation of
+	// its own. Sent only once a reply accepts "flags" (AcceptFlags); a server
+	// keeps the flags it knows and ignores the rest.
+	Flags []string `json:"flags,omitempty"`
 }
 
 // Optional protocol features named in the heartbeat reply's accepts.
@@ -166,7 +171,15 @@ const (
 	AcceptClaimMinPriority  = "claim_min_priority"
 	// AcceptReadalongNarration names Status.ReadalongNarration (Phase 3d).
 	AcceptReadalongNarration = "readalong_narration"
+	// AcceptFlags names Status.Flags (v2.8.0, 21c).
+	AcceptFlags = "flags"
 )
+
+// FlagCarryoverCommunity is the heartbeat flag saying a later volume's generate
+// builds on an earlier volume's community recaps when this Bridge has no notes of
+// its own for it (the server's bridge.FeatureCarryoverCommunity). Sent while the
+// metadata client is on: without it there is no carryover from the community.
+const FlagCarryoverCommunity = "carryover_community"
 
 // Setup is the Bridge's setup checklist: what is done, what is left, whether it
 // can contribute to the community now and as which GitHub user.

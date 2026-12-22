@@ -492,6 +492,20 @@ func TestWithPairing(t *testing.T) {
 	}
 }
 
+// 21c's heartbeat flags: the list as the server reads it, and none at all on a
+// beat without flags (an older server refuses the unknown field).
+func TestHeartbeatFlagsContract(t *testing.T) {
+	t.Parallel()
+	f, c := newFake(t, http.StatusOK, `{"server_time":"x","libraries":[],"accepts":["flags"]}`)
+	reply, err := c.Heartbeat(context.Background(), Status{Version: "0.2.0", Flags: []string{FlagCarryoverCommunity}})
+	if err != nil || !reply.Accepting(AcceptFlags) || !strings.Contains(f.sent, `"flags":["carryover_community"]`) {
+		t.Fatalf("heartbeat sent %s, %v", f.sent, err)
+	}
+	if _, err := c.Heartbeat(context.Background(), Status{Version: "0.2.0", Flags: []string{}}); err != nil || strings.Contains(f.sent, "flags") {
+		t.Fatalf("a beat without flags sent %s, %v", f.sent, err)
+	}
+}
+
 // Phase 3d's contract JSON: the book facts' option, chapters and ebook source;
 // the rescan's narration_ebook; the heartbeat's readalong_narration; the held
 // transcripts' full replace.

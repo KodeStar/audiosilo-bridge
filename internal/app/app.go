@@ -159,6 +159,9 @@ type Bridge struct {
 	// acceptsNarration: the last reply listed "readalong_narration", so the
 	// heartbeat says this Bridge makes read-alongs from the narration (Phase 3d).
 	acceptsNarration bool
+	// acceptsFlags: the last reply listed "flags", so the heartbeat carries the
+	// flags list (heartbeatFlags).
+	acceptsFlags bool
 	// setupRefusedAt and internetRefusedAt: when the server last refused a beat
 	// for that optional field (dropOptional). Each stays off for
 	// statusRetryAfter after, on its own: a refused setup block never stops the
@@ -166,6 +169,7 @@ type Bridge struct {
 	setupRefusedAt     time.Time
 	internetRefusedAt  time.Time
 	narrationRefusedAt time.Time
+	flagsRefusedAt     time.Time
 	// libsFitAt is when the server last refused the heartbeat's library list
 	// for its size and took it cut to fit (link.FitLibraries): for
 	// statusRetryAfter after, beats send the cut list at once, then the whole
@@ -336,8 +340,8 @@ func (b *Bridge) linkChanged() {
 	b.mu.Lock()
 	b.beatGen++
 	b.lastBeat, b.beatErr = time.Time{}, ""
-	b.acceptsSetup, b.acceptsInternet, b.acceptsNarration = false, false, false
-	b.setupRefusedAt, b.internetRefusedAt, b.narrationRefusedAt = time.Time{}, time.Time{}, time.Time{}
+	b.acceptsSetup, b.acceptsInternet, b.acceptsNarration, b.acceptsFlags = false, false, false, false
+	b.setupRefusedAt, b.internetRefusedAt, b.narrationRefusedAt, b.flagsRefusedAt = time.Time{}, time.Time{}, time.Time{}, time.Time{}
 	b.libsFitAt, b.libsFitLogged = time.Time{}, false
 	b.libs.Forget()
 	b.mu.Unlock()
@@ -464,13 +468,14 @@ func (t *bgTasks) stop() {
 
 // optionalFields names the heartbeat's optional fields: each is sent only once
 // a reply accepts it (an older server refuses a field it doesn't know).
-type optionalFields struct{ setup, internet, narration bool }
+type optionalFields struct{ setup, internet, narration, flags bool }
 
-func (o optionalFields) any() bool { return o.setup || o.internet || o.narration }
+func (o optionalFields) any() bool { return o.setup || o.internet || o.narration || o.flags }
 
 // present are st's optional fields.
 func present(st link.Status) optionalFields {
-	return optionalFields{setup: st.Setup != nil, internet: st.InternetReachable != nil, narration: st.ReadalongNarration}
+	return optionalFields{setup: st.Setup != nil, internet: st.InternetReachable != nil, narration: st.ReadalongNarration,
+		flags: len(st.Flags) > 0}
 }
 
 // without is st with the fields drop names left out.
@@ -484,6 +489,9 @@ func (o optionalFields) without(st link.Status) link.Status {
 	if o.narration {
 		st.ReadalongNarration = false
 	}
+	if o.flags {
+		st.Flags = nil
+	}
 	return st
 }
 
@@ -491,7 +499,7 @@ func (o optionalFields) without(st link.Status) link.Status {
 // without the optional field it refused, and reports which it left out. The
 // server's 400 doesn't name the field (an unknown one, after a downgrade, is
 // a bare "invalid request"), so with more than one present each is left out
-// alone first, in order (setup, internet_reachable, readalong_narration), and
+// alone first, in order (setup, internet_reachable, readalong_narration, flags), and
 // only when none alone helps do all go. A failure other than a 400 before the
 // plain beat says nothing about the fields: none is reported refused, and the
 // next beat sends them all again. The plain beat's failure, of any kind, still
@@ -509,6 +517,9 @@ func dropOptional(ctx context.Context, cl *link.Client, st link.Status) (reply *
 	}
 	if all.narration {
 		singles = append(singles, optionalFields{narration: true})
+	}
+	if all.flags {
+		singles = append(singles, optionalFields{flags: true})
 	}
 	var tries []optionalFields
 	if len(singles) > 1 {
@@ -546,6 +557,19 @@ func (b *Bridge) refuseOptional(refused optionalFields) {
 	if refused.narration {
 		b.narrationRefusedAt = now
 	}
+	if refused.flags {
+		b.flagsRefusedAt = now
+	}
+}
+
+// heartbeatFlags are the flags this Bridge sends (link.Status.Flags) under cfg:
+// carryover_community while the metadata client has a service to ask.
+func heartbeatFlags(cfg config.Config) []string {
+	var flags []string
+	if strings.TrimSpace(cfg.Metadata.BaseURL) != "" {
+		flags = append(flags, link.FlagCarryoverCommunity)
+	}
+	return flags
 }
 
 // heartbeatLoop reports every HeartbeatEvery, and at once when kicked.
@@ -582,7 +606,7 @@ func (b *Bridge) beat(ctx context.Context) {
 	// the agent container takes the group's file again (bridge#79).
 	b.box.Probe(ctx)
 	b.mu.Lock()
-	gen, withSetup, withInternet, withNarration := b.beatGen, b.acceptsSetup, b.acceptsInternet, b.acceptsNarration
+	gen, withSetup, withInternet, withNarration, withFlags := b.beatGen, b.acceptsSetup, b.acceptsInternet, b.acceptsNarration, b.acceptsFlags
 	fitting := !b.libsFitAt.IsZero() && time.Since(b.libsFitAt) < statusRetryAfter
 	b.mu.Unlock()
 	cfg := b.config()
@@ -596,6 +620,9 @@ func (b *Bridge) beat(ctx context.Context) {
 		st.InternetReachable = b.internet.status(ctx)
 	}
 	st.ReadalongNarration = withNarration
+	if withFlags {
+		st.Flags = heartbeatFlags(cfg)
+	}
 	whole, cut := len(st.Libraries), 0
 	if fitting {
 		st, cut = link.FitLibraries(st, link.LegacyStatusBytes, link.LegacyStatusLibraries)
@@ -657,8 +684,10 @@ func (b *Bridge) beat(ctx context.Context) {
 		b.acceptsSetup = time.Since(b.setupRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptSetup)
 		b.acceptsInternet = time.Since(b.internetRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptInternetReachable)
 		b.acceptsNarration = time.Since(b.narrationRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptReadalongNarration)
+		b.acceptsFlags = time.Since(b.flagsRefusedAt) >= statusRetryAfter && reply.Accepting(link.AcceptFlags)
 		narrationNow, narrationOn = b.acceptsNarration && !withNarration, b.acceptsNarration
-		kick = b.acceptsSetup && !withSetup || b.acceptsInternet && !withInternet || narrationNow
+		kick = b.acceptsSetup && !withSetup || b.acceptsInternet && !withInternet || narrationNow ||
+			b.acceptsFlags && !withFlags && len(heartbeatFlags(cfg)) > 0
 	} else {
 		b.beatErr = err.Error()
 		// When dropOptional's plain beat failed too (a bad core field, a
@@ -669,11 +698,13 @@ func (b *Bridge) beat(ctx context.Context) {
 		b.acceptsSetup = b.acceptsSetup && !refused.setup
 		b.acceptsInternet = b.acceptsInternet && !refused.internet
 		b.acceptsNarration = b.acceptsNarration && !refused.narration
+		b.acceptsFlags = b.acceptsFlags && !refused.flags
 	}
 	b.mu.Unlock()
 	if dropped {
 		b.log.Warn("bridge: the server refused an optional heartbeat field; sending beats without it",
-			"setup", refused.setup, "internet_reachable", refused.internet, "readalong_narration", refused.narration, "err", refusal)
+			"setup", refused.setup, "internet_reachable", refused.internet, "readalong_narration", refused.narration,
+			"flags", refused.flags, "err", refusal)
 	}
 	if logFit {
 		b.log.Warn("bridge: the server refused the heartbeat's library list for its size; sending the mappings that fit until it takes them all",
