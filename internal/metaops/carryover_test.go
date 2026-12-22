@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"testing"
 )
 
@@ -118,6 +119,53 @@ func TestEarlierVolumesWalksTheReadingOrder(t *testing.T) {
 	vols, ok := c.EarlierVolumes(context.Background(), "saga-5", 6)
 	if !ok || !equalIDs(vols, "saga-4") {
 		t.Fatalf("vols = %v ok %v, want the primary order's book 4", volumeIDs(vols), ok)
+	}
+}
+
+// The spoiler bound: metaserve sorts a listing by each position's numeric start,
+// so an omnibus reaching the work, a same-position copy of it and a member with no
+// numeric position (sorted first) all come before it. None is ever read; the walk
+// goes past them to the volumes that end before the work starts.
+func TestEarlierVolumesSkipsMembersThatReachTheWork(t *testing.T) {
+	s := saga()
+	s.work["guide"] = workRow{title: "Saga Companion", seriesName: "Saga", seriesPos: "x", c: true, r: true}
+	s.work["omnibus"] = workRow{title: "Saga 1-6", seriesName: "Saga", seriesPos: "1-6", c: true, r: true}
+	s.work["saga-5b"] = workRow{title: "Saga Five (another edition)", seriesName: "Saga", seriesPos: "5", c: true, r: true}
+	s.work["saga-4"] = workRow{title: "Saga Four", seriesName: "Saga", seriesPos: "4"}
+	s.seriesWorks["s"] = []string{"guide", "saga-1", "omnibus", "saga-2", "saga-3", "saga-4", "saga-5b", "saga-5"}
+	var mu sync.Mutex
+	read := map[string]bool{}
+	s.onWorks = func(id string) {
+		mu.Lock()
+		read[id] = true
+		mu.Unlock()
+	}
+	c, _ := newMeta(t, s)
+	vols, ok := c.EarlierVolumes(context.Background(), "saga-5", 6)
+	if !ok || !equalIDs(vols, "saga-4", "saga-3", "saga-2", "saga-1") {
+		t.Fatalf("vols = %v ok %v, want saga-4 back to saga-1 and nothing that reaches book 5", volumeIDs(vols), ok)
+	}
+	mu.Lock()
+	reached := read["omnibus"] || read["saga-5b"] || read["guide"]
+	mu.Unlock()
+	if reached {
+		t.Fatalf("a member reaching the work was read: %v", read)
+	}
+	// A work whose own position has no number can't be placed: nothing earlier.
+	s.work["saga-5"] = workRow{title: "Saga Five", seriesName: "Saga", seriesPos: "x"}
+	c, _ = newMeta(t, s)
+	if vols, ok := c.EarlierVolumes(context.Background(), "saga-5", 6); !ok || len(vols) != 0 {
+		t.Fatalf("an unplaced work: vols = %v ok %v", volumeIDs(vols), ok)
+	}
+}
+
+func TestPositionSpan(t *testing.T) {
+	for pos, want := range map[string][3]float64{"3": {3, 3, 1}, " 2.5 ": {2.5, 2.5, 1}, "1-3.5": {1, 3.5, 1}, "0.5-4": {0.5, 4, 1},
+		"": {}, "x": {}, "3a": {}, "4-2": {}, "1-": {}, "-3": {}} {
+		start, end, ok := positionSpan(pos)
+		if ok != (want[2] == 1) || ok && (start != want[0] || end != want[1]) {
+			t.Errorf("positionSpan(%q) = %v, %v, %v; want %v", pos, start, end, ok, want)
+		}
 	}
 }
 

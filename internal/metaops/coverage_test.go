@@ -162,8 +162,14 @@ func (s *metaServer) handler() http.Handler {
 		parts := make([]string, 0, len(ids))
 		for _, wid := range ids {
 			// The listing states each member's position as its work row does
-			// (the one-ref form), else "1".
-			pos := cmp.Or(s.work[wid].seriesPos, "1")
+			// (the membership naming this series, else the one-ref form), else "1".
+			pos := s.work[wid].seriesPos
+			for _, m := range s.work[wid].memberships {
+				if m.ID == id {
+					pos = m.Position
+				}
+			}
+			pos = cmp.Or(pos, "1")
 			parts = append(parts, `{"position":"`+pos+`","work":{"id":"`+wid+`"}}`)
 		}
 		_, _ = w.Write([]byte(`{"id":"` + id + `","name":"S","works":[` + strings.Join(parts, ",") + `]}`))

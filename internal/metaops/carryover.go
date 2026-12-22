@@ -3,6 +3,8 @@ package metaops
 import (
 	"context"
 	"strings"
+
+	"github.com/kodestar/audiosilo-bridge/internal/source"
 )
 
 // CarryoverBudget bounds one carryover decision's reads (the listing walk and the
@@ -29,6 +31,13 @@ type Volume struct {
 // in the list (HasSidecars false), so a caller can place its own predecessor
 // among them.
 //
+// The listing order alone is no spoiler bound: metaserve sorts by a position's
+// numeric START, so an omnibus "1-6" comes right after book 1, a same-position
+// copy of the work can come before it, and a member with no numeric position
+// sorts first. Only a member whose whole span ENDS before the work's own
+// position starts is an earlier volume; every other one is passed over unread,
+// and a work whose own position has no numeric reading has nothing earlier.
+//
 // ok=false is a read that failed (a transport failure, a 5xx, a refusal, the
 // budget spent) on the work, its series or any walked volume: never cached, and
 // the caller falls back to what it does without community data. A disabled
@@ -44,11 +53,18 @@ func (c *Client) EarlierVolumes(ctx context.Context, workID string, limit int) (
 	if !ok || place.at < 0 {
 		return nil, ok
 	}
+	selfStart, _, placed := positionSpan(place.members[place.at].position)
+	if !placed {
+		return nil, true
+	}
 	var vols []Volume
 	for i := place.at - 1; i >= 0 && len(vols) < limit; i-- {
 		m := place.members[i]
 		if place.isSelf(m.id) {
 			continue // listed twice (a range position): never the work itself
+		}
+		if _, end, ok := positionSpan(m.position); !ok || end >= selfStart {
+			continue // a copy at the work's place, a range reaching it, or no number
 		}
 		v, found, ok := c.workDetail(ctx, m.id)
 		if !ok {
@@ -65,6 +81,24 @@ func (c *Client) EarlierVolumes(ctx context.Context, workID string, limit int) (
 		}
 	}
 	return vols, true
+}
+
+// positionSpan reads a listing position as the volumes it covers: a single
+// volume ("3", "2.5") starts and ends at its number, an omnibus range ("1-3.5")
+// runs from its first to its last. ok=false is a position with no such reading
+// ("", "x", "3a", a range that runs backwards).
+func positionSpan(pos string) (start, end float64, ok bool) {
+	first, last, isRange := strings.Cut(strings.TrimSpace(pos), "-")
+	if start, ok = source.ParsePosition(first); !ok {
+		return 0, 0, false
+	}
+	if !isRange {
+		return start, start, true
+	}
+	if end, ok = source.ParsePosition(last); !ok || end < start {
+		return 0, 0, false
+	}
+	return start, end, true
 }
 
 // VolumeSidecars are one work's community sidecars as a series carryover reads

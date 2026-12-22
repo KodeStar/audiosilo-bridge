@@ -2389,7 +2389,13 @@ internal/
             reading series backwards from it, nearest first, at most limit volumes,
             and stops after the first with community characters or recaps; the
             ones without are kept (HasSidecars false) so the pipeline can place its
-            own predecessor among them. ok=false is any read that failed (never
+            own predecessor among them. The spoiler bound is the position, not the
+            listing order (metaserve sorts by a position's numeric start): only a
+            member whose span ends before the work's own position starts is walked
+            (positionSpan: "3", "2.5", "1-3.5"), so an omnibus reaching the work, a
+            same-position copy and a member with no number are never read, and a
+            work with no numeric position of its own has nothing earlier. ok=false
+            is any read that failed (never
             cached); a disabled client, no series, a work the listing doesn't name
             or a first volume are a settled none. It and SeriesGlossary place the
             work in its listing through one walk (findInSeries: the members, the
