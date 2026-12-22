@@ -99,7 +99,13 @@ func serveMeta(t *testing.T, f *fakeMetaserve) *httptest.Server {
 // withFinal seeds its knowledge sheet (its own notes).
 func seriesBook(t *testing.T, db *store.DB, root, pos, workID string, withFinal bool) store.Book {
 	t.Helper()
-	work := filepath.Join(root, "work-"+pos)
+	return seriesBookIn(t, db, root, "Saga", pos, workID, withFinal)
+}
+
+// seriesBookIn is seriesBook in another series, titled "<series> <pos>".
+func seriesBookIn(t *testing.T, db *store.DB, root, series, pos, workID string, withFinal bool) store.Book {
+	t.Helper()
+	work := filepath.Join(root, "work-"+series+"-"+pos)
 	if err := os.MkdirAll(filepath.Join(work, spelling.FactsDir), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -109,8 +115,8 @@ func seriesBook(t *testing.T, db *store.DB, root, pos, workID string, withFinal 
 		}
 	}
 	b, err := db.CreateBook(context.Background(), store.NewBook{
-		SourcePath: filepath.Join(root, "saga-"+pos+".m4b"), WorkDir: work,
-		Title: "Saga " + pos, Series: "Saga", SeriesPos: pos, WorkID: workID,
+		SourcePath: filepath.Join(root, series+"-"+pos+".m4b"), WorkDir: work,
+		Title: series + " " + pos, Series: series, SeriesPos: pos, WorkID: workID,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -335,17 +341,7 @@ func TestResolveCarryover(t *testing.T) {
 		{name: "stored in a series the work isn't in: own", setup: func(t *testing.T, f *fakeMetaserve, db *store.DB, root string) store.Book {
 			f.add("saga-1", "Saga One", "1", communitySidecars)
 			f.add("saga-2", "Saga Two", "2", communitySidecars)
-			facts := filepath.Join(root, spelling.FactsDir)
-			if err := os.MkdirAll(facts, 0o750); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(facts, knowledgeFinalName), []byte("ENDING\n"), 0o644); err != nil { //nolint:gosec // test artifact
-				t.Fatal(err)
-			}
-			if _, err := db.CreateBook(context.Background(), store.NewBook{SourcePath: filepath.Join(root, "t1.m4b"),
-				WorkDir: root, Title: "Tales 1", Series: "Tales", SeriesPos: "1"}); err != nil {
-				t.Fatal(err)
-			}
+			seriesBookIn(t, db, root, "Tales", "1", "", true)
 			return store.Book{ID: 99, Title: "Tales 3", Series: "Tales", SeriesPos: "3", WorkID: "saga-3", WorkDir: t.TempDir()}
 		}, wantOwn: "Tales 1", wantNote: `in no series named "Tales"`},
 		{name: "stored in a series the work isn't in: opener", setup: func(t *testing.T, f *fakeMetaserve, _ *store.DB, _ string) store.Book {

@@ -48,7 +48,7 @@ func equalIDs(got []Volume, want ...string) bool {
 // The walk goes nearest first and stops at the first volume with sidecars.
 func TestEarlierVolumesNearestFirstStopsAtSidecars(t *testing.T) {
 	c, _ := newMeta(t, saga())
-	vols, _, ok := c.EarlierVolumes(context.Background(), "saga-5", "Saga", 6)
+	vols, _, ok := c.EarlierVolumes(context.Background(), "saga-5", "saga", 6)
 	if !ok || !equalIDs(vols, "saga-4") || !vols[0].HasSidecars || vols[0].Position != "4" || vols[0].Title != "Saga Four" {
 		t.Fatalf("vols = %+v ok %v, want only saga-4 with sidecars", vols, ok)
 	}
@@ -173,15 +173,6 @@ func TestEarlierVolumesNoMembershipOfTheBooksSeries(t *testing.T) {
 	}
 }
 
-// A single-series work walks as before when the stored name matches it.
-func TestEarlierVolumesSingleSeriesUnchanged(t *testing.T) {
-	c, _ := newMeta(t, saga())
-	vols, inSeries, ok := c.EarlierVolumes(context.Background(), "saga-5", "saga", 6)
-	if !ok || !inSeries || !equalIDs(vols, "saga-4") {
-		t.Fatalf("vols = %v inSeries %v ok %v, want saga-4", volumeIDs(vols), inSeries, ok)
-	}
-}
-
 // The spoiler bound: metaserve sorts a listing by each position's numeric start,
 // so an omnibus reaching the work, a same-position copy of it and a member with no
 // numeric position (sorted first) all come before it. None is ever read; the walk
@@ -229,14 +220,14 @@ func TestPositionSpan(t *testing.T) {
 	}
 }
 
-// Nothing earlier is a settled answer: a first volume, a work with no series, a
-// work its listing doesn't name, an unknown work, a disabled client.
+// Nothing earlier is a settled answer: a first volume, a work its listing doesn't
+// name, a disabled client (a work with no series and an unknown work:
+// TestEarlierVolumesNoMembershipOfTheBooksSeries).
 func TestEarlierVolumesNothingEarlier(t *testing.T) {
 	s := saga()
-	s.work["loner"] = workRow{title: "Loner", c: true}
 	s.work["stray"] = workRow{title: "Stray", seriesName: "Saga", seriesPos: "9"}
 	c, _ := newMeta(t, s)
-	for _, id := range []string{"saga-1", "loner", "stray", "missing", ""} {
+	for _, id := range []string{"saga-1", "stray", ""} {
 		if vols, _, ok := c.EarlierVolumes(context.Background(), id, "Saga", 6); !ok || len(vols) != 0 {
 			t.Errorf("%q: vols = %v ok %v, want none, ok", id, volumeIDs(vols), ok)
 		}
