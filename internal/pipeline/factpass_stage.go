@@ -561,21 +561,30 @@ func (e *Executor) factPassCarryover(ctx context.Context, book store.Book, r sch
 		}
 		return note(c), nil
 	}
+	c, err := e.recordedCarryover(ctx, book)
+	if err != nil {
+		return carryover{}, err
+	}
+	return note(c), nil
+}
+
+// recordedCarryover is the carryover a started fact pass inherits, never asking
+// the metadata service: the community snapshot it recorded, else the own
+// predecessor, else none. The resumed fact pass and isSeriesOpener both read it,
+// so a book's notes and its chapter-0 recap agree on what came before.
+func (e *Executor) recordedCarryover(ctx context.Context, book store.Book) (carryover, error) {
 	snap, err := readCommunityCarryover(book.WorkDir)
 	if err != nil {
 		return carryover{}, err
 	}
 	if snap != nil {
-		return note(carryover{community: snap, note: "carryover: community recaps of " + snap.label() + " (as decided when the fact pass started)"}), nil
+		return carryover{community: snap, note: "carryover: community recaps of " + snap.label() + " (as decided when the fact pass started)"}, nil
 	}
-	pred, ok, err := findSeriesPredecessor(ctx, e.db, book)
-	if err != nil {
+	pred, _, err := findSeriesPredecessor(ctx, e.db, book)
+	if err != nil || pred == nil {
 		return carryover{}, err
 	}
-	if !ok {
-		return carryover{}, nil
-	}
-	return note(ownCarryover(pred, "")), nil
+	return ownCarryover(pred, ""), nil
 }
 
 // stageInherited stages the inherited sheet as knowledge-inherited.md: the own

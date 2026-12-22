@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -139,12 +140,9 @@ func ownCarryover(pred *store.Book, why string) carryover {
 // predecessor with no work id is placed by position instead: its SeriesPos
 // against the listing's, own winning a tie or an unparseable one. It never parks.
 func (e *Executor) resolveCarryover(ctx context.Context, book store.Book) (carryover, error) {
-	pred, hasOwn, err := findSeriesPredecessor(ctx, e.db, book)
+	pred, _, err := findSeriesPredecessor(ctx, e.db, book)
 	if err != nil {
 		return carryover{}, err
-	}
-	if !hasOwn {
-		pred = nil
 	}
 	workID := strings.TrimSpace(book.WorkID)
 	switch {
@@ -163,24 +161,23 @@ func (e *Executor) resolveCarryover(ctx context.Context, book store.Book) (carry
 		return ownCarryover(pred, "the community metadata service is unreachable"), nil
 	}
 	// The own predecessor's work under its live slug too (a merge may have
-	// retired the id it was matched under; the listing names the survivor).
+	// retired the id it was matched under; the listing names the survivor), asked
+	// only when the listing walked doesn't name the matched id itself.
 	ownIDs := map[string]bool{}
 	if pred != nil {
 		if id := strings.TrimSpace(pred.WorkID); id != "" {
 			ownIDs[id] = true
-			if cov, cerr := e.meta.CoverageForWork(ctx, id); cerr == nil && cov.WorkID != "" {
-				ownIDs[cov.WorkID] = true
+			listed := slices.ContainsFunc(vols, func(v metaops.Volume) bool { return v.WorkID == id })
+			if !listed && len(vols) > 0 {
+				if cov, cerr := e.meta.CoverageForWork(ctx, id); cerr == nil && cov.WorkID != "" {
+					ownIDs[cov.WorkID] = true
+				}
 			}
 		}
 	}
 	for _, v := range vols {
-		if pred != nil {
-			if len(ownIDs) > 0 && ownIDs[v.WorkID] {
-				return ownCarryover(pred, ""), nil
-			}
-			if len(ownIDs) == 0 && ownAtOrNearer(pred.SeriesPos, v.Position) {
-				return ownCarryover(pred, ""), nil
-			}
+		if pred != nil && (ownIDs[v.WorkID] || len(ownIDs) == 0 && ownAtOrNearer(pred.SeriesPos, v.Position)) {
+			return ownCarryover(pred, ""), nil
 		}
 		if !v.HasSidecars {
 			continue
@@ -206,8 +203,9 @@ func (e *Executor) resolveCarryover(ctx context.Context, book store.Book) (carry
 // ownAtOrNearer reports whether an own predecessor at ownPos is at least as near
 // as a listed volume at volPos: own wins a tie and an unparseable position.
 func ownAtOrNearer(ownPos, volPos string) bool {
+	unknown := state.ParseSeriesPos("") // the key of an unparseable position
 	o, v := state.ParseSeriesPos(ownPos), state.ParseSeriesPos(volPos)
-	if o == state.ParseSeriesPos("") || v == state.ParseSeriesPos("") {
+	if o == unknown || v == unknown {
 		return true
 	}
 	return o >= v
