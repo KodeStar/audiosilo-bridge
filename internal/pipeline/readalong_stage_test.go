@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -229,6 +230,14 @@ func TestReadalongAligningStage(t *testing.T) {
 	if fileExists(hb.jobs[0].Audio) {
 		t.Fatal("the heal clip was kept")
 	}
+	// The clip is the window and HealClipPad of audio each side of it.
+	healRep, err := ReadReadalongReport(book.WorkDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := hb.jobs[0].Duration - healRep.HealSeconds; math.Abs(d-2*readalong.HealClipPad) > 0.06 {
+		t.Fatalf("a clip of %g s for a window of %g s", hb.jobs[0].Duration, healRep.HealSeconds)
+	}
 	raw, m, err := ReadalongMap(book.WorkDir)
 	if err != nil {
 		t.Fatal(err)
@@ -274,6 +283,58 @@ func TestReadalongAligningStage(t *testing.T) {
 	}
 	if fmt.Sprint(again.Sections) != fmt.Sprint(m.Sections) {
 		t.Fatal("a resumed stage wrote other spans")
+	}
+	// A raw kept before bridge#209 (a window's clip as long as itself, named
+	// f<file>_<start>_<end>) is never read for the wider clip: it is transcribed again.
+	heal := filepath.Join(book.WorkDir, readalong.HealPath)
+	raws, _ := filepath.Glob(filepath.Join(heal, "c*.json"))
+	if len(raws) != 1 {
+		t.Fatalf("heal raws %v", raws)
+	}
+	var file, from, to int64
+	if _, err := fmt.Sscanf(filepath.Base(raws[0]), "c%03d_%09d_%09d.json", &file, &from, &to); err != nil {
+		t.Fatal(err)
+	}
+	pad := int64(readalong.HealClipPad * 1000)
+	if err := os.Rename(raws[0], filepath.Join(heal, fmt.Sprintf("f%03d_%09d_%09d.json", file, from+pad, to-pad))); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(scheduler.SentinelPath(book.WorkDir, string(state.ReadalongAligning))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := exe.Execute(context.Background(), book, state.ReadalongAligning, scheduler.StageReport{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(hb.jobs) != 2 {
+		t.Fatalf("a raw under the old key was reused: %d jobs", len(hb.jobs))
+	}
+}
+
+// A heal clip's loop counts against its window where the two meet, and past the
+// window's end unless the clip heard the window through: one in the clip's pad alone
+// (its end filled with a phrase over and over) is never spliced in, but one a decode
+// jumped to may stand in for the window's last words.
+func TestLoopedIn(t *testing.T) {
+	w, clip := readalong.Window{File: 0, Start: 20, End: 30}, readalong.Window{File: 0, Start: 19, End: 31}
+	toEnd := []readalong.Word{{W: " he", Start: 1, End: 1.3}, {W: " said", Start: 10.2, End: 10.6}}
+	short := []readalong.Word{{W: " he", Start: 1, End: 1.3}, {W: " said", Start: 5, End: 5.4}}
+	for _, tc := range []struct {
+		name  string
+		spans [][2]float64
+		words []readalong.Word
+		want  bool
+	}{
+		{"no loop", nil, toEnd, false},
+		{"inside the window", [][2]float64{{3, 6}}, toEnd, true},
+		{"over the window's end", [][2]float64{{10.5, 11.8}}, toEnd, true},
+		{"over the window's start", [][2]float64{{0.2, 1.3}}, toEnd, true},
+		{"in the end's pad, the window heard to its end", [][2]float64{{11.2, 12}}, toEnd, false},
+		{"in the end's pad, the window's end not heard", [][2]float64{{11.2, 12}}, short, true},
+		{"in the start's pad only", [][2]float64{{0, 0.9}}, short, false},
+	} {
+		if got := loopedIn(tc.spans, tc.words, w, clip); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

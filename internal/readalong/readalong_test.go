@@ -381,8 +381,9 @@ func TestBookWordsSplicesPatches(t *testing.T) {
 	}
 }
 
-// A word a patch's end cuts in two loses its rest as well: past the patch it would be
-// joined to the patch's last word. Only a piece that goes on with a dropped one goes.
+// A word whose middle is inside a window goes with it, all its pieces: past the patch
+// the rest would be joined to the patch's last word. Only a piece that goes on with a
+// dropped one goes.
 func TestBookWordsDropsTheRestOfACutWord(t *testing.T) {
 	tl, err := Compose(StyleFiles, []ManifestChapter{{Chapter: 1, FilePath: "a"}}, []AudioFile{{"a", 60}})
 	if err != nil {
@@ -596,6 +597,75 @@ func TestHealWindowsJoinChaptersOfOneFile(t *testing.T) {
 	want := []ClipPart{{Chapter: 1, From: 40, To: 50}, {Chapter: 2, From: 0, To: 10}}
 	if !slices.Equal(parts, want) {
 		t.Fatalf("parts %+v", parts)
+	}
+}
+
+// A heal's clip is HealClipPad wider than its window each side, across the chapters of
+// its file but never past the audio they hold.
+func TestHealClip(t *testing.T) {
+	tl, err := Compose(StyleMarkers, []ManifestChapter{{Chapter: 1, Start: 0}, {Chapter: 2, Start: 50}}, []AudioFile{{"a", 100}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := Compose(StyleFiles, []ManifestChapter{{Chapter: 1, FilePath: "a"}}, []AudioFile{{"a", 30}, {"b", 30}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := HealClipPad
+	for _, tc := range []struct {
+		name string
+		w    Window
+		want Window
+	}{
+		{"inside a chapter", Window{File: 0, Start: 20, End: 30}, Window{File: 0, Start: 20 - p, End: 30 + p}},
+		{"at a chapter's edge, into the next", Window{File: 0, Start: 45, End: 50}, Window{File: 0, Start: 45 - p, End: 50 + p}},
+		{"at the file's start", Window{File: 0, Start: 0, End: 5}, Window{File: 0, Start: 0, End: 5 + p}},
+		{"just after the file's start", Window{File: 0, Start: p / 2, End: 5}, Window{File: 0, Start: 0, End: 5 + p}},
+		{"at the file's end", Window{File: 0, Start: 90, End: 100}, Window{File: 0, Start: 90 - p, End: 100}},
+	} {
+		if got := tl.HealClip(tc.w); got != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		w    Window
+		want Window
+	}{
+		{"a file of its own", Window{File: 0, Start: p / 4, End: 30 - p/4}, Window{File: 0, Start: 0, End: 30}},
+		{"a file with no chapter", Window{File: 1, Start: 1, End: 2}, Window{File: 1, Start: 1, End: 2}},
+	} {
+		if got := files.HealClip(tc.w); got != tc.want {
+			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
+		}
+	}
+	// The clip is cut across the chapters it reaches.
+	if parts := tl.Parts(tl.HealClip(Window{File: 0, Start: 45, End: 50})); len(parts) != 2 || parts[1].Chapter != 2 || parts[1].To != p {
+		t.Errorf("parts %+v", parts)
+	}
+}
+
+// A clip's words in file time make the window's patch; one that heard nothing in the
+// window makes none.
+func TestHealPatch(t *testing.T) {
+	w, clip := Window{File: 1, Start: 20, End: 30}, Window{File: 1, Start: 19, End: 31}
+	p, ok := HealPatch(w, clip, []Word{{" he", 0.2, 0.5}, {" said", 1.2, 1.6}, {" so", 11.8, 12.4}, {" past", 12, 12.3}, {" before", -0.1, 0.1}})
+	want := []Word{{" he", 19.2, 19.5}, {" said", 20.2, 20.6}, {" so", 30.8, 31}}
+	if !ok || p.File != 1 || p.Start != 20 || p.End != 30 || !slices.Equal(p.Words, want) {
+		t.Fatalf("%v %+v", ok, p)
+	}
+	for _, words := range [][]Word{
+		nil,
+		{{" he", 0.2, 0.5}, {" so", 11.6, 11.9}}, // outside the window only
+		{{".", 5, 5.1}},                          // no word
+		{{" he", 0.5, 1.4}},                      // over the edge, most of it outside
+		// whisper.cpp's pieces of one word over the edge: "bone" sounds in the window,
+		// but the word, as the splice cuts it, is outside
+		{{" Mary", 0, 0.8}, {"le", 0.8, 0.95}, {"bone", 0.95, 1.2}},
+	} {
+		if _, ok := HealPatch(w, clip, words); ok {
+			t.Errorf("%v made a patch", words)
+		}
 	}
 }
 

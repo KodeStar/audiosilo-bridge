@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"sort"
+	"strings"
 )
 
 // Whole-book time (decision 10): a transcript's times are chapter-relative and the
@@ -131,8 +132,9 @@ func (tl Timeline) fileAt(t float64) int {
 	return max(k, 0)
 }
 
-// Patch is a re-transcribed window: in-file seconds of one file, its words in
-// in-file time.
+// Patch is a re-transcribed window: in-file seconds of one file, and the words of its
+// clip (HealClip: up to HealClipPad wider each side) in in-file time; the splice keeps
+// those in the window.
 type Patch struct {
 	File       int
 	Start, End float64
@@ -211,6 +213,57 @@ func (tl Timeline) ChapterWindow(chapter int, start, end float64) (Window, bool)
 		return Window{File: c.File, Start: a, End: b}, true
 	}
 	return Window{}, false
+}
+
+// HealClipPad is how much wider than its window, each side, a heal's clip is decoded:
+// a window's edge often falls inside a word, and a clip cut there hears half of it as
+// something else. Measured over the edges corpus of v2.8.0 cut 19a-2 (264 windows of
+// real audio, 517 edges; whisper.cpp tiny.en and large-v3-turbo, mlx-whisper tiny and
+// turbo; bridge#209) against the clip as long as its window: 1 s lost 116 words, not
+// 203, said 25 twice, not 68, left 54 stray words, not 77, and no engine lost more;
+// 1.5 s lost 143, and 2 s, as few as 1 s, left 69 stray words and lost more on
+// mlx-whisper tiny.
+const HealClipPad = 1.0
+
+// HealClip is the stretch a heal window's clip is cut from: HealClipPad wider each
+// side, never past the audio its file's chapters hold.
+func (tl Timeline) HealClip(w Window) Window {
+	lo, hi := math.Inf(1), math.Inf(-1)
+	for _, c := range tl.Chapters {
+		if c.File == w.File {
+			lo, hi = math.Min(lo, c.Start), math.Max(hi, c.End)
+		}
+	}
+	if lo > hi {
+		return w
+	}
+	w.Start = math.Min(w.Start, math.Max(lo, w.Start-HealClipPad))
+	w.End = math.Max(w.End, math.Min(hi, w.End+HealClipPad))
+	return w
+}
+
+// HealPatch is window w's patch from its clip's words (clip-relative, as decoded):
+// in in-file time, a word timed past the clip's end left out and none ending past it.
+// ok is false when the clip heard no word in the window: none whose whole word (its
+// pieces joined, as the splice joins them) has its middle there, the splice's cut. A
+// piece's middle alone may be inside when its word goes outside, and such a patch
+// would only remove the words the window had.
+func HealPatch(w, clip Window, words []Word) (p Patch, ok bool) {
+	p = Patch{File: w.File, Start: w.Start, End: w.End}
+	dur := clip.End - clip.Start
+	for _, wd := range words {
+		if wd.Start < 0 || wd.Start >= dur {
+			continue // decoded past the clip's ends
+		}
+		p.Words = append(p.Words, Word{W: wd.W, Start: clip.Start + wd.Start, End: clip.Start + math.Min(wd.End, dur)})
+	}
+	for _, h := range hear(p.Words, math.Inf(1)) {
+		mid := (h.from + h.to) / 2
+		if mid >= w.Start && mid < w.End && slices.ContainsFunc(h.pieces, func(pc Word) bool { return strings.ContainsFunc(pc.W, isWordRune) }) {
+			return p, true
+		}
+	}
+	return p, false
 }
 
 // LoopWindow is a chapter's looped stretch (the transcript check's, chapter-relative

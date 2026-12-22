@@ -227,7 +227,7 @@ func TestPurgeTranscripts(t *testing.T) {
 		"spelling-refs/series-glossary.txt",
 		"facts/knowledge-final.md", "sidecars/characters.json", "manifest.json", "spellings.json", "corrections.json",
 		"_done/asr.json", "windows/transcripts-raw/ch001.json", "windows/detection.json", "chapters_detected.json",
-		"readalong/words.json", "readalong/heal/f000_000001000_000005000.json", "readalong/map.json",
+		"readalong/words.json", "readalong/heal/c000_000001000_000005000.json", "readalong/map.json",
 		"readalong/align_report.json", "readalong/request.json", "readalong/narration.epub",
 	} {
 		writeText(t, filepath.Join(wd, f), "x")
