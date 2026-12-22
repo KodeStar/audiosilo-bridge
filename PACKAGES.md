@@ -1343,7 +1343,9 @@ internal/
             differ, else its model).
             Phase 3d-1, narration_stage.go: a request with Narration (no ebook)
             heals the tail verdicts and loop runs (LoopWindows), keeping a window
-            healed only when its new words hold no loop; builds narration.epub from
+            healed only when its new words hold no loop over the window (loopedIn:
+            one in its clip's pad alone is never spliced in, but one past a window
+            whose last second went unheard counts); builds narration.epub from
             the book's words (the server's chapters, else the manifest's at their
             offsets), a chapter an unhealed window touched given its repaired
             transcript text as a Passage (else its words through narration.JoinedText,

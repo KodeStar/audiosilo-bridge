@@ -310,6 +310,34 @@ func TestReadalongAligningStage(t *testing.T) {
 	}
 }
 
+// A heal clip's loop counts against its window where the two meet, and past the
+// window's end unless the clip heard the window through: one in the clip's pad alone
+// (its end filled with a phrase over and over) is never spliced in, but one a decode
+// jumped to may stand in for the window's last words.
+func TestLoopedIn(t *testing.T) {
+	w, clip := readalong.Window{File: 0, Start: 20, End: 30}, readalong.Window{File: 0, Start: 19, End: 31}
+	toEnd := []readalong.Word{{W: " he", Start: 1, End: 1.3}, {W: " said", Start: 10.2, End: 10.6}}
+	short := []readalong.Word{{W: " he", Start: 1, End: 1.3}, {W: " said", Start: 5, End: 5.4}}
+	for _, tc := range []struct {
+		name  string
+		spans [][2]float64
+		words []readalong.Word
+		want  bool
+	}{
+		{"no loop", nil, toEnd, false},
+		{"inside the window", [][2]float64{{3, 6}}, toEnd, true},
+		{"over the window's end", [][2]float64{{10.5, 11.8}}, toEnd, true},
+		{"over the window's start", [][2]float64{{0.2, 1.3}}, toEnd, true},
+		{"in the end's pad, the window heard to its end", [][2]float64{{11.2, 12}}, toEnd, false},
+		{"in the end's pad, the window's end not heard", [][2]float64{{11.2, 12}}, short, true},
+		{"in the start's pad only", [][2]float64{{0, 0.9}}, short, false},
+	} {
+		if got := loopedIn(tc.spans, tc.words, w, clip); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestReadalongAligningRefusesTheEbook: a DRM-protected or missing ebook fails the
 // stage with its sentence; a server file list the manifest's files aren't in
 // fails before any work.

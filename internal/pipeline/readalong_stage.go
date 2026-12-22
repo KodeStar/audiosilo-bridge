@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -509,7 +510,8 @@ func healKey(clip readalong.Window) string {
 // deleted once transcribed.
 //
 // healed[k] reports window k heard as words with no loop left in them
-// (qa.LoopSpans): a narration read-along's rule for using a chapter's words.
+// (qa.LoopSpans over the window, loopedIn): a narration read-along's rule for using a
+// chapter's words.
 func (e *Executor) healWindows(ctx context.Context, book store.Book, r scheduler.StageReport, tl readalong.Timeline,
 	wins []readalong.Window, ffmpeg string) (patches []readalong.Patch, healed []bool, err error) {
 	if r.Progress != nil {
@@ -569,15 +571,35 @@ func (e *Executor) healWindows(ctx context.Context, book store.Book, r scheduler
 			return nil, nil, fmt.Errorf("readalong_aligning: heal window %d: %w", k+1, err)
 		}
 		// A window heard as nothing keeps the words it had.
-		if p, ok := readalong.HealPatch(w, span, transcriptWords(tr)); ok {
+		words := transcriptWords(tr)
+		if p, ok := readalong.HealPatch(w, span, words); ok {
 			patches = append(patches, p)
-			healed[k] = len(qa.LoopSpans(tr)) == 0
+			healed[k] = !loopedIn(qa.LoopSpans(tr), words, w, span)
 		}
 		if r.Progress != nil {
 			r.Progress(k+1, len(wins)+1)
 		}
 	}
 	return patches, healed, nil
+}
+
+// loopedIn reports a loop (qa.LoopSpans; it and words clip-relative) that counts
+// against window w of a clip cut from clip: one over the window, or one past its end
+// unless the clip heard a word in the window's last HealClipPad (a decode that skipped
+// the window's end and looped after it heard none of those words). One in the clip's
+// start pad alone, or past a window heard to its end (a clip's end whisper fills with
+// one phrase over and over), leaves the window healed: the splice takes its words.
+func loopedIn(spans [][2]float64, words []readalong.Word, w, clip readalong.Window) bool {
+	from, to := w.Start-clip.Start, w.End-clip.Start
+	heardToEnd := slices.ContainsFunc(words, func(wd readalong.Word) bool {
+		return wd.Start >= to-readalong.HealClipPad && wd.Start < to && strings.TrimSpace(wd.W) != ""
+	})
+	for _, s := range spans {
+		if s[0] < to && s[1] > from || s[0] >= to && !heardToEnd {
+			return true
+		}
+	}
+	return false
 }
 
 // writeReadalongWords writes the words the map was aligned from (book time).
