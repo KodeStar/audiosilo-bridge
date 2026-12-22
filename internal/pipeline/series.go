@@ -137,8 +137,9 @@ func ownCarryover(pred *store.Book, why string) carryover {
 // predecessor, else a series opener) with a note saying why: no series, no work
 // id, metadata off, the service unreachable (after metaops.CarryoverBudget), the
 // work not in its listing, or no volume with sidecars within reach. An own
-// predecessor with no work id is placed by position instead: its SeriesPos
-// against the listing's, own winning a tie or an unparseable one. It never parks.
+// predecessor with no work id, or one no walked volume carries, is placed by
+// position instead: its SeriesPos against the listing's, own winning a tie or an
+// unparseable one. It never parks.
 func (e *Executor) resolveCarryover(ctx context.Context, book store.Book) (carryover, error) {
 	pred, _, err := findSeriesPredecessor(ctx, e.db, book)
 	if err != nil {
@@ -175,8 +176,13 @@ func (e *Executor) resolveCarryover(ctx context.Context, book store.Book) (carry
 			}
 		}
 	}
+	// An own work id none of the walked volumes carries (its slug unresolved, a
+	// match to a work outside this listing, or one past the walk) places the own
+	// predecessor by position, as one with no work id: else a farther community
+	// volume would beat nearer own notes.
+	byID := slices.ContainsFunc(vols, func(v metaops.Volume) bool { return ownIDs[v.WorkID] })
 	for _, v := range vols {
-		if pred != nil && (ownIDs[v.WorkID] || len(ownIDs) == 0 && ownAtOrNearer(pred.SeriesPos, v.Position)) {
+		if pred != nil && (ownIDs[v.WorkID] || !byID && ownAtOrNearer(pred.SeriesPos, v.Position)) {
 			return ownCarryover(pred, ""), nil
 		}
 		if !v.HasSidecars {

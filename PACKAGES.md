@@ -1443,8 +1443,9 @@ internal/
             carryover, else the first volume with community characters or recaps
             gives COMMUNITY carryover (nearest, so book 1 here + book 2 community-only
             + book 3 never inherits book 1's end state). An own predecessor with no
-            work id is placed by its SeriesPos against the listing's (own wins a tie
-            or an unparseable one). Every fallback is today's behaviour (own, else
+            work id, or one no walked volume carries, is placed by its SeriesPos
+            against the listing's (own wins a tie or an unparseable one). Every
+            fallback is today's behaviour (own, else
             opener) with a stage note: no series, no work id, metadata off, the
             service unreachable after metaops.CarryoverBudget (no park, owner
             2026-12-22), the work not in its listing, nothing within 6.
