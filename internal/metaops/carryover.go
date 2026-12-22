@@ -3,14 +3,13 @@ package metaops
 import (
 	"context"
 	"strings"
-	"time"
 )
 
 // CarryoverBudget bounds one carryover decision's reads (the listing walk and the
-// chosen volume's sidecars), as glossaryFetchBudget bounds the glossary: the
-// carryover is context, not a precondition, so a hung upstream is not worth
-// holding a fact pass for. The caller applies it around both calls.
-const CarryoverBudget = 60 * time.Second
+// chosen volume's sidecars), the glossary's budget: the carryover is context, not
+// a precondition, so a hung upstream is not worth holding a fact pass for. The
+// caller applies it around both calls.
+const CarryoverBudget = glossaryFetchBudget
 
 // Volume is one earlier member of a work's reading series, as EarlierVolumes
 // walks it: the listing's (live) work id, the work's title, the listing's
@@ -41,34 +40,14 @@ func (c *Client) EarlierVolumes(ctx context.Context, workID string, limit int) (
 	if !c.Enabled() || workID == "" || limit <= 0 {
 		return nil, true
 	}
-	work, found, ok := c.workDetail(ctx, workID)
-	if !ok {
-		return nil, false
-	}
-	if !found || work.series == nil || work.series.ID == "" {
-		return nil, true
-	}
-	members, ok := c.seriesWorks(ctx, work.series.ID)
-	if !ok {
-		return nil, false
-	}
-	// The listing names the work by its live slug (a merge's survivor), so a
-	// retired workID is placed under the id works/{id} answered with.
-	self := liveWorkID(workID, work.id)
-	at := -1
-	for i, m := range members {
-		if m.id == self || m.id == workID {
-			at = i
-			break
-		}
-	}
-	if at < 0 {
-		return nil, true
+	place, ok := c.findInSeries(ctx, workID)
+	if !ok || place.at < 0 {
+		return nil, ok
 	}
 	var vols []Volume
-	for i := at - 1; i >= 0 && len(vols) < limit; i-- {
-		m := members[i]
-		if m.id == self || m.id == workID {
+	for i := place.at - 1; i >= 0 && len(vols) < limit; i-- {
+		m := place.members[i]
+		if place.isSelf(m.id) {
 			continue // listed twice (a range position): never the work itself
 		}
 		v, found, ok := c.workDetail(ctx, m.id)

@@ -2390,12 +2390,14 @@ internal/
             ones without are kept (HasSidecars false) so the pipeline can place its
             own predecessor among them. ok=false is any read that failed (never
             cached); a disabled client, no series, a work the listing doesn't name
-            or a first volume are a settled none. The series listing (seriesWorks,
-            shared with the glossary) now decodes each member's position.
+            or a first volume are a settled none. It and SeriesGlossary place the
+            work in its listing through one walk (findInSeries: the members, the
+            work's index under its asked or live id); the listing (seriesWorks)
+            now decodes each member's position.
             CarryoverSidecars(work) is an uncached full read of the one volume
             chosen (workPayload decodes role, description, typed recaps and
             recap_summary; workDetail still caches names and presence only).
-            CarryoverBudget (60 s) is the caller's bound over both.
+            CarryoverBudget (the glossary's 60 s) is the caller's bound over both.
             Deps: stdlib
             HTTP + the meta module + audiosilo-server/pkg/match + source (ParsePosition).
   events/   SSE hub: Publish -> monotonic-id fan-out, ring-buffer replay from
