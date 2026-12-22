@@ -203,8 +203,20 @@ func TestRenderCommunityCarryoverCaps(t *testing.T) {
 	if !strings.Contains(got, "more characters left out") || !strings.Contains(got, "ENDING\n") || !strings.Contains(got, "Through chapter 9") {
 		t.Fatalf("the roster, not the story, should be trimmed:\n%s", got[:min(len(got), 600)])
 	}
-	if strings.Contains(got, "Person 80") {
-		t.Error("more than maxCarryoverCast characters")
+	// A cast of short cards fits the words, so the cast cap is what trims it.
+	var short []metaops.CommunityCharacter
+	for i := range 200 {
+		short = append(short, metaops.CommunityCharacter{Name: fmt.Sprintf("Person %d", i)})
+	}
+	capped := renderCommunityCarryover(metaops.VolumeSidecars{Title: "T", Characters: short}, "1")
+	if !strings.Contains(capped, "- Person 79\n") || strings.Contains(capped, "- Person 80\n") {
+		t.Errorf("cast not capped at %d:\n%s", maxCarryoverCast, capped[max(0, len(capped)-200):])
+	}
+	// A story past the cap alone is clipped, and the roster gives way.
+	clipped := renderCommunityCarryover(metaops.VolumeSidecars{Title: "T", Characters: short[:3],
+		Recaps: []metaops.CommunityRecap{{Through: 9, Text: strings.Repeat("word ", 3000)}}}, "1")
+	if n := wordCount(clipped); n > maxCarryoverWords || !strings.Contains(clipped, "word ...") || !strings.Contains(clipped, "ENDING\n") {
+		t.Errorf("an overlong story: %d words, cap %d", n, maxCarryoverWords)
 	}
 	// A description is cut near maxCarryoverDescription, on a sentence.
 	for line := range strings.SplitSeq(got, "\n") {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/kodestar/audiosilo-bridge/internal/metaops"
 )
@@ -21,9 +20,10 @@ const (
 	// maxCarryoverDescription cuts each card's description, on a sentence when
 	// one ends close enough before it.
 	maxCarryoverDescription = 400
-	// carryoverRosterOverhead is the words the ROSTER heading and its "left
-	// out" line take.
-	carryoverRosterOverhead = 12
+	// carryoverRosterOverhead is the most words the roster takes besides its
+	// cards: the ROSTER heading (1), "None recorded." (2) and the "left out"
+	// line (10).
+	carryoverRosterOverhead = 13
 )
 
 // carryoverRoleRank orders the roster: the cast that most likely returns first,
@@ -58,32 +58,36 @@ func renderCommunityCarryover(sc metaops.VolumeSidecars, position string) string
 	tail := func(story string) string {
 		return "\nSTORY SO FAR\n" + story + "\n\nENDING\n" + ending + "\n"
 	}
-	// The fixed parts first: whatever room is left goes to the roster. A story
-	// that alone would pass the cap (no community recap is that long under the
-	// schema's caps, but a sheet's size must never depend on that) is clipped.
-	if over := wordCount(head) + wordCount(tail(story)) + carryoverRosterOverhead - maxCarryoverWords; over > 0 {
-		story = clipWords(story, max(wordCount(story)-over, 0))
+	// The fixed parts first (the ROSTER heading and a "left out" line take a few
+	// words of their own): whatever room is left goes to the roster. A story that
+	// alone would pass the cap (no community recap is that long under the schema's
+	// caps, but a sheet's size must never depend on that) is clipped.
+	room := func() int {
+		return maxCarryoverWords - wordCount(head) - wordCount(tail(story)) - carryoverRosterOverhead
 	}
-	// The ROSTER heading and a "left out" line take a few words of their own.
-	room := maxCarryoverWords - wordCount(head) - wordCount(tail(story)) - carryoverRosterOverhead
+	left := room()
+	if left < 0 {
+		story = clipWords(story, max(wordCount(story)+left-1, 0)) // -1: clipWords' "..."
+		left = room()
+	}
 
 	var roster strings.Builder
 	cast := carryoverCast(sc.Characters)
 	kept := 0
 	for _, line := range cast {
 		n := wordCount(line)
-		if n > room {
+		if n > left {
 			break
 		}
-		room -= n
+		left -= n
 		roster.WriteString(line + "\n")
 		kept++
 	}
 	if kept == 0 {
 		roster.WriteString("None recorded.\n")
 	}
-	if left := len(cast) - kept; left > 0 {
-		fmt.Fprintf(&roster, "(%s left out to keep this sheet short.)\n", countNoun(left, "more character"))
+	if out := len(cast) - kept; out > 0 {
+		fmt.Fprintf(&roster, "(%s left out to keep this sheet short.)\n", countNoun(out, "more character"))
 	}
 	return head + "\nROSTER\n" + roster.String() + tail(story)
 }
@@ -167,12 +171,8 @@ func cutDescription(d string) string {
 	if len(d) <= maxCarryoverDescription {
 		return d
 	}
-	n := maxCarryoverDescription
-	for n > 0 && !utf8.RuneStart(d[n]) {
-		n-- // never split a character
-	}
-	cut := d[:n]
-	if i := strings.LastIndexAny(cut, ".!?"); i >= n/2 {
+	cut := strings.ToValidUTF8(d[:maxCarryoverDescription], "") // never split a character
+	if i := strings.LastIndexAny(cut, ".!?"); i >= len(cut)/2 {
 		return cut[:i+1]
 	}
 	if i := strings.LastIndexByte(cut, ' '); i > 0 {
