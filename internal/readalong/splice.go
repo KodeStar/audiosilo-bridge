@@ -20,8 +20,7 @@ import (
 // first transcript's outside the window, the patch's inside. Whole words change hands,
 // never pieces.
 //
-// Measured against the clip as long as its window and the rules that put the halves of
-// a word it cut back together: see HealClipPad.
+// Measured on the edges corpus: see HealClipPad.
 
 const (
 	// edgeNear is how far apart two decodes may time one word.
@@ -83,8 +82,9 @@ func splice(chapters []PlacedChapter, byChapter map[int][]Word, patches []Patch)
 	slices.SortStableFunc(words, func(a, b heard) int { return cmp.Compare(a.from, b.from) })
 	patches = slices.Clone(patches)
 	slices.SortStableFunc(patches, func(a, b Patch) int { return cmp.Compare(a.Start, b.Start) })
+	var spare []heard
 	for _, p := range patches {
-		words = stitch(words, p)
+		words, spare = stitch(spare[:0], words, p), words
 	}
 	var out []Word
 	for _, w := range words {
@@ -100,9 +100,10 @@ func splice(chapters []PlacedChapter, byChapter map[int][]Word, patches []Patch)
 	return out
 }
 
-// stitch is words with patch p's words in place of those in its window (words in order;
-// an earlier patch's among them, so a long window in two goes on from its first half).
-func stitch(words []heard, p Patch) []heard {
+// stitch appends to out words with patch p's words in place of those in its window
+// (words in order; an earlier patch's among them, so a long window in two goes on from
+// its first half). out must not share words' backing array.
+func stitch(out, words []heard, p Patch) []heard {
 	again := hear(slices.Clone(p.Words), math.Inf(1))
 	// a and b bound the words that go; c and d the patch's that come.
 	a, c, atSeam := seam(words, again, p.Start, -1)
@@ -117,15 +118,14 @@ func stitch(words []heard, p Patch) []heard {
 		b, d = cut(words, p.End), cut(again, p.End)
 	}
 	b, d = max(a, b), max(c, d)
-	out := make([]heard, 0, len(words)-(b-a)+(d-c))
 	out = append(out, words[:a]...)
 	// Where a cut, not a seam, parts a word from the one a dash joined it to.
 	if !atSeam && c > 0 && c < d {
-		parted(again[c-1], again[c])
+		parted(again[c-1], &again[c].pieces[0])
 	}
 	out = append(out, again[c:d]...)
 	if !toSeam && b > a && b < len(words) {
-		parted(words[b-1], words[b])
+		parted(words[b-1], &words[b].pieces[0])
 	}
 	return append(out, words[b:]...)
 }
@@ -146,17 +146,24 @@ func seam(words, again []heard, edge float64, step int) (k, j int, ok bool) {
 	for x := range words {
 		w := words[x]
 		d := math.Abs(w.from - edge)
-		if d > edgeReach || w.text() == "" {
+		if d > edgeReach {
+			continue
+		}
+		t := w.text()
+		if t == "" {
 			continue
 		}
 		for y := range again {
 			apart := math.Abs(again[y].from - w.from)
-			if apart > edgeNear || !again[y].same(w) {
+			if apart > edgeNear || again[y].text() != t {
 				continue
 			}
 			agree := 0
-			for i := 1; agree < edgeAgree && x+i*step >= 0 && x+i*step < len(words) && y+i*step >= 0 && y+i*step < len(again) &&
-				words[x+i*step].same(again[y+i*step]); i++ {
+			for i := 1; i <= edgeAgree; i++ {
+				xi, yi := x+i*step, y+i*step
+				if xi < 0 || xi >= len(words) || yi < 0 || yi >= len(again) || !words[xi].same(again[yi]) {
+					break
+				}
 				agree++
 			}
 			if agree > best.agree || agree == best.agree && (apart < best.apart || apart == best.apart && d < best.d) {
@@ -182,10 +189,10 @@ func cut(words []heard, t float64) int {
 	return len(words)
 }
 
-// parted gives w a space when a dash joined it to the word before it, which goes: never
-// joined to what it now follows.
-func parted(before, w heard) {
-	if first := &w.pieces[0]; afterDash(before.pieces[len(before.pieces)-1], *first) {
+// parted gives a word's first piece a space when a dash joined it to the word before
+// it, which goes: never joined to what it now follows.
+func parted(before heard, first *Word) {
+	if afterDash(before.pieces[len(before.pieces)-1], *first) {
 		first.W = " " + first.W
 	}
 }
@@ -198,18 +205,13 @@ func (h heard) same(w heard) bool {
 
 // text is the word's letters and digits as the aligner compares them, "" for none.
 func (h heard) text() string {
-	var b strings.Builder
-	for _, t := range Tokens([]rune(h.raw())) {
-		b.WriteString(t.Norm)
-	}
-	return b.String()
-}
-
-// raw is the word as recognised.
-func (h heard) raw() string {
-	var b strings.Builder
+	var raw strings.Builder
 	for _, p := range h.pieces {
-		b.WriteString(p.W)
+		raw.WriteString(p.W)
+	}
+	var b strings.Builder
+	for _, t := range Tokens([]rune(raw.String())) {
+		b.WriteString(t.Norm)
 	}
 	return b.String()
 }

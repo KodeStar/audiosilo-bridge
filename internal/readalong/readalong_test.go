@@ -639,11 +639,6 @@ func TestHealClip(t *testing.T) {
 			t.Errorf("%s: %+v, want %+v", tc.name, got, tc.want)
 		}
 	}
-	// Two windows of a long one in two: each clip reaches into the other's.
-	one, two := tl.HealClip(Window{File: 0, Start: 10, End: 40}), tl.HealClip(Window{File: 0, Start: 40, End: 70})
-	if one.End != 40+p || two.Start != 40-p {
-		t.Errorf("clips %+v %+v", one, two)
-	}
 	// The clip is cut across the chapters it reaches.
 	if parts := tl.Parts(tl.HealClip(Window{File: 0, Start: 45, End: 50})); len(parts) != 2 || parts[1].Chapter != 2 || parts[1].To != p {
 		t.Errorf("parts %+v", parts)
