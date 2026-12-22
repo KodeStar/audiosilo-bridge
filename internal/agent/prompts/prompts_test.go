@@ -253,7 +253,7 @@ func TestFactPassInheritedBranches(t *testing.T) {
 				if !strings.Contains(body, "`knowledge-inherited.md`") || !strings.Contains(strings.ToLower(body), "previous book") {
 					t.Errorf("%s %s: the inherited sheet is not described", name, prompt)
 				}
-				fromCommunity := strings.Contains(body, "community\n  metadata database") || strings.Contains(body, "from the community")
+				fromCommunity := strings.Contains(body, "from the community")
 				if fromCommunity != community {
 					t.Errorf("%s %s: community wording = %v", name, prompt, fromCommunity)
 				}
@@ -264,20 +264,30 @@ func TestFactPassInheritedBranches(t *testing.T) {
 					t.Errorf("%s %s: an em dash", name, prompt)
 				}
 			}
-			for _, want := range []string{"out/facts-ch5-9.md", "Read no chapter beyond 9", "Write every fact in fresh, concise words"} {
+			for _, want := range []string{"out/facts-ch5-9.md", "Read no chapter beyond 9", "Write every fact in fresh, concise words",
+				"current-book facts must still come from this chunk's"} {
 				if !strings.Contains(c, want) {
 					t.Errorf("%s: chunk lost the shared rule %q", name, want)
 				}
 			}
+			if !strings.Contains(a, "Do not\n  attribute inherited facts to a current-book chapter.") {
+				t.Errorf("%s: assembly lost the inherited-facts rule", name)
+			}
 		}
 	}
-	// No sheet: neither branch.
+	// No sheet: neither branch, in either prompt.
 	c, err := Render("factpass.md", chunk{Title: "A Book", From: 1, To: 2, TextDir: "ebook-text", IsEbook: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(c, "knowledge-inherited.md") {
-		t.Error("an opener's chunk prompt names an inherited sheet")
+	a, err := Render("factpass_assemble.md", assemble{Title: "A Book", ChapterCount: 2, IsEbook: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for prompt, body := range map[string]string{"chunk": c, "assembly": a} {
+		if strings.Contains(body, "knowledge-inherited.md") {
+			t.Errorf("an opener's %s prompt names an inherited sheet", prompt)
+		}
 	}
 }
 

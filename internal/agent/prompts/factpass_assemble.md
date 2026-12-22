@@ -19,10 +19,9 @@ file as a chapter.
   metadata database: its cast and recap only, with no chapter notes, no REVEALS and
   no THREADS (a thread is known only as far as its recap and ending state it). Carry
   forward only returning cast and still-relevant series threads, in your own words
-  (it is CC BY-SA text: never copy its wording). Mark carried cast `prior book`. Do
-  not attribute inherited facts to a current-book chapter.{{else}}- `knowledge-inherited.md` - the previous book's final state.
-  Carry forward only returning cast and still-relevant series threads. Do not
-  attribute inherited facts to a current-book chapter.{{end}}{{end}}
+  (it is CC BY-SA text: never copy its wording). Mark carried cast `prior book`.{{else}}- `knowledge-inherited.md` - the previous book's final state.
+  Carry forward only returning cast and still-relevant series threads.{{end}} Do not
+  attribute inherited facts to a current-book chapter.{{end}}
 - `out/` - the only place you may write.
 
 There are no transcripts. Do not use the web or model memory.
