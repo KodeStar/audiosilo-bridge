@@ -292,6 +292,13 @@ func TestResolveCarryover(t *testing.T) {
 			seriesBook(t, db, root, "2", "saga-2-elsewhere", true) // matched to a work this listing doesn't name
 			return seriesBook(t, db, root, "3", "saga-3", false)
 		}, wantOwn: "Saga 2"},
+		{name: "own placed by position against an omnibus: the omnibus's last volume is nearer", setup: func(t *testing.T, f *fakeMetaserve, db *store.DB, root string) store.Book {
+			f.add("saga-1", "Saga One", "1", "")
+			f.add("omnibus", "Saga 1-3", "1-3", communitySidecars)
+			f.add("saga-4", "Saga Four", "4", "")
+			seriesBook(t, db, root, "2", "", true)
+			return seriesBook(t, db, root, "4", "saga-4", false)
+		}, wantComm: "omnibus"},
 		{name: "own with no work id ties: own wins", setup: func(t *testing.T, f *fakeMetaserve, db *store.DB, root string) store.Book {
 			f.add("saga-2", "Saga Two", "2", communitySidecars)
 			f.add("saga-3", "Saga Three", "3", "")

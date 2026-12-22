@@ -212,8 +212,13 @@ func (e *Executor) resolveCarryover(ctx context.Context, book store.Book) (carry
 }
 
 // ownAtOrNearer reports whether an own predecessor at ownPos is at least as near
-// as a listed volume at volPos: own wins a tie and an unparseable position.
+// as a listed volume at volPos: own wins a tie and an unparseable position. A
+// listed omnibus ("1-3") is as near as its last volume, the end of the story its
+// recaps carry.
 func ownAtOrNearer(ownPos, volPos string) bool {
+	if _, last, isRange := strings.Cut(volPos, "-"); isRange {
+		volPos = last
+	}
 	unknown := state.ParseSeriesPos("") // the key of an unparseable position
 	o, v := state.ParseSeriesPos(ownPos), state.ParseSeriesPos(volPos)
 	if o == unknown || v == unknown {
