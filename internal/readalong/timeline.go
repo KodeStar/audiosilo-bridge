@@ -244,8 +244,10 @@ func (tl Timeline) HealClip(w Window) Window {
 
 // HealPatch is window w's patch from its clip's words (clip-relative, as decoded):
 // in in-file time, a word timed past the clip's end left out and none ending past it.
-// ok is false when the clip heard no word in the window (its middle there): an empty
-// patch would only remove the words it had.
+// ok is false when the clip heard no word in the window: none whose whole word (its
+// pieces joined, as the splice joins them) has its middle there, the splice's cut. A
+// piece's middle alone may be inside when its word goes outside, and such a patch
+// would only remove the words the window had.
 func HealPatch(w, clip Window, words []Word) (p Patch, ok bool) {
 	p = Patch{File: w.File, Start: w.Start, End: w.End}
 	dur := clip.End - clip.Start
@@ -253,12 +255,15 @@ func HealPatch(w, clip Window, words []Word) (p Patch, ok bool) {
 		if wd.Start < 0 || wd.Start >= dur {
 			continue // decoded past the clip's ends
 		}
-		x := Word{W: wd.W, Start: clip.Start + wd.Start, End: clip.Start + math.Min(wd.End, dur)}
-		p.Words = append(p.Words, x)
-		mid := (x.Start + x.End) / 2
-		ok = ok || mid >= w.Start && mid < w.End && strings.ContainsFunc(x.W, isWordRune)
+		p.Words = append(p.Words, Word{W: wd.W, Start: clip.Start + wd.Start, End: clip.Start + math.Min(wd.End, dur)})
 	}
-	return p, ok
+	for _, h := range hear(p.Words, math.Inf(1)) {
+		mid := (h.from + h.to) / 2
+		if mid >= w.Start && mid < w.End && slices.ContainsFunc(h.pieces, func(pc Word) bool { return strings.ContainsFunc(pc.W, isWordRune) }) {
+			return p, true
+		}
+	}
+	return p, false
 }
 
 // LoopWindow is a chapter's looped stretch (the transcript check's, chapter-relative

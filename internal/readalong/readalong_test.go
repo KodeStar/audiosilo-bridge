@@ -659,6 +659,9 @@ func TestHealPatch(t *testing.T) {
 		{{" he", 0.2, 0.5}, {" so", 11.6, 11.9}}, // outside the window only
 		{{".", 5, 5.1}},                          // no word
 		{{" he", 0.5, 1.4}},                      // over the edge, most of it outside
+		// whisper.cpp's pieces of one word over the edge: "bone" sounds in the window,
+		// but the word, as the splice cuts it, is outside
+		{{" Mary", 0, 0.8}, {"le", 0.8, 0.95}, {"bone", 0.95, 1.2}},
 	} {
 		if _, ok := HealPatch(w, clip, words); ok {
 			t.Errorf("%v made a patch", words)
