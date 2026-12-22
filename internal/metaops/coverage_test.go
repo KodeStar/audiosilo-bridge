@@ -1,6 +1,7 @@
 package metaops
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,11 @@ type workRow struct {
 	memberships           []SeriesRef
 	c, r                  bool
 	chars                 []string
+	// sidecars, when set, is raw JSON spliced into the work body in place of the
+	// chars/c/r forms (`"characters":[...],"recaps":[...]`), for the carryover
+	// tests' full cards; fail answers the work 502 instead.
+	sidecars string
+	fail     bool
 }
 
 // cardRow is one work-kind search hit the fake returns.
@@ -111,6 +117,10 @@ func (s *metaServer) handler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		if wk.fail {
+			http.Error(w, "upstream down", http.StatusBadGateway)
+			return
+		}
 		body := `{"id":"` + id + `","title":"` + wk.title + `"`
 		switch {
 		case len(wk.memberships) > 0:
@@ -124,6 +134,8 @@ func (s *metaServer) handler() http.Handler {
 			body += `,"series":[{"id":"s","name":"` + wk.seriesName + `","position":"` + wk.seriesPos + `"}]`
 		}
 		switch {
+		case wk.sidecars != "":
+			body += `,` + wk.sidecars
 		case len(wk.chars) > 0:
 			parts := make([]string, 0, len(wk.chars))
 			for i, n := range wk.chars {
@@ -133,7 +145,7 @@ func (s *metaServer) handler() http.Handler {
 		case wk.c:
 			body += `,"characters":[{"id":"x","name":"X"}]`
 		}
-		if wk.r {
+		if wk.r && wk.sidecars == "" {
 			body += `,"recaps":[{"through":{"chapter":1},"text":"t"}]`
 		}
 		body += `}`
@@ -149,7 +161,16 @@ func (s *metaServer) handler() http.Handler {
 		}
 		parts := make([]string, 0, len(ids))
 		for _, wid := range ids {
-			parts = append(parts, `{"position":"1","work":{"id":"`+wid+`"}}`)
+			// The listing states each member's position as its work row does
+			// (the membership naming this series, else the one-ref form), else "1".
+			pos := s.work[wid].seriesPos
+			for _, m := range s.work[wid].memberships {
+				if m.ID == id {
+					pos = m.Position
+				}
+			}
+			pos = cmp.Or(pos, "1")
+			parts = append(parts, `{"position":"`+pos+`","work":{"id":"`+wid+`"}}`)
 		}
 		_, _ = w.Write([]byte(`{"id":"` + id + `","name":"S","works":[` + strings.Join(parts, ",") + `]}`))
 	})

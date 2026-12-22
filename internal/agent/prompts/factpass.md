@@ -17,9 +17,14 @@ The current directory contains only:
   wiki page title, or multiple agreeing references - those are the audio pipeline's
   sanctioned probable-name cases. Only `unresolved` entries must be replaced by a
   role. Never discard a supported name merely because ASR originally misspelled it.
-{{end}}{{if .HasInherited}}- `knowledge-inherited.md` - the PREVIOUS BOOK's compact final
+{{end}}{{if .HasInherited}}{{if .InheritedCommunity}}- `knowledge-inherited.md` - the PREVIOUS BOOK's end state from the community
+  metadata database: its cast and recap, with no chapter notes, reveal timeline or
+  thread list. It is safe series context. Use it only to recognize returning
+  characters and threads, and never copy its wording (it is CC BY-SA text): every
+  fact you write stays in your own words, and
+  {{else}}- `knowledge-inherited.md` - the PREVIOUS BOOK's compact final
   state. It is safe series context. Use it only to recognize returning characters;
-  current-book facts must still come from this chunk's {{if .IsEbook}}chapters{{else}}transcripts{{end}}.{{end}}
+  {{end}}current-book facts must still come from this chunk's {{if .IsEbook}}chapters{{else}}transcripts{{end}}.{{end}}
 - `{{.TextDir}}/` - chapters {{.From}} through {{.To}} only.
 - `out/` - the only place you may write.
 

@@ -102,17 +102,12 @@ func (c *Client) SeriesGlossary(ctx context.Context, workID string) (Glossary, e
 	ctx, cancel := context.WithTimeout(ctx, glossaryFetchBudget)
 	defer cancel()
 
-	work, found, ok := c.workDetail(ctx, workID)
-	if !ok || !found || work.series == nil || work.series.ID == "" {
+	place, ok := c.findInSeries(ctx, workID)
+	if !ok || place.members == nil {
 		return Glossary{}, nil
 	}
 
-	siblings, ok := c.seriesWorks(ctx, work.series.ID)
-	if !ok {
-		return Glossary{}, nil
-	}
-
-	// work.series is readingSeries' choice, so the cut is taken in the order the
+	// findInSeries walks readingSeries' choice, so the cut is taken in the order the
 	// book is read in.
 	//
 	// Only volumes EARLIER in the series are consulted. A later volume's canonical
@@ -125,12 +120,12 @@ func (c *Client) SeriesGlossary(ctx context.Context, workID string) (Glossary, e
 	// The listing names the work by its LIVE slug, so a workID a merge retired is
 	// cut (and skipped) under the survivor works/{id} answered with - else the
 	// index misses and every later volume is consulted.
-	self := liveWorkID(workID, work.id)
-	if i := slices.Index(siblings, self); i >= 0 {
-		siblings = siblings[:i]
+	siblings := place.members
+	if place.at >= 0 {
+		siblings = siblings[:place.at]
 	}
 
-	g := Glossary{SeriesName: work.series.Name}
+	g := Glossary{SeriesName: place.name}
 	names := map[string]bool{}
 	consulted := map[string]bool{}
 	fetched := 0
@@ -141,8 +136,9 @@ func (c *Client) SeriesGlossary(ctx context.Context, workID string) (Glossary, e
 	// glossary that is short because of a transient 502 would hide the missing names
 	// for the full TTL - including across a Retry.
 	degraded := false
-	for _, sib := range siblings {
-		if sib == workID || sib == self || sib == "" {
+	for _, m := range siblings {
+		sib := m.id
+		if place.isSelf(sib) {
 			continue
 		}
 		if len(consulted) >= maxGlossarySiblings || fetched >= maxGlossaryFetches {
@@ -187,15 +183,23 @@ func (c *Client) SeriesGlossary(ctx context.Context, workID string) (Glossary, e
 	return g, nil
 }
 
-// seriesWorks fetches a series' member work ids in series order. ok=false is a
-// transport failure or a clean 404.
-func (c *Client) seriesWorks(ctx context.Context, seriesID string) ([]string, bool) {
+// seriesMember is one entry of a series listing: the member's work id and its
+// position as metaserve states it ("2", "2.5", "1-3"; "" when none).
+type seriesMember struct {
+	id       string
+	position string
+}
+
+// seriesWorks fetches a series' members in series order. ok=false is a transport
+// failure or a clean 404.
+func (c *Client) seriesWorks(ctx context.Context, seriesID string) ([]seriesMember, bool) {
 	if cached, hit := c.seriesFeed.get(seriesID); hit {
 		return cached, true
 	}
 	var res struct {
 		Works []struct {
-			Work *struct {
+			Position string `json:"position"`
+			Work     *struct {
 				ID string `json:"id"`
 			} `json:"work"`
 		} `json:"works"`
@@ -204,14 +208,62 @@ func (c *Client) seriesWorks(ctx context.Context, seriesID string) ([]string, bo
 	if !ok || !found {
 		return nil, false
 	}
-	ids := make([]string, 0, len(res.Works))
+	members := make([]seriesMember, 0, len(res.Works))
 	for _, e := range res.Works {
 		if e.Work != nil && e.Work.ID != "" {
-			ids = append(ids, e.Work.ID)
+			members = append(members, seriesMember{id: e.Work.ID, position: strings.TrimSpace(e.Position)})
 		}
 	}
-	c.seriesFeed.put(seriesID, ids)
-	return ids, true
+	c.seriesFeed.put(seriesID, members)
+	return members, true
+}
+
+// seriesPlace is a work's place in a series listing, as locate
+// finds it: the series name, its members in reading order, the work's index
+// among them (-1 when the listing doesn't name it), and the ids it goes by.
+type seriesPlace struct {
+	name    string
+	members []seriesMember
+	at      int
+	workID  string // as asked
+	self    string // the live slug works/{id} answered with
+}
+
+// isSelf reports whether a listed id is the work itself (under either id).
+func (p seriesPlace) isSelf(id string) bool { return id == p.workID || id == p.self }
+
+// findInSeries places workID in its reading series (readingSeries' choice of its
+// memberships), SeriesGlossary's walk. members is nil for a work metaserve doesn't
+// know or one with no series. ok=false is a failed read of the work or its
+// listing (never cached).
+func (c *Client) findInSeries(ctx context.Context, workID string) (seriesPlace, bool) {
+	work, found, ok := c.workDetail(ctx, workID)
+	if !ok {
+		return seriesPlace{}, false
+	}
+	if !found {
+		return seriesPlace{at: -1, workID: workID}, true
+	}
+	return c.locate(ctx, workID, work, readingSeries(work.memberships))
+}
+
+// locate places workID (its works/{id} detail work) in series' listing, the
+// step findInSeries and EarlierVolumes share. A nil or id-less series is no
+// listing: members nil. ok=false is a failed read of the listing (never cached).
+func (c *Client) locate(ctx context.Context, workID string, work workVal, series *SeriesRef) (seriesPlace, bool) {
+	place := seriesPlace{at: -1, workID: workID}
+	if series == nil || series.ID == "" {
+		return place, true
+	}
+	members, ok := c.seriesWorks(ctx, series.ID)
+	if !ok {
+		return seriesPlace{}, false
+	}
+	// The listing names the work by its live slug (a merge's survivor), so a
+	// retired workID is placed under the id works/{id} answered with.
+	place.name, place.members, place.self = series.Name, members, liveWorkID(workID, work.id)
+	place.at = slices.IndexFunc(members, func(m seriesMember) bool { return place.isSelf(m.id) })
+	return place, true
 }
 
 // workCharacterNames returns one work's usable character names and aliases. It

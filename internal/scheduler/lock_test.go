@@ -17,6 +17,9 @@ func bk(id int64, series, pos, st string) store.Book {
 	return store.Book{ID: id, Series: series, SeriesPos: pos, State: st}
 }
 
+// The lock is about books this Bridge runs, never the catalogue: an earlier
+// volume whose recaps exist only in the community database is not in the store,
+// so the lowest book here holds it at once (Bridge 21c).
 func TestLockHoldersSeriesOrdering(t *testing.T) {
 	// Same series, positions 1 and 2, both mid-pipeline: only pos 1 holds.
 	books := []store.Book{

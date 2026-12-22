@@ -15,8 +15,12 @@ file as a chapter.
   exactly. Preserve sanctioned probable names whose notes cite an official source,
   wiki page title, multiple agreeing references, or whose spelling is an ordinary
   English name. Use role labels only for entries explicitly marked unresolved.
-{{end}}{{if .HasInherited}}- `knowledge-inherited.md` - the previous book's final state.
-  Carry forward only returning cast and still-relevant series threads. Do not
+{{end}}{{if .HasInherited}}{{if .InheritedCommunity}}- `knowledge-inherited.md` - the previous book's end state from the community
+  metadata database: its cast and recap only, with no chapter notes, no REVEALS and
+  no THREADS (a thread is known only as far as its recap and ending state it). Carry
+  forward only returning cast and still-relevant series threads, in your own words
+  (it is CC BY-SA text: never copy its wording). Mark carried cast `prior book`.{{else}}- `knowledge-inherited.md` - the previous book's final state.
+  Carry forward only returning cast and still-relevant series threads.{{end}} Do not
   attribute inherited facts to a current-book chapter.{{end}}
 - `out/` - the only place you may write.
 

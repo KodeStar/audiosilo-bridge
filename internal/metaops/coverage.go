@@ -265,10 +265,13 @@ type lookupVal struct {
 type workVal struct {
 	// id is the slug the API answered under: for a slug a merge RETIRED, meta's 301
 	// is followed and the body names the survivor.
-	id         string
-	title      string
-	series     *SeriesRef
-	recordings []RecordingRef
+	id    string
+	title string
+	// memberships are every series the work is listed in, as works/{id} sends
+	// them: readingSeries picks the one it is read in, seriesNamed the one a book
+	// is stored under (the carryover).
+	memberships []SeriesRef
+	recordings  []RecordingRef
 	// charNames are the work's character names and aliases, in sidecar order and
 	// unfiltered. SeriesGlossary filters them; caching them raw keeps this the
 	// single decode of the works/{id} payload.
@@ -316,6 +319,25 @@ func readingSeries(refs []SeriesRef) *SeriesRef {
 	return cloneSeriesRef(&refs[i])
 }
 
+// seriesNamed picks the membership named series out of a work's memberships, by
+// the Bridge's tolerant series-name rule (match.NormalizeSeries, as the import
+// matches a book's series): "The Discworld Series" names "Discworld". Of several
+// so named, readingSeries chooses. nil when none is, or series has no name: a
+// book stored in a series the work isn't listed in has no community series.
+func seriesNamed(refs []SeriesRef, series string) *SeriesRef {
+	target := match.NormalizeSeries(series)
+	if target == "" {
+		return nil
+	}
+	var named []SeriesRef
+	for _, r := range refs {
+		if match.NormalizeSeries(r.Name) == target {
+			named = append(named, r)
+		}
+	}
+	return readingSeries(named)
+}
+
 // WorkSearchResult is one work hit from the /meta/search proxy, flattened to the
 // shape the Library UI's manual-match picker consumes (authors as plain names).
 type WorkSearchResult struct {
@@ -340,7 +362,7 @@ type Client struct {
 	searchVerd *ttlCache[string, searchVal]          // key: normalized title|author
 	searchFeed *ttlCache[string, []WorkSearchResult] // key: "<limit>:<query>"
 	glossaries *ttlCache[string, Glossary]           // key: work id (see glossary.go)
-	seriesFeed *ttlCache[string, []string]           // key: series id -> member work ids
+	seriesFeed *ttlCache[string, []seriesMember]     // key: series id -> its members (glossary.go)
 }
 
 // ErrDisabled is returned by the search/manual-match paths when the client has no
@@ -363,7 +385,7 @@ func NewClient(baseURL string) *Client {
 		searchVerd: newTTLCacheCap[string, searchVal](time.Now, coverageTTL, verdictCacheCap),
 		searchFeed: newTTLCache[string, []WorkSearchResult](time.Now, searchProxyTTL),
 		glossaries: newTTLCache[string, Glossary](time.Now, coverageTTL),
-		seriesFeed: newTTLCache[string, []string](time.Now, coverageTTL),
+		seriesFeed: newTTLCache[string, []seriesMember](time.Now, coverageTTL),
 	}
 }
 
@@ -444,7 +466,7 @@ func (c *Client) CoverageForWork(ctx context.Context, workID string) (Coverage, 
 	}
 	return Coverage{
 		Available: true, Known: true, WorkID: liveWorkID(workID, v.id),
-		MatchedBy: "manual", WorkTitle: v.title, Series: cloneSeriesRef(v.series),
+		MatchedBy: "manual", WorkTitle: v.title, Series: readingSeries(v.memberships),
 		HasCharacters: v.hasChars, HasRecaps: v.hasRecap,
 		Recordings: cloneRecordingRefs(v.recordings),
 	}, nil
@@ -498,7 +520,7 @@ func (c *Client) workCoverage(ctx context.Context, workID, matchedBy, workTitle 
 	if v, found, ok := c.workDetail(ctx, workID); ok && found {
 		cov.HasCharacters = v.hasChars
 		cov.HasRecaps = v.hasRecap
-		cov.Series = cloneSeriesRef(v.series)
+		cov.Series = readingSeries(v.memberships)
 		cov.Recordings = cloneRecordingRefs(v.recordings)
 	}
 	return cov
@@ -619,11 +641,25 @@ type workPayload struct {
 	// Characters carries the names too, not just presence: SeriesGlossary needs
 	// them, and decoding them here keeps one cache entry per work (a sibling of
 	// the book being processed is usually already warm from the coverage path).
+	// Role and description are read only by CarryoverSidecars (carryover.go),
+	// which never caches them: workDetail keeps names and presence alone.
 	Characters []struct {
-		Name    string   `json:"name"`
-		Aliases []string `json:"aliases"`
+		Name        string   `json:"name"`
+		Aliases     []string `json:"aliases"`
+		Role        string   `json:"role"`
+		Description string   `json:"description"`
 	} `json:"characters"`
-	Recaps     []json.RawMessage `json:"recaps"`
+	Recaps []struct {
+		Through struct {
+			Chapter int `json:"chapter"`
+		} `json:"through"`
+		Scope string `json:"scope"`
+		Text  string `json:"text"`
+	} `json:"recaps"`
+	RecapSummary *struct {
+		InShort string `json:"in_short"`
+		Ending  string `json:"ending"`
+	} `json:"recap_summary"`
 	Recordings []struct {
 		ID        string `json:"id"`
 		Narrators []struct {
@@ -672,7 +708,7 @@ func (c *Client) readWorkDetail(ctx context.Context, workID string) (workVal, er
 		return workVal{}, err
 	}
 	v := workVal{id: res.ID, title: res.Title, hasChars: len(res.Characters) > 0, hasRecap: len(res.Recaps) > 0}
-	v.series = readingSeries(res.Series)
+	v.memberships = res.Series
 	for _, ch := range res.Characters {
 		v.charNames = append(v.charNames, ch.Name)
 		v.charNames = append(v.charNames, ch.Aliases...)

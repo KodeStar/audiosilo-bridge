@@ -46,6 +46,11 @@ type MetaCoverage interface {
 	// interface would reintroduce exactly that failure mode - a wrapper or a
 	// signature change would drop the glossary with no error and no stage note.
 	SeriesGlossary(ctx context.Context, workID string) (metaops.Glossary, error)
+	// EarlierVolumes and CarryoverSidecars feed the fact pass's series carryover
+	// from community recaps (resolveCarryover, series.go), held here for the same
+	// reason: a dropped method would quietly turn a book 2 into a series opener.
+	EarlierVolumes(ctx context.Context, workID, series string, limit int) (vols []metaops.Volume, inSeries, ok bool)
+	CarryoverSidecars(ctx context.Context, workID string) (metaops.VolumeSidecars, error)
 }
 
 // TokenResolver resolves a GitHub credential for the issue/pr contribution modes.
