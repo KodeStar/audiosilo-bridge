@@ -53,6 +53,9 @@ type Options struct {
 	DataDir         string
 	Probe           ProbeFunc
 	Streamer        Streamer
+	// ChaptersTimeout bounds the GET of an episode's <podcast:chapters>
+	// JSON (default 10 s).
+	ChaptersTimeout time.Duration
 	Wait            func(context.Context, time.Duration) error
 	Fault           podcast.Boundary // the journal's boundaries, "load" when a resume's start checks its partial (loadCheckpoint), "partial" when a resume checks it before the ranged GET, "append" before the append opens it, and "rehash" before a download is read back (written)
 	BudgetNow       func() time.Time

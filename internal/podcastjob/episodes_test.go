@@ -426,11 +426,16 @@ func TestPrivateEnclosureIdentityAndNoPlaintextCheckpoint(t *testing.T) {
 	s := h.handler.s
 	s.o.Vault.Set(secrets.PodcastFeedName(f.ShowID), h.http.URL+"/private?token=TOKEN_CANARY")
 	s.o.Fetcher = feedFetcher(func(context.Context, netguard.Request) (*netguard.Response, error) {
-		return &netguard.Response{Status: 200, URL: h.http.URL, Body: []byte(`<rss version="2.0"><channel><title>Private</title><item><guid>https://private.example/guid/TOKEN_CANARY</guid><title>Current generation</title><enclosure url="` + h.http.URL + `/audio?secret=TOKEN_CANARY" type="audio/mpeg" /></item></channel></rss>`)}, nil
+		return &netguard.Response{Status: 200, URL: h.http.URL, Body: []byte(`<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Private</title><item><guid>https://private.example/guid/TOKEN_CANARY</guid><title>Current generation</title><enclosure url="` + h.http.URL + `/audio?secret=TOKEN_CANARY" type="audio/mpeg" /><podcast:chapters url="` + h.http.URL + `/chapters.json?secret=TOKEN_CANARY" type="application/json+chapters"/></item></channel></rss>`)}, nil
 	})
-	enc, err := s.enclosure(context.Background(), f, f.Episodes[0])
+	item, err := s.enclosure(context.Background(), f, f.Episodes[0])
+	enc := item.Enclosure
 	if err != nil || !strings.Contains(enc.URL, "secret=TOKEN_CANARY") {
 		t.Fatal(enc, err)
+	}
+	// Its chapters URL too, which its feed.json keeps no more than the enclosure's.
+	if !strings.Contains(item.ChaptersURL, "/chapters.json?secret=TOKEN_CANARY") {
+		t.Fatal("private chapters URL", item.ChaptersURL)
 	}
 	root, _ := os.OpenRoot(h.mount)
 	defer root.Close()

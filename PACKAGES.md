@@ -3211,6 +3211,21 @@ internal/
             fixtures and URL vectors are shared with the server.
             Phase 2c-2a adds Fetch validation/generation transitions, bounded
             chronological ID3 CHAP attachments and pure install/delete journals.
+            bridge#186 (v2.8.0): a chapters attachment's from is id3_chap,
+            podcast_chapters or show_notes (ValidChapterList takes all three,
+            one shape). stamps.go: NoteStamps reads the show notes' lines and
+            list items that start with [h:]mm:ss and a title (block elements
+            and line breaks end a line; at least 2, strictly increasing, at
+            most 200, else none), ChaptersJSON a <podcast:chapters> document
+            (startTime and title entries, toc:false and bad entries skipped,
+            order as given), StampChapters the list for a fetch (every stamp
+            before the audio's end, an "Intro" from 0 when the first is
+            later). The parse keeps the notes' stamps (content:encoded, else
+            the description, raw: the stored description is plain text, its
+            lines joined and clipped) as Episode.NotesChapters, feed.json's
+            optional notes_chapters, redacted for a private feed; over the
+            cap they are shed (removed episodes' first, then all) before the
+            feed is compared, so an unchanged feed over the cap writes nothing.
             Journals are serving barriers. Delete recovery aborts when audio has not
             moved to owned trash; only a moved deletion is completed without a fresh
             aggregate. Install recovery aborts (abortInstall, a warning in the log)
@@ -3284,6 +3299,16 @@ internal/
             running on after a rename by hand never brings the old name back.
   podcastjob/ podcast.fetch opts into the interactive reserve (2c-2b), with
             download as its ordinary lane. Subscribe, poll and retain do not opt in.
+            A fetch's chapters (bridge#186) come from the first source that
+            gives a valid list: the audio's ID3 CHAP frames, then the item's
+            <podcast:chapters> JSON (chapters.go: GET through the guarded
+            client, 1 MiB and 10 s, Options.ChaptersTimeout in tests; a
+            private feed's URL from the feed fetched again for its
+            enclosure), then feed.json's notes_chapters. A failed, slow or
+            oversized GET falls through, logged by its code only, never the
+            fetch's failure. The list is made once per generation: a poll
+            (show notes changed or not) and a fetch that reuses the audio
+            never rewrite it.
             podcast.subscribe and podcast.poll (light lane): require the
             heartbeat's podcasts kind and the checked writable mount at each
             write. While no check stands at that mount (none yet, unanswered, a

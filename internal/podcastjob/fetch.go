@@ -437,12 +437,16 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 	// next attempt to resume (unresolved); any other (the feed gone, no
 	// enclosure for the episode in it) leaves nothing to resume it from.
 	var enc podcast.Enclosure
+	// The episode's <podcast:chapters> URL: feed.json's, or for a private
+	// feed (whose feed.json keeps none) the one its feed names, once the
+	// enclosure is resolved from it.
+	chaptersURL := e.ChaptersURL
 	resolve := func() error {
 		if enc.URL != "" {
 			return nil
 		}
 		got, err := s.enclosure(ctx, f, e)
-		enc = got
+		enc, chaptersURL = got.Enclosure, got.ChaptersURL
 		var failure *netguard.Error
 		unresolved = errors.As(err, &failure) && netguard.Retryable(failure)
 		return err
@@ -563,6 +567,9 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 	}
 	chapters := podcast.ReadCHAP(rd, e.Path, received)
 	_ = rd.Close()
+	if chapters == nil {
+		chapters = s.fallbackChapters(ctx, e, chaptersURL, received)
+	}
 	rep.Progress(jobs.Progress{Step: "writing", Code: jobs.SaySavingEpisode})
 	// A case-only rename by hand since the follow above: the show lock is
 	// taken under the folder's spelling on disk, as every other job takes it.
@@ -878,26 +885,27 @@ func (s *service) episodeRescan(ctx context.Context, id int64, p string) error {
 	return nil
 }
 
-// enclosure is episode e's enclosure: from feed.json, or for a private feed
-// (whose feed.json keeps no URL) from the feed itself, fetched again.
-func (s *service) enclosure(ctx context.Context, f *podcast.Feed, e podcast.Episode) (podcast.Enclosure, error) {
+// enclosure is episode e as its feed lists it now, for its enclosure (and
+// its chapters URL): e from feed.json, or for a private feed (whose
+// feed.json keeps no URL) the item of the feed itself, fetched again.
+func (s *service) enclosure(ctx context.Context, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
 	if !f.Private {
 		if e.Enclosure.URL == "" {
-			return podcast.Enclosure{}, fail("enclosure_missing", "The episode has no available enclosure.")
+			return podcast.Episode{}, fail("enclosure_missing", "The episode has no available enclosure.")
 		}
-		return e.Enclosure, nil
+		return e, nil
 	}
 	raw, err := s.feedURL("", true, secrets.PodcastFeedName(f.ShowID), "The private feed address is invalid.")
 	if err != nil {
-		return podcast.Enclosure{}, err
+		return podcast.Episode{}, err
 	}
 	resp, err := s.o.Fetcher.Fetch(ctx, netguard.Request{URL: raw, MaxBytes: s.o.MaxFeedBytes})
 	if err != nil {
-		return podcast.Enclosure{}, err
+		return podcast.Episode{}, err
 	}
 	parsed, err := podcast.ParseExisting(resp.Body, resp.URL)
 	if err != nil {
-		return podcast.Enclosure{}, err
+		return podcast.Episode{}, err
 	}
 	var exact, weak []podcast.Episode
 	for _, candidate := range parsed.Episodes {
@@ -913,12 +921,12 @@ func (s *service) enclosure(ctx context.Context, f *podcast.Feed, e podcast.Epis
 		}
 	}
 	if len(exact) == 1 && exact[0].Enclosure.URL != "" {
-		return exact[0].Enclosure, nil
+		return exact[0], nil
 	}
 	if len(exact) == 0 && len(weak) == 1 && weak[0].Enclosure.URL != "" {
-		return weak[0].Enclosure, nil
+		return weak[0], nil
 	}
-	return podcast.Enclosure{}, fail("enclosure_missing", "The episode enclosure could not be identified.")
+	return podcast.Episode{}, fail("enclosure_missing", "The episode enclosure could not be identified.")
 }
 
 // download fetches the episode's enclosure enc (run's, resolved once per job
