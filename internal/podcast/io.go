@@ -12,8 +12,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
 	"golang.org/x/text/unicode/norm"
@@ -176,29 +174,21 @@ func SameFolder(root *os.Root, a, b string) bool {
 	if a == b {
 		return true
 	}
-	if foldName(a) != foldName(b) || !sameFile(root, a, b) {
-		return false
-	}
-	x, err := root.Lstat(a + "/feed.json")
-	if err != nil {
-		return false
-	}
-	y, err := root.Lstat(b + "/feed.json")
-	if err != nil || !SameStat(x, y) {
+	if foldName(a) != foldName(b) || !bothAre(root, a, b, identical) || !bothAre(root, a+"/feed.json", b+"/feed.json", SameStat) {
 		return false
 	}
 	names, err := listNames(root, ".")
 	return err == nil && (!slices.Contains(names, a) || !slices.Contains(names, b))
 }
 
-// sameFile reports whether a and b in root have one file identity.
-func sameFile(root *os.Root, a, b string) bool {
+// bothAre reports whether a and b in root are both there and same holds of them.
+func bothAre(root *os.Root, a, b string, same func(x, y os.FileInfo) bool) bool {
 	x, err := root.Lstat(a)
 	if err != nil {
 		return false
 	}
 	y, err := root.Lstat(b)
-	return err == nil && identical(x, y)
+	return err == nil && same(x, y)
 }
 
 // identical is os.SameFile; tests replace it to stand in for a filesystem that
@@ -280,7 +270,7 @@ func RealName(root *os.Root, name string) (string, error) {
 // nothing, or another file. false when it cannot tell (no such letter, another
 // failure).
 func caseMatters(root *os.Root, dir, base string, st os.FileInfo) bool {
-	i := strings.IndexFunc(base, func(r rune) bool { return r < utf8.RuneSelf && unicode.IsLetter(r) })
+	i := strings.IndexFunc(base, func(r rune) bool { return 'a' <= r|0x20 && r|0x20 <= 'z' })
 	if i < 0 {
 		return false
 	}

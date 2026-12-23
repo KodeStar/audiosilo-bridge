@@ -102,9 +102,8 @@ type shared struct {
 	// without searching the whole library again.
 	unfound map[string]time.Time
 	// owners is, per library folder, the show each show folder's feed.json
-	// named when relocate last searched there: a search for a show no folder
-	// holds (one deleted by hand, polled on and on) reads again only the
-	// files that changed since.
+	// named when relocate last searched there in vain. An inner map never
+	// changes once set.
 	owners map[string]map[string]owner
 }
 
@@ -329,9 +328,10 @@ func (h *Poll) Run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 
 // ceiling bounds a subscribe's or a poll's work before and after its feed's
 // fetch, which has a bound of its own (netguard.PatientLimit: a slow feed that
-// keeps moving), so a slow feed never leaves its save short of time. It starts
-// once the job holds its lock, never spent on a wait. The wait for
-// the library's mapping check is bounded by one more ceiling, which a poll's
+// keeps moving), so a slow feed never leaves its save short of time: a
+// subscribe's starts once it holds its lock and again once it has the feed, a
+// poll's once it has the feed. Neither is spent on a wait. The wait for the
+// library's mapping check is bounded by one more ceiling, which a poll's
 // wait for its show shares (a subscribe's for its library waits on that
 // follow's own ceiling). A retain's covers its whole run.
 const ceiling = 3 * time.Minute
@@ -1240,7 +1240,8 @@ func (s *service) lockShowToWrite(ctx context.Context, root *os.Root, lib link.L
 // unfoundFor is how long a show folder that could not be read, its show held
 // by no other folder, fails its jobs without a search of the library: a
 // feed.json the Bridge cannot read would otherwise cost every job of the
-// show (a fetch per episode) a read of every show's feed.json.
+// show (a fetch per episode) a listing of the library and a look at every
+// show's feed.json (a read of those new or changed since: owners).
 const unfoundFor = time.Minute
 
 // wasUnfound reports whether lockShow searched the library for show id within
@@ -1342,14 +1343,20 @@ func (s *service) relocate(ctx context.Context, root *os.Root, lib link.Library,
 	if err != nil {
 		return ""
 	}
-	known, now := s.ownersIn(root.Name()), map[string]owner{}
+	s.mu.Lock()
+	known := s.owners[root.Name()]
+	s.mu.Unlock()
+	now := map[string]owner{}
 	for _, e := range entries {
 		name := e.Name()
-		if !e.IsDir() || !podcast.ValidShow(name) || tried != "" && podcast.SameFolder(root, tried, name) {
+		if !e.IsDir() || !podcast.ValidShow(name) || podcast.SameFolder(root, tried, name) {
 			continue
 		}
-		st, serr := root.Lstat(name + "/feed.json") // before the read: a file replaced meanwhile differs from it
-		if o, ok := known[name]; ok && serr == nil && o.show != id && podcast.SameStat(o.file, st) {
+		st, err := root.Lstat(name + "/feed.json") // before the read: a file replaced meanwhile differs from it
+		if err != nil {
+			continue
+		}
+		if o, ok := known[name]; ok && o.show != id && podcast.SameStat(o.file, st) {
 			now[name] = o
 			continue
 		}
@@ -1360,26 +1367,12 @@ func (s *service) relocate(ctx context.Context, root *os.Root, lib link.Library,
 		if f.ShowID == id {
 			return podcast.FeedFolder(root, f, name) // as its feed spells it, which a normalising filesystem may list otherwise
 		}
-		if serr == nil {
-			now[name] = owner{st, f.ShowID}
-		}
+		now[name] = owner{st, f.ShowID}
 	}
-	s.setOwners(root.Name(), now)
+	s.mu.Lock()
+	s.owners[root.Name()] = now
+	s.mu.Unlock()
 	return ""
-}
-
-// ownersIn is what the last whole search of library folder mount read (owners;
-// never changed once set).
-func (s *service) ownersIn(mount string) map[string]owner {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.owners[mount]
-}
-
-func (s *service) setOwners(mount string, now map[string]owner) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.owners[mount] = now
 }
 
 // readShow recovers show's pending journals and reads its feed.json, under

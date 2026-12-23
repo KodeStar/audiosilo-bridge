@@ -612,10 +612,13 @@ func complete(root *os.Root, f *Feed, j Journal, now time.Time, fault Boundary, 
 // renamed back by hand, left it naming a folder that is gone, and no take-in
 // would run to move it back. ErrInvalidFile for one that is not this show's
 // (its show id, and its episode's id and file name) or whose folder is still
-// there: it stays as it is.
+// there: it stays as it is, as one naming show already does (no error).
 func RehomeTrash(root *os.Root, show string, j Journal) (Journal, error) {
-	if j.Op != "delete" || !ValidShow(show) {
+	if j.Op != "delete" {
 		return j, ErrInvalidFile
+	}
+	if path.Dir(j.Path) == show {
+		return j, nil
 	}
 	f, err := Read(root, show)
 	if err != nil {

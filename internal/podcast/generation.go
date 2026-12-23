@@ -122,20 +122,10 @@ func Matches(root *os.Root, name string, fetch *Fetch) bool {
 
 // Holds reports whether name is a regular file of size bytes whose hex
 // sha256 is sum. A file that could not be read to tell does not hold them
-// (Verify tells the two apart).
+// (Prove tells the two apart).
 func Holds(root *os.Root, name string, size int64, sum string) bool {
-	ok, err := Verify(root, name, size, sum)
-	return ok && err == nil
-}
-
-// Verify is Holds for a caller that must tell a file proven to hold other
-// content (false, no error: another size, or read in full to another hash)
-// from one that could not be read to tell (the error: not there, not a
-// regular file, or a read that failed, as a network share's does for a
-// moment). Only the first says the content changed.
-func Verify(root *os.Root, name string, size int64, sum string) (bool, error) {
 	p, err := Prove(root, name, size, sum)
-	return p != nil, err
+	return p != nil && err == nil
 }
 
 // Proof is a file Prove read in full: its content's hash and the file as it
@@ -145,8 +135,12 @@ type Proof struct {
 	file os.FileInfo
 }
 
-// Prove is Verify answering the proof of a file that holds the content (nil:
-// it holds other content), for a later check to stand on (stands).
+// Prove is Holds answering a proof for a later check to stand on (stands), and
+// for a caller that must tell a file proven to hold other content (nil, no
+// error: another size, or read in full to another hash) from one that could
+// not be read to tell (the error: not there, not a regular file, or a read
+// that failed, as a network share's does for a moment). Only the first says
+// the content changed.
 func Prove(root *os.Root, name string, size int64, sum string) (*Proof, error) {
 	f, err := OpenRegular(root, name)
 	if err != nil {

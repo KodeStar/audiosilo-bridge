@@ -3182,8 +3182,7 @@ internal/
             feed's asked again for an enclosure) waits 60 s for each and 5 min
             in all (PatientLimit), as some hosts build a large feed on demand or
             send it slowly, and starts no try later than 90 s in, so a silent
-            host is asked twice. Artwork, chapters lists, covers and episodes
-            keep the short waits. More than 10 redirects is
+            host is asked twice. Nothing else is Patient. More than 10 redirects is
             redirect_loop (server#403; http_310 before). Bad gzip data (empty, header,
             checksum, stream) fails at once as not_a_feed; a read the connection
             broke is retried. Errors never contain remote text or URLs.
@@ -3213,9 +3212,10 @@ internal/
             date), so a weak match never takes an episode whose own item is still
             listed. An enclosure's path does not make two items one episode when
             both name a guid and the guids differ (sameListing, bridge#153:
-            "/play.mp3?id=1" and "?id=2", a "latest.mp3" replaced each day): the
-            title or the date must agree too, both when only the query differs
-            and the kept episode's own item is listed beside it. Items with no
+            "/play.mp3?id=1" and "?id=2", a "latest.mp3" replaced each day). At
+            one address the title or the date must agree too; when the query
+            differs both must (a missing date says nothing), or the date alone
+            once the kept episode's own item is not listed. Items with no
             guid keep the older rule: their id IS the enclosure's path, so
             telling them apart would change ids that listeners' places hang
             on. EnclosureBase drops the query only when the path names an
@@ -3301,15 +3301,12 @@ internal/
             filesystem that keeps names as given (Linux) the two forms are two
             folders, and a rename by hand from one to the other is a rename.
             SameFolder never trusts the folders' inode alone (some FUSE and CIFS
-            mounts give two folders one, bridge#153): the names must differ only
-            in case or normal form, both must open one feed.json (file, size and
-            time: SameStat) and the library's listing must not hold both; any
-            doubt says two folders, so a like-named copy is refused, never taken
-            in. RealName answers only such a spelling, and lists the parent only
-            where the filesystem does not tell names apart by case (caseMatters:
-            one letter in the other case opens nothing): never on Linux's own
-            filesystems, at each look on APFS and SMB, where a fetch's two looks
-            after its download are what catches a rename made meanwhile.
+            mounts give two folders one, bridge#153); any doubt says two
+            folders, so a like-named copy is refused, never taken in. RealName
+            answers only a spelling differing in case or normal form, and does
+            not list the parent where one ASCII letter in the other case opens
+            nothing (caseMatters: Linux's own filesystems; a name with no such
+            letter is listed everywhere).
             RecoverShow
             resolves a journal naming a folder that is gone (or this one spelt
             otherwise) to the show's folder when it is the show's by its show
@@ -3319,12 +3316,11 @@ internal/
             refuses, while a feed.json that cannot be read for it (over the
             read cap, a read the library failed) fails with the read's error,
             never ErrInvalidFile. Holds is Matches' size and hash check without
-            a pin; Verify tells a file proven to hold other content from one
-            that could not be read to tell (its error). Prove is Verify answering
-            a Proof, on which PublishProven stands while the staged audio is the
-            same file, size and time as when it was read: a fetch reads its
-            download back once, and the publication hashes it again only when
-            something wrote to it since (the boundary "hash"). RehomeTrash does
+            a pin; Prove tells a file proven to hold other content from one
+            that could not be read to tell (its error), and answers a Proof on
+            which PublishProven stands while the staged audio is the same file,
+            size and time: a fetch hashes its download once more, not twice,
+            unless something wrote to it since. RehomeTrash does
             for a committed trash manifest what rehome does for a journal.
             EnsureDir never makes the show folder itself, so a job
             running on after a rename by hand never brings the old name back.
@@ -3382,12 +3378,10 @@ internal/
             poll, retain or fetch whose folder is gone, or cannot be read (an
             unreadable feed.json, a refused copy of another show; a copy of its
             own show still fails), finds the show by its id
-            (lockShow, relocate: the cache row, then every folder; a search
-            remembers which show each feed.json named (owners) and the next one
-            reads only those new or changed since, so the polls of a show deleted
-            by hand no longer read every feed.json, while a folder renamed or put
-            back is still found; relocate and find read a folder the row and the
-            listing spell in two normal forms once); one whose
+            (lockShow, relocate: the cache row, then every folder; a search in
+            vain, as each poll of a show deleted by hand makes, remembers which
+            show each feed.json named (owners), and the next one reads only
+            those new or changed since, or refused then); one whose
             folder holds another show (names swapped by hand) releases that
             show lock and takes the other folder's (lockShow; never two show
             locks, and a fetch does this before its own locks); a follow joins
@@ -3468,7 +3462,7 @@ internal/
             at its path is followed every 10 s, the wait doubling up to 5 min
             while a follow finds no new place (a show folder deleted outright
             costs each one a search of the library). After the download the
-            partial is hashed again (written, podcast.Verify) before the probe:
+            partial is hashed again (written, podcast.Prove) before the probe:
             a copy of
             the folder made over it in place (cp into the same folder) rewrites
             the open file, the same inode, so no check by path sees it, and a
@@ -3547,7 +3541,7 @@ internal/
             once old. A show folder that cannot be read and whose show no
             other folder holds is searched for once a minute (lockShow's
             unfound, on the monotonic clock): the jobs meanwhile fail as the
-            first did without reading every show's feed.json again. One the Bridge stops
+            first did without another look at every show folder. One the Bridge stops
             meanwhile keeps its record (read, not loaded, at the stop), and
             the resumed job goes on from the partial there. An episode path the
             server answers not_indexable (its show folder renamed since the

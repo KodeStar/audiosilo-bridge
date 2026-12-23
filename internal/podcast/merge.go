@@ -47,8 +47,7 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 	// marks an item whose own episode another item of the feed claimed first.
 	claims := make([]int, len(items))
 	dup := make([]bool, len(items))
-	owner := map[int]int{} // the item that claimed each kept episode
-	matched := func(i int) bool { _, ok := owner[i]; return ok }
+	owner := slices.Repeat([]int{-1}, len(old)) // the item that claimed each kept episode (-1: none)
 	for n, e := range items {
 		claims[n] = -1
 		i, ok := identities[Identity(e)]
@@ -56,7 +55,7 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 			i, ok = ids[EpisodeID(e)]
 		}
 		switch {
-		case ok && matched(i):
+		case ok && owner[i] >= 0:
 			dup[n] = true
 		case ok:
 			owner[i], claims[n] = n, i
@@ -71,20 +70,19 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 		// under it, and one claimed already is listed again (an alias). The
 		// last in the list first, as ever.
 		if !f.Private {
-			again := false
 			for _, i := range slices.Backward(urls[EnclosureBase(e.Enclosure.URL)]) {
-				if matched(i) {
-					again = again || sameListing(e, items[owner[i]], true)
+				if owner[i] >= 0 {
+					dup[n] = dup[n] || sameListing(e, items[owner[i]], true)
 				} else if sameListing(e, old[i], false) {
-					owner[i], claims[n] = n, i
+					owner[i], claims[n], dup[n] = n, i, false
 					break
 				}
 			}
-			if dup[n] = again && claims[n] < 0; dup[n] || claims[n] >= 0 {
+			if dup[n] || claims[n] >= 0 {
 				continue
 			}
 		}
-		if i, ok := titles[e.Title+"|"+e.Published]; ok && !matched(i) {
+		if i, ok := titles[e.Title+"|"+e.Published]; ok && owner[i] < 0 {
 			owner[i], claims[n] = n, i
 		}
 	}
@@ -108,7 +106,7 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 		out = append(out, e)
 	}
 	for i, e := range old {
-		if matched(i) {
+		if owner[i] >= 0 {
 			continue
 		}
 		if e.RemovedAt == "" {

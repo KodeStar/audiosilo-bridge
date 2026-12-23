@@ -95,22 +95,16 @@ func (s *service) cleanOwned(ctx context.Context, root *os.Root, lib link.Librar
 			continue
 		}
 		j, err := podcast.ReadJournal(root, dir+"/"+entry.Name()+"/transaction.json")
-		if err != nil || !podcast.ValidEpisodePath(j.Path) || j.TrashDir != ".audiosilo-trash/podcasts/"+entry.Name() || !old(j.Fetch.DeletedAt) || live(j.Path) {
-			continue
-		}
 		at := show + "/" + path.Base(j.Path)
-		if live(at) {
+		if err != nil || !podcast.ValidEpisodePath(j.Path) || j.TrashDir != ".audiosilo-trash/podcasts/"+entry.Name() || !old(j.Fetch.DeletedAt) || live(j.Path) || live(at) {
 			continue
 		}
 		locked(at, func() {
 			// A manifest naming a gone folder this show's folder had for a while
-			// is the show's own (RehomeTrash): cleaned at the same age as any.
-			if j.Path != at {
-				if j, err = podcast.RehomeTrash(root, show, j); err != nil {
-					return
-				}
+			// is the show's own: cleaned at the same age as any.
+			if j, err := podcast.RehomeTrash(root, show, j); err == nil {
+				_ = podcast.CleanupTrash(root, j)
 			}
-			_ = podcast.CleanupTrash(root, j)
 		})
 	}
 }

@@ -3185,39 +3185,19 @@ func TestAFolderListedInAnotherNormalFormIsReadOnce(t *testing.T) {
 	}
 }
 
-// A download is read back and hashed once: the publication stands on that
-// read while the partial is as it was. One written to between the two is
-// hashed again there, and other bytes are never published.
+// A download is read back and hashed once: the fetch hands the publication the
+// proof of that read (what a partial written to since costs:
+// podcast.TestPublishProvenHashesOnlyWhatChanged).
 func TestADownloadIsReadBackOnce(t *testing.T) {
-	for _, changed := range []bool{false, true} {
-		h, job := audioHarness(t)
-		audio := data(t, "chap-v24-reverse.mp3")
-		setAudio(h, func(w http.ResponseWriter, _ *http.Request) { w.Write(audio) })
-		show := filepath.Join(h.mount, "Fixture Show")
-		hits := map[string]int{}
-		s := h.handler.s
-		s.o.Fault = func(at string) error { hits[at]++; return nil }
-		s.o.Probe = func(context.Context, *os.File) (ProbeResult, error) {
-			if changed {
-				later := time.Now().Add(time.Minute)
-				for _, p := range partials(show) {
-					if err := os.WriteFile(p, bytes.Repeat([]byte{0x55}, len(audio)), 0o600); err != nil {
-						t.Error(err)
-					}
-					if err := os.Chtimes(p, later, later); err != nil {
-						t.Error(err)
-					}
-				}
-			}
-			return ProbeResult{DurationMS: 4056, Codec: "mp3", ContentType: "audio/mpeg"}, nil
-		}
-		res, err := h.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
-		_, there := os.Lstat(filepath.Join(h.mount, *job.Path))
-		if want := map[bool]int{false: 0, true: 1}[changed]; hits["rehash"] != 1 || hits["hash"] != want {
-			t.Fatal("changed", changed, "hashes", hits)
-		}
-		if (err != nil) != changed || errors.Is(there, os.ErrNotExist) != changed {
-			t.Fatal("changed", changed, res, err, there)
-		}
+	h, job := audioHarness(t)
+	audio := data(t, "chap-v24-reverse.mp3")
+	setAudio(h, func(w http.ResponseWriter, _ *http.Request) { w.Write(audio) })
+	hits := map[string]int{}
+	h.handler.s.o.Fault = func(at string) error { hits[at]++; return nil }
+	if res, err := h.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter()); err != nil {
+		t.Fatal(res, err)
+	}
+	if hits["rehash"] != 1 || hits["hash"] != 0 {
+		t.Fatal("hashes", hits)
 	}
 }

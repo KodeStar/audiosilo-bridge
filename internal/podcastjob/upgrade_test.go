@@ -17,14 +17,6 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/podcast"
 )
 
-// noStream fails the test on any episode download.
-type noStream struct{ t *testing.T }
-
-func (n noStream) Stream(_ context.Context, r netguard.StreamRequest) (*netguard.StreamResponse, error) {
-	n.t.Error("an episode was downloaded again", r.URL)
-	return nil, errors.New("no downloads")
-}
-
 // tree is every file and folder under dir.
 func tree(t *testing.T, dir string) []string {
 	t.Helper()
@@ -65,7 +57,10 @@ func TestAShowOfAnEarlierBridgeIsPolledUnchanged(t *testing.T) {
 		h := newHarness(t)
 		s := h.handler.s
 		s.o.DataDir = h.data
-		s.o.Streamer = noStream{t}
+		s.o.Streamer = streamFunc(func(_ context.Context, r netguard.StreamRequest) (*netguard.StreamResponse, error) {
+			t.Error("an episode was downloaded again", r.URL)
+			return nil, errors.New("no downloads")
+		})
 		s.o.Fetcher = feedFetcher(func(_ context.Context, r netguard.Request) (*netguard.Response, error) {
 			return &netguard.Response{Status: 200, Body: feed, URL: r.URL}, nil
 		})
