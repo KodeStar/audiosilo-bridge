@@ -25,7 +25,7 @@ const (
 // valid list; a failed, refused or oversized GET falls through to the show
 // notes.
 func (s *service) fallbackChapters(ctx context.Context, e podcast.Episode, chaptersURL string, received podcast.Fetch) *podcast.ChapterList {
-	if chaptersURL != "" && s.o.Fetcher != nil {
+	if chaptersURL != "" {
 		if list := podcast.StampChapters(s.chaptersJSON(ctx, chaptersURL), podcast.FromPodcastChapters, e.Path, received); list != nil {
 			return list
 		}

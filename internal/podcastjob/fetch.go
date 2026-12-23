@@ -445,7 +445,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		if enc.URL != "" {
 			return nil
 		}
-		got, err := s.enclosure(ctx, f, e)
+		got, err := s.currentItem(ctx, f, e)
 		enc, chaptersURL = got.Enclosure, got.ChaptersURL
 		var failure *netguard.Error
 		unresolved = errors.As(err, &failure) && netguard.Retryable(failure)
@@ -885,10 +885,10 @@ func (s *service) episodeRescan(ctx context.Context, id int64, p string) error {
 	return nil
 }
 
-// enclosure is episode e as its feed lists it now, for its enclosure (and
+// currentItem is episode e as its feed lists it now, for its enclosure (and
 // its chapters URL): e from feed.json, or for a private feed (whose
 // feed.json keeps no URL) the item of the feed itself, fetched again.
-func (s *service) enclosure(ctx context.Context, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
+func (s *service) currentItem(ctx context.Context, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
 	if !f.Private {
 		if e.Enclosure.URL == "" {
 			return podcast.Episode{}, fail("enclosure_missing", "The episode has no available enclosure.")

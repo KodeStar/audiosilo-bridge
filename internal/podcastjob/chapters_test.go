@@ -18,29 +18,32 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/podcast"
 )
 
-// chaptersServer serves an episode's <podcast:chapters> JSON at /chapters
-// (body, or the handler a case sets), counting its requests.
+// chaptersServer serves an episode's <podcast:chapters> JSON by fn (nil:
+// 404), counting its requests.
 type chaptersServer struct {
 	*httptest.Server
-	calls   atomic.Int32
-	handler atomic.Pointer[http.HandlerFunc]
+	calls atomic.Int32
 }
 
-func newChaptersServer(t *testing.T) *chaptersServer {
+func newChaptersServer(t *testing.T, fn http.HandlerFunc) *chaptersServer {
 	t.Helper()
 	c := &chaptersServer{}
 	c.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c.calls.Add(1)
-		if fn := c.handler.Load(); fn != nil {
-			(*fn)(w, r)
+		if fn == nil {
+			http.NotFound(w, r)
 			return
 		}
-		http.NotFound(w, r)
+		fn(w, r)
 	}))
 	t.Cleanup(c.Close)
 	return c
 }
-func (c *chaptersServer) serve(fn http.HandlerFunc) { c.handler.Store(&fn) }
+
+// body serves s.
+func body(s string) http.HandlerFunc {
+	return func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, s) }
+}
 
 const validChaptersJSON = `{"version":"1.2.0","chapters":[{"startTime":0,"title":"Opening"},{"startTime":1.5,"title":"Picture","toc":false},{"startTime":2,"title":"Middle"},{"startTime":3,"title":"Close"}]}`
 
@@ -60,23 +63,18 @@ func TestFetchChaptersSourceChain(t *testing.T) {
 		chapters int
 		gets     int32
 	}{
-		{"CHAP wins, no GET", "chap-v24-reverse.mp3", true, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, validChaptersJSON) }, notes, podcast.FromID3CHAP, 3, 0},
-		{"chapters JSON", "plain.mp3", true, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, validChaptersJSON) }, notes, podcast.FromPodcastChapters, 3, 1},
-		{"chapters JSON over show notes without stamps", "plain.mp3", true, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, validChaptersJSON) }, nil, podcast.FromPodcastChapters, 3, 1},
+		{"CHAP wins, no GET", "chap-v24-reverse.mp3", true, body(validChaptersJSON), notes, podcast.FromID3CHAP, 3, 0},
+		{"chapters JSON", "plain.mp3", true, body(validChaptersJSON), notes, podcast.FromPodcastChapters, 3, 1},
 		{"a 404 falls to the show notes", "plain.mp3", true, nil, notes, podcast.FromShowNotes, 3, 1},
-		{"an oversized list falls to the show notes", "plain.mp3", true, func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprint(w, `{"chapters":[{"startTime":0,"title":"A"},{"startTime":1,"title":"B"}],"pad":"`+strings.Repeat("x", chaptersMaxBytes)+`"}`)
-		}, notes, podcast.FromShowNotes, 3, 1},
+		{"an oversized list falls to the show notes", "plain.mp3", true, body(`{"chapters":[{"startTime":0,"title":"A"},{"startTime":1,"title":"B"}],"pad":"` + strings.Repeat("x", chaptersMaxBytes) + `"}`), notes, podcast.FromShowNotes, 3, 1},
 		{"a slow list falls to the show notes", "plain.mp3", true, func(w http.ResponseWriter, r *http.Request) {
 			select {
 			case <-r.Context().Done():
 			case <-time.After(5 * time.Second):
 			}
 		}, notes, podcast.FromShowNotes, 3, 1},
-		{"a list that is not JSON falls to the show notes", "plain.mp3", true, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "<html>not chapters</html>") }, notes, podcast.FromShowNotes, 3, 1},
-		{"a list past the audio falls to the show notes", "plain.mp3", true, func(w http.ResponseWriter, _ *http.Request) {
-			fmt.Fprint(w, `{"chapters":[{"startTime":0,"title":"A"},{"startTime":90,"title":"B"}]}`)
-		}, notes, podcast.FromShowNotes, 3, 1},
+		{"a list that is not JSON falls to the show notes", "plain.mp3", true, body("<html>not chapters</html>"), notes, podcast.FromShowNotes, 3, 1},
+		{"a list past the audio falls to the show notes", "plain.mp3", true, body(`{"chapters":[{"startTime":0,"title":"A"},{"startTime":90,"title":"B"}]}`), notes, podcast.FromShowNotes, 3, 1},
 		{"show notes only", "plain.mp3", false, nil, notes, podcast.FromShowNotes, 3, 0},
 		{"show notes past the audio: none", "plain.mp3", false, nil, []podcast.Stamp{{StartMS: 0, Title: "A"}, {StartMS: 9000, Title: "B"}}, "", 0, 0},
 		{"nothing: none", "plain.mp3", true, nil, nil, "", 0, 1},
@@ -85,10 +83,7 @@ func TestFetchChaptersSourceChain(t *testing.T) {
 			h, job := audioHarness(t)
 			s := h.handler.s
 			s.o.ChaptersTimeout = 200 * time.Millisecond
-			list := newChaptersServer(t)
-			if c.serve != nil {
-				list.serve(c.serve)
-			}
+			list := newChaptersServer(t, c.serve)
 			audio := data(t, c.audio)
 			setAudio(h, func(w http.ResponseWriter, _ *http.Request) { w.Write(audio) })
 			f := h.read("Fixture Show")

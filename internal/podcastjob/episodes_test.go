@@ -428,7 +428,7 @@ func TestPrivateEnclosureIdentityAndNoPlaintextCheckpoint(t *testing.T) {
 	s.o.Fetcher = feedFetcher(func(context.Context, netguard.Request) (*netguard.Response, error) {
 		return &netguard.Response{Status: 200, URL: h.http.URL, Body: []byte(`<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Private</title><item><guid>https://private.example/guid/TOKEN_CANARY</guid><title>Current generation</title><enclosure url="` + h.http.URL + `/audio?secret=TOKEN_CANARY" type="audio/mpeg" /><podcast:chapters url="` + h.http.URL + `/chapters.json?secret=TOKEN_CANARY" type="application/json+chapters"/></item></channel></rss>`)}, nil
 	})
-	item, err := s.enclosure(context.Background(), f, f.Episodes[0])
+	item, err := s.currentItem(context.Background(), f, f.Episodes[0])
 	enc := item.Enclosure
 	if err != nil || !strings.Contains(enc.URL, "secret=TOKEN_CANARY") {
 		t.Fatal(enc, err)
