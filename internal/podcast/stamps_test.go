@@ -28,8 +28,8 @@ func stampFetch(durationMS int64) Fetch {
 
 // An episode's show notes shaped as Ask Noah 518's (a heading per stamp,
 // list items and links between them, a dash after one stamp, a closing
-// section with no stamps) give one chapter per heading, after an Intro up
-// to the first stamp.
+// section with no stamps) give one chapter per heading; the first stamp,
+// "00:50 Intro", starts at 0 (no second Intro before it).
 func TestShowNotesAskNoah518(t *testing.T) {
 	want := []Stamp{{50000, "Intro"}, {100000, "Christmas - Jeremy"}, {582000, "Gmail/email - Chris"}, {725000, "Feedback Prompt"}, {765000, "News Wire"}, {848000, "Recommendations Round Up"}, {2475000, "Bye"}}
 	got := noteStamps(chaptersFixture(t, "show-notes-518.html"))
@@ -38,13 +38,13 @@ func TestShowNotesAskNoah518(t *testing.T) {
 	}
 	f := stampFetch(3230000) // 53:50
 	list := StampChapters(got, FromShowNotes, stampEpisode, f)
-	if list == nil || list.From != FromShowNotes || len(list.Chapters) != 8 {
+	if list == nil || list.From != FromShowNotes || len(list.Chapters) != 7 {
 		t.Fatalf("chapters %+v", list)
 	}
-	if first := list.Chapters[0]; first != (Chapter{"Intro", 0, 50000}) {
-		t.Fatal("no leading Intro", first)
+	if first := list.Chapters[0]; first != (Chapter{"Intro", 0, 100000}) {
+		t.Fatal("the Intro does not start at 0", first)
 	}
-	if last := list.Chapters[7]; last != (Chapter{"Bye", 2475000, 3230000 - 2475000}) {
+	if last := list.Chapters[6]; last != (Chapter{"Bye", 2475000, 3230000 - 2475000}) {
 		t.Fatal("last chapter", last)
 	}
 	if list.Files[0] != (ChapterFile{"2026-12-08-0123456789.mp3", f.Bytes, f.DurationMS}) || list.GeneratedAt != f.FetchedAt {
@@ -134,6 +134,31 @@ func TestStampChaptersRules(t *testing.T) {
 				t.Fatalf("got %+v", list)
 			}
 		})
+	}
+}
+
+// A first stamp after 0 gets an Intro chapter before it, unless it names
+// an intro itself: then it starts at 0.
+func TestStampChaptersIntro(t *testing.T) {
+	f := stampFetch(60000)
+	for _, c := range []struct {
+		first string
+		want  []Chapter
+	}{
+		{"A", []Chapter{{"Intro", 0, 5000}, {"A", 5000, 25000}, {"B", 30000, 30000}}},
+		{"Intro to Go", []Chapter{{"Intro", 0, 5000}, {"Intro to Go", 5000, 25000}, {"B", 30000, 30000}}},
+		{"Intro", []Chapter{{"Intro", 0, 30000}, {"B", 30000, 30000}}},
+		{"introduction:", []Chapter{{"introduction:", 0, 30000}, {"B", 30000, 30000}}},
+		{"- INTRO -", []Chapter{{"- INTRO -", 0, 30000}, {"B", 30000, 30000}}},
+	} {
+		stamps := []Stamp{{5000, c.first}, {30000, "B"}}
+		list := StampChapters(stamps, FromShowNotes, stampEpisode, f)
+		if list == nil || !reflect.DeepEqual(list.Chapters, c.want) {
+			t.Fatalf("%q: %+v", c.first, list)
+		}
+		if stamps[0].StartMS != 5000 {
+			t.Fatal("the caller's stamps changed", stamps)
+		}
 	}
 }
 

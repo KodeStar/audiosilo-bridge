@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Stamp is one chapter start a feed names for an episode: a show-notes
@@ -24,7 +25,7 @@ const maxNoteStamps = 200
 const maxNotesBytes = 1 << 20
 
 // introTitle names the chapter a stamp list that does not start at 0 is
-// given before its first stamp.
+// given before its first stamp, unless that stamp names an intro itself.
 const introTitle = "Intro"
 
 // stampLine is a show-notes line that starts with a timestamp: [h:]mm:ss,
@@ -168,13 +169,19 @@ func ChaptersJSON(raw []byte) []Stamp {
 // are at least 2 stamps and the list passes ValidChapterList (each stamp
 // later than the one before, all before the end of the audio). Each chapter
 // runs to the next one's start, the last to the end of the audio. A list
-// whose first stamp is not at 0 starts with an "Intro" chapter up to it.
+// whose first stamp is not at 0 gets a chapter from 0: that stamp's own when
+// it names an intro ("Intro", "Introduction:"), else an "Intro" chapter up
+// to it.
 func StampChapters(stamps []Stamp, from, episode string, f Fetch) *ChapterList {
 	if len(stamps) < 2 {
 		return nil
 	}
 	if stamps[0].StartMS > 0 {
-		stamps = append([]Stamp{{0, introTitle}}, stamps...)
+		if isIntro(stamps[0].Title) {
+			stamps = append([]Stamp{{0, stamps[0].Title}}, stamps[1:]...)
+		} else {
+			stamps = append([]Stamp{{0, introTitle}}, stamps...)
+		}
 	}
 	out := newChapterList(from, episode, f)
 	for i, st := range stamps {
@@ -188,4 +195,11 @@ func StampChapters(stamps []Stamp, from, episode string, f Fetch) *ChapterList {
 		return nil
 	}
 	return out
+}
+
+// isIntro is whether a chapter title names an intro: "intro" or
+// "introduction" in any case, punctuation around it aside.
+func isIntro(title string) bool {
+	t := strings.TrimFunc(title, func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSpace(r) })
+	return strings.EqualFold(t, "intro") || strings.EqualFold(t, "introduction")
 }

@@ -3219,8 +3219,8 @@ internal/
             most 200, else none), ChaptersJSON a <podcast:chapters> document
             (startTime and title entries, toc:false and bad entries skipped,
             order as given), StampChapters the list for a fetch (every stamp
-            before the audio's end, an "Intro" from 0 when the first is
-            later). The show
+            before the audio's end; when the first is later, it starts at 0 if
+            it names an intro, else an "Intro" from 0 comes first). The show
             notes and Text share one tokenizer walk (walkHTML), so what counts
             as a tag is one rule. The parse keeps the notes' stamps (content:encoded, else
             the description, raw: the stored description is plain text, its
