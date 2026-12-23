@@ -34,13 +34,18 @@ type Parsed struct {
 // Parse never fetches URLs. Spike 5 confirmed that gofeed retains every tested
 // namespace attribute, including multiple transcripts, in Extensions.
 func Parse(raw []byte, base string) (*Parsed, error) {
-	return parse(raw, base, false)
+	return parse(raw, base, false, true)
 }
 
 // ParseExisting allows an established podcast to temporarily contain no items.
-func ParseExisting(raw []byte, base string) (*Parsed, error) { return parse(raw, base, true) }
+func ParseExisting(raw []byte, base string) (*Parsed, error) { return parse(raw, base, true, true) }
 
-func parse(raw []byte, base string, allowEmpty bool) (*Parsed, error) {
+// ParseItems is ParseExisting without the show notes' stamps (every
+// episode's NotesChapters nil): for a lookup of one item's enclosure and
+// chapters URL, which would read every item's notes only to drop them.
+func ParseItems(raw []byte, base string) (*Parsed, error) { return parse(raw, base, true, false) }
+
+func parse(raw []byte, base string, allowEmpty, stamps bool) (*Parsed, error) {
 	if len(raw) > 64<<20 {
 		return nil, ErrTooLarge
 	}
@@ -128,6 +133,12 @@ func parse(raw []byte, base string, allowEmpty bool) (*Parsed, error) {
 			if u := absoluteURL(baseURL, x.Attrs["url"]); u != "" {
 				e.ChaptersURL = u
 				break
+			}
+		}
+		// The fuller of the two first: content:encoded, then the description.
+		if stamps {
+			if e.NotesChapters = noteStamps(item.Content); e.NotesChapters == nil {
+				e.NotesChapters = noteStamps(item.Description)
 			}
 		}
 		for _, x := range podcastExtensions(item.Extensions, prefixes, "transcript") {
@@ -243,51 +254,14 @@ func duration(s string) *int {
 // What only looks like a tag stays text: a name that is no HTML element
 // ("Vec<T>") and a tag left open at the end ("x<y").
 func Text(s string, limit int) string {
-	z := html.NewTokenizer(strings.NewReader(s))
 	var b strings.Builder
-	write := func(piece []byte) { b.Write(piece[:min(len(piece), max(limit*4-b.Len(), 0))]) }
-	hidden := 0
-	for b.Len() <= limit*4 {
-		tt := z.Next()
-		if tt == html.ErrorToken {
-			if raw := z.Raw(); hidden == 0 && len(raw) > 1 && raw[0] == '<' && isLetter(raw[1]) {
-				write([]byte(html.UnescapeString(string(raw))))
-			}
-			break
-		}
-		var name []byte // TagName answers once per token
-		if tt == html.StartTagToken || tt == html.EndTagToken || tt == html.SelfClosingTagToken {
-			name, _ = z.TagName()
-			if hidden == 0 && atom.Lookup(name) == 0 && !bytes.ContainsRune(name, ':') {
-				write(z.Raw())
-				continue
-			}
-		}
-		switch tt {
-		case html.StartTagToken:
-			if string(name) == "script" || string(name) == "style" {
-				hidden++
-			}
-			if hidden == 0 {
-				b.WriteByte(' ')
-			}
-		case html.EndTagToken:
-			if (string(name) == "script" || string(name) == "style") && hidden > 0 {
-				hidden--
-			}
-			if hidden == 0 {
-				b.WriteByte(' ')
-			}
-		case html.SelfClosingTagToken:
-			if hidden == 0 {
-				b.WriteByte(' ')
-			}
-		case html.TextToken:
-			if hidden == 0 {
-				write(z.Text())
-			}
-		}
-	}
+	walkHTML(s, func(piece []byte) bool {
+		b.Write(piece[:min(len(piece), max(limit*4-b.Len(), 0))])
+		return b.Len() <= limit*4
+	}, func([]byte) bool {
+		b.WriteByte(' ')
+		return b.Len() <= limit*4
+	})
 	text := strings.Map(func(r rune) rune {
 		if r < 32 && r != '\n' && r != '\r' && r != '\t' {
 			return -1
@@ -295,5 +269,50 @@ func Text(s string, limit int) string {
 		return r
 	}, b.String())
 	return Clip(strings.Join(strings.Fields(text), " "), limit)
+}
+
+// walkHTML reads s's tokens for Text and noteLines: the text outside script
+// and style goes to text, and every tag outside them to tag by its name;
+// either answers false to stop. What only looks like a tag goes to text as
+// written: a name that is no HTML element ("Vec<T>") and a tag left open at
+// the end ("x<y").
+func walkHTML(s string, text, tag func([]byte) bool) {
+	z := html.NewTokenizer(strings.NewReader(s))
+	hidden := 0
+	for {
+		tt := z.Next()
+		switch tt {
+		case html.ErrorToken:
+			if raw := z.Raw(); hidden == 0 && len(raw) > 1 && raw[0] == '<' && isLetter(raw[1]) {
+				text([]byte(html.UnescapeString(string(raw))))
+			}
+			return
+		case html.TextToken:
+			if hidden == 0 && !text(z.Text()) {
+				return
+			}
+			continue
+		case html.StartTagToken, html.EndTagToken, html.SelfClosingTagToken:
+		default:
+			continue
+		}
+		name, _ := z.TagName() // TagName answers once per token
+		if hidden == 0 && atom.Lookup(name) == 0 && !bytes.ContainsRune(name, ':') {
+			if !text(z.Raw()) {
+				return
+			}
+			continue
+		}
+		if string(name) == "script" || string(name) == "style" {
+			if tt == html.StartTagToken {
+				hidden++
+			} else if tt == html.EndTagToken && hidden > 0 {
+				hidden--
+			}
+		}
+		if hidden == 0 && !tag(name) {
+			return
+		}
+	}
 }
 func isLetter(c byte) bool { return 'a' <= c|0x20 && c|0x20 <= 'z' }

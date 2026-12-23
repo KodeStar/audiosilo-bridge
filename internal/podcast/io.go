@@ -273,7 +273,9 @@ func stillHolds(root *os.Root, from string) bool {
 }
 
 // Write changes updated_at only when another field changed. Removed episode
-// descriptions are expendable when the serialized file reaches its cap.
+// descriptions, then the show notes' stamps, are expendable when the
+// serialized file reaches its cap (encode); f is compared as it would be
+// written, so a poll of an unchanged feed over the cap writes nothing.
 func Write(root *os.Root, show string, f *Feed, now time.Time) (bool, error) {
 	if err := prepare(show, f); err != nil {
 		return false, err
@@ -282,20 +284,31 @@ func Write(root *os.Root, show string, f *Feed, now time.Time) (bool, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	if old != nil {
-		copyOld, copyNew := *old, *f
-		copyOld.UpdatedAt, copyNew.UpdatedAt = "", ""
-		a, _ := json.Marshal(copyOld)
-		b, _ := json.Marshal(copyNew)
-		if bytes.Equal(a, b) {
-			f.UpdatedAt = old.UpdatedAt
-			return false, nil
-		}
+	data, err := encode(show, f, now)
+	if err != nil {
+		return false, err
 	}
-	if err := save(root, show, f, now); err != nil {
+	if sameFeed(old, f) {
+		f.UpdatedAt = old.UpdatedAt
+		return false, nil
+	}
+	if err := WriteAtomic(root, show, "feed.json", data); err != nil {
 		return false, err
 	}
 	return true, nil
+}
+
+// sameFeed is whether f says what old, the feed.json on disk (nil: none),
+// says, updated_at aside.
+func sameFeed(old, f *Feed) bool {
+	if old == nil {
+		return false
+	}
+	copyOld, copyNew := *old, *f
+	copyOld.UpdatedAt, copyNew.UpdatedAt = "", ""
+	a, _ := json.Marshal(copyOld)
+	b, _ := json.Marshal(copyNew)
+	return bytes.Equal(a, b)
 }
 
 // writeChanged is Write for a caller that knows f differs from the show's
@@ -320,33 +333,48 @@ func prepare(show string, f *Feed) error {
 	return nil
 }
 
-// save writes f, already scrubbed, as show's feed.json updated at now. The
-// cap, MaxFileBytes, is measured without the folder's name: every episode's
-// path repeats it, so a show folder renamed by hand to a longer name would
-// push a feed near the cap over it, and the take-in (Adopt) and every write
-// after it would fail for good (sizeLimit).
+// save writes f, already scrubbed, as show's feed.json updated at now.
 func save(root *os.Root, show string, f *Feed, now time.Time) error {
-	f.UpdatedAt = now.UTC().Format(time.RFC3339)
-	b, err := json.MarshalIndent(f, "", "  ")
+	data, err := encode(show, f, now)
 	if err != nil {
 		return err
 	}
+	return WriteAtomic(root, show, "feed.json", data)
+}
+
+// encode is f, already scrubbed, as show's feed.json updated at now. The
+// cap, MaxFileBytes, is measured without the folder's name: every episode's
+// path repeats it, so a show folder renamed by hand to a longer name would
+// push a feed near the cap over it, and the take-in (Adopt) and every write
+// after it would fail for good (sizeLimit). Over the cap, f sheds its
+// removed episodes' descriptions and stamps, then every episode's stamps
+// (optional: they never make a feed too large to write).
+func encode(show string, f *Feed, now time.Time) ([]byte, error) {
+	f.UpdatedAt = now.UTC().Format(time.RFC3339)
 	limit := sizeLimit(show, len(f.Episodes))
-	if len(b)+1 > limit {
-		for i := range f.Episodes {
-			if f.Episodes[i].RemovedAt != "" {
-				f.Episodes[i].Description = ""
+	sheds := []func(*Episode){
+		func(e *Episode) {
+			if e.RemovedAt != "" {
+				e.Description, e.NotesChapters = "", nil
 			}
-		}
-		b, err = json.MarshalIndent(f, "", "  ")
+		},
+		func(e *Episode) { e.NotesChapters = nil },
+	}
+	for step := 0; ; step++ {
+		b, err := json.MarshalIndent(f, "", "  ")
 		if err != nil {
-			return err
+			return nil, err
+		}
+		if len(b)+1 <= limit {
+			return append(b, '\n'), nil
+		}
+		if step == len(sheds) {
+			return nil, ErrTooLarge
+		}
+		for i := range f.Episodes {
+			sheds[step](&f.Episodes[i])
 		}
 	}
-	if len(b)+1 > limit {
-		return ErrTooLarge
-	}
-	return WriteAtomic(root, show, "feed.json", append(b, '\n'))
 }
 
 // sizeLimit is the most a feed.json of n episodes in show may hold:
