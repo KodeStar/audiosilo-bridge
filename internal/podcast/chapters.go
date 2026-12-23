@@ -30,6 +30,12 @@ func knownFrom(from string) bool {
 	return from == FromID3CHAP || from == FromPodcastChapters || from == FromShowNotes
 }
 
+// newChapterList is an empty chapter list from source from for episode's
+// fetch f, its header as ValidChapterList checks it.
+func newChapterList(from, episode string, f Fetch) *ChapterList {
+	return &ChapterList{Version: 1, Generator: "audiosilo-bridge", GeneratedAt: f.FetchedAt, From: from, Files: []ChapterFile{{path.Base(episode), f.Bytes, f.DurationMS}}, Chapters: []Chapter{}}
+}
+
 type ChapterFile struct {
 	Path       string `json:"path"`
 	Size       int64  `json:"size"`
@@ -129,7 +135,7 @@ func ReadCHAP(r io.Reader, episode string, f Fetch) *ChapterList {
 		return nil
 	}
 	slices.SortFunc(chapters, func(a, b chap) int { return cmp.Compare(a.start, b.start) })
-	out := &ChapterList{Version: 1, Generator: "audiosilo-bridge", GeneratedAt: f.FetchedAt, From: FromID3CHAP, Files: []ChapterFile{{path.Base(episode), f.Bytes, f.DurationMS}}, Chapters: []Chapter{}}
+	out := newChapterList(FromID3CHAP, episode, f)
 	seen := map[string]bool{}
 	for i, c := range chapters {
 		next := f.DurationMS

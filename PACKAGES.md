@@ -3213,14 +3213,16 @@ internal/
             chronological ID3 CHAP attachments and pure install/delete journals.
             bridge#186 (v2.8.0): a chapters attachment's from is id3_chap,
             podcast_chapters or show_notes (ValidChapterList takes all three,
-            one shape). stamps.go: NoteStamps reads the show notes' lines and
+            one shape). stamps.go: noteStamps reads the show notes' lines and
             list items that start with [h:]mm:ss and a title (block elements
             and line breaks end a line; at least 2, strictly increasing, at
             most 200, else none), ChaptersJSON a <podcast:chapters> document
             (startTime and title entries, toc:false and bad entries skipped,
             order as given), StampChapters the list for a fetch (every stamp
             before the audio's end, an "Intro" from 0 when the first is
-            later). The parse keeps the notes' stamps (content:encoded, else
+            later). The show
+            notes and Text share one tokenizer walk (walkHTML), so what counts
+            as a tag is one rule. The parse keeps the notes' stamps (content:encoded, else
             the description, raw: the stored description is plain text, its
             lines joined and clipped) as Episode.NotesChapters, feed.json's
             optional notes_chapters, redacted for a private feed; over the

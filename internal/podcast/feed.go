@@ -41,7 +41,7 @@ type Image struct {
 }
 
 // Episode is one item of the feed. NotesChapters are the stamps its show
-// notes start their lines with (NoteStamps), kept for the episode's fetch
+// notes start their lines with (noteStamps), kept for the episode's fetch
 // to make its chapters from when the audio and the chapters URL give none;
 // absent when the notes have none (readers ignore unknown keys).
 type Episode struct {

@@ -1,16 +1,11 @@
 package podcast
 
 import (
-	"bytes"
 	"encoding/json"
 	"math"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
-
-	"golang.org/x/net/html"
-	"golang.org/x/net/html/atom"
 )
 
 // Stamp is one chapter start a feed names for an episode: a show-notes
@@ -38,6 +33,10 @@ const introTitle = "Intro"
 // anything else ("10:30am", "1:02.5") is no stamp.
 var stampLine = regexp.MustCompile(`^[\[(]?(\d{1,3}):(\d{2})(?::(\d{2}))?[\])]?(?:\s*[-\x{2013}\x{2014}:|]\s*|\s+)(.*)$`)
 
+// maybeStamp is in any notes that hold a stamp: notes without one are not
+// split into lines at all.
+var maybeStamp = regexp.MustCompile(`\d:\d\d`)
+
 // hmsStart is a line starting with an h:mm:ss stamp: stampLine must read
 // all three parts of it, never "00:50" then ":12 ..." as its title.
 var hmsStart = regexp.MustCompile(`^[\[(]?\d{1,3}:\d{2}:\d{2}`)
@@ -45,13 +44,16 @@ var hmsStart = regexp.MustCompile(`^[\[(]?\d{1,3}:\d{2}:\d{2}`)
 // noteBlocks are the elements that end a show-notes line.
 var noteBlocks = map[string]bool{"address": true, "article": true, "aside": true, "blockquote": true, "br": true, "dd": true, "div": true, "dl": true, "dt": true, "figcaption": true, "figure": true, "footer": true, "h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true, "header": true, "hr": true, "li": true, "main": true, "nav": true, "ol": true, "p": true, "pre": true, "section": true, "table": true, "td": true, "th": true, "tr": true, "ul": true}
 
-// NoteStamps reads the timestamps an episode's show notes (HTML or plain
+// noteStamps reads the timestamps an episode's show notes (HTML or plain
 // text) start their lines or list items with ("00:50 Intro",
 // "<h4>01:40 Christmas - Jeremy</h4>", "[1:02:03] Wrap-up"). It answers
 // nil unless there are at least 2, each later than the one before and at
 // most maxNoteStamps; the episode's duration is checked against them only
 // once its audio is fetched (StampChapters).
-func NoteStamps(notes string) []Stamp {
+func noteStamps(notes string) []Stamp {
+	if !maybeStamp.MatchString(notes) {
+		return nil
+	}
 	var out []Stamp
 	for _, line := range noteLines(Clip(notes, maxNotesBytes)) {
 		st, ok := noteStamp(line)
@@ -73,7 +75,6 @@ func NoteStamps(notes string) []Stamp {
 // breaks, script and style left out, inline markup joined into its line.
 // What only looks like a tag stays text, as Text keeps it.
 func noteLines(notes string) []string {
-	z := html.NewTokenizer(strings.NewReader(notes))
 	var lines []string
 	var b strings.Builder
 	flush := func() {
@@ -82,51 +83,22 @@ func noteLines(notes string) []string {
 		}
 		b.Reset()
 	}
-	text := func(s string) {
-		for i, part := range strings.Split(s, "\n") {
+	walkHTML(notes, func(text []byte) bool {
+		for i, part := range strings.Split(string(text), "\n") {
 			if i > 0 {
 				flush()
 			}
 			b.WriteString(part)
 		}
-	}
-	hidden := 0
-	for {
-		tt := z.Next()
-		if tt == html.ErrorToken {
-			if raw := z.Raw(); hidden == 0 && len(raw) > 1 && raw[0] == '<' && isLetter(raw[1]) {
-				text(html.UnescapeString(string(raw)))
-			}
-			flush()
-			return lines
-		}
-		var name []byte
-		if tt == html.StartTagToken || tt == html.EndTagToken || tt == html.SelfClosingTagToken {
-			name, _ = z.TagName()
-			if hidden == 0 && atom.Lookup(name) == 0 && !bytes.ContainsRune(name, ':') {
-				text(string(z.Raw()))
-				continue
-			}
-		}
-		switch tt {
-		case html.StartTagToken:
-			if string(name) == "script" || string(name) == "style" {
-				hidden++
-			}
-		case html.EndTagToken:
-			if (string(name) == "script" || string(name) == "style") && hidden > 0 {
-				hidden--
-			}
-		case html.TextToken:
-			if hidden == 0 {
-				text(string(z.Text()))
-			}
-			continue
-		}
+		return true
+	}, func(name []byte) bool {
 		if noteBlocks[string(name)] {
 			flush()
 		}
-	}
+		return true
+	})
+	flush()
+	return lines
 }
 
 // noteStamp is line's stamp when it starts with one and a title follows it.
@@ -193,25 +165,18 @@ func ChaptersJSON(raw []byte) []Stamp {
 
 // StampChapters is the chapter list of stamps for episode's fetch f, read
 // from source from (FromPodcastChapters or FromShowNotes): nil unless there
-// are at least 2 stamps, each later than the one before and all before the
-// end of the audio. A list whose first stamp is not at 0 starts with an
-// "Intro" chapter up to it. Each chapter runs to the next one's start, the
-// last to the end of the audio, so the list passes ValidChapterList.
+// are at least 2 stamps and the list passes ValidChapterList (each stamp
+// later than the one before, all before the end of the audio). Each chapter
+// runs to the next one's start, the last to the end of the audio. A list
+// whose first stamp is not at 0 starts with an "Intro" chapter up to it.
 func StampChapters(stamps []Stamp, from, episode string, f Fetch) *ChapterList {
-	if len(stamps) < 2 || from == FromID3CHAP || !knownFrom(from) {
+	if len(stamps) < 2 {
 		return nil
-	}
-	prev := int64(-1)
-	for _, st := range stamps {
-		if st.StartMS <= prev || st.StartMS >= f.DurationMS {
-			return nil
-		}
-		prev = st.StartMS
 	}
 	if stamps[0].StartMS > 0 {
 		stamps = append([]Stamp{{0, introTitle}}, stamps...)
 	}
-	out := &ChapterList{Version: 1, Generator: "audiosilo-bridge", GeneratedAt: f.FetchedAt, From: from, Files: []ChapterFile{{path.Base(episode), f.Bytes, f.DurationMS}}, Chapters: make([]Chapter, 0, len(stamps))}
+	out := newChapterList(from, episode, f)
 	for i, st := range stamps {
 		end := f.DurationMS
 		if i+1 < len(stamps) {
