@@ -3176,7 +3176,14 @@ internal/
             one was followed and all were 301/308), connect/header/body-stall
             bounds and decoded size caps; two jittered retries for transient
             failures, respecting Retry-After (a wait the caller's deadline cuts
-            ends on the last failure, not a timeout). More than 10 redirects is
+            ends on the last failure, not a timeout). A Fetch waits 15 s for an
+            answer's headers, 30 s for a gap in its body, 3 min in all; a feed's
+            (Request.Patient, bridge#153: a follow's, a poll's and a private
+            feed's asked again for an enclosure) waits 60 s for each and 5 min
+            in all (PatientLimit), as some hosts build a large feed on demand or
+            send it slowly, and starts no try later than 90 s in, so a silent
+            host is asked twice. Artwork, chapters lists, covers and episodes
+            keep the short waits. More than 10 redirects is
             redirect_loop (server#403; http_310 before). Bad gzip data (empty, header,
             checksum, stream) fails at once as not_a_feed; a read the connection
             broke is retried. Errors never contain remote text or URLs.
@@ -3592,8 +3599,10 @@ internal/
             the Bridge's, then the ended pairing's records folder once empty;
             the pairing now's records of the episode are another folder's and
             stay. A subscribe's 3-minute ceiling starts once it holds the
-            library lock, a poll's once it holds the show lock (the mapping wait and
-            the lock wait get one more); artwork gets at most a minute and half the time left; a
+            library lock and again once it has the feed, a poll's once it has the
+            feed (the mapping wait and the lock wait get one more; the feed's own
+            fetch has netguard's PatientLimit, so a slow feed takes nothing from
+            its save); artwork gets at most a minute and half the time left; a
             follow that fails before feed.json takes back the folder it made. A
             poll asks for a rescan of any show the server hasn't indexed since
             this start (one a failed job left owed), 304 or not. An

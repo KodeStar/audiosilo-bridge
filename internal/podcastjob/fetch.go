@@ -902,7 +902,7 @@ func (s *service) currentItem(ctx context.Context, f *podcast.Feed, e podcast.Ep
 	if err != nil {
 		return podcast.Episode{}, err
 	}
-	resp, err := s.o.Fetcher.Fetch(ctx, netguard.Request{URL: raw, MaxBytes: s.o.MaxFeedBytes})
+	resp, err := s.o.Fetcher.Fetch(ctx, netguard.Request{URL: raw, MaxBytes: s.o.MaxFeedBytes, Patient: true})
 	if err != nil {
 		return podcast.Episode{}, err
 	}

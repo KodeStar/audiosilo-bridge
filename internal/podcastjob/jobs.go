@@ -315,8 +315,10 @@ func (h *Poll) Run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	return outcome((&Poll{s: h.s.forJob(job)}).run(parent, job, rep))
 }
 
-// ceiling bounds a subscribe's or a poll's work, which starts once it holds its
-// lock: a wait never leaves the feed's own fetch short of time. The wait for
+// ceiling bounds a subscribe's or a poll's work before and after its feed's
+// fetch, which has a bound of its own (netguard.PatientLimit: a slow feed that
+// keeps moving), so a slow feed never leaves its save short of time. It starts
+// once the job holds its lock, never spent on a wait. The wait for
 // the library's mapping check is bounded by one more ceiling, which a poll's
 // wait for its show shares (a subscribe's for its library waits on that
 // follow's own ceiling). A retain's covers its whole run.
@@ -617,8 +619,8 @@ func (h *Subscribe) run(parent context.Context, job jobs.Job, rep *jobs.Reporter
 		return nil, err
 	}
 	// A follow queued behind another one into the same library waits its turn
-	// (that one is bounded by its own ceiling), then gets a whole ceiling: the
-	// wait never times it out unfetched.
+	// (that one is bounded by its own ceilings and its feed's), then gets a
+	// whole ceiling: the wait never times it out unfetched.
 	unlock, err := s.acquire(parent, s.o.ServerID()+"|"+lib.Root)
 	if err != nil {
 		return nil, err
@@ -669,13 +671,16 @@ func (h *Subscribe) run(parent context.Context, job jobs.Job, rep *jobs.Reporter
 		}
 	}
 	rep.Progress(jobs.Progress{Step: "fetching", Code: jobs.SayFetchingFeed})
-	resp, err := s.o.Fetcher.Fetch(ctx, netguard.Request{URL: feedURL, MaxBytes: s.o.MaxFeedBytes})
+	resp, err := s.o.Fetcher.Fetch(parent, netguard.Request{URL: feedURL, MaxBytes: s.o.MaxFeedBytes, Patient: true})
 	if err != nil {
 		return nil, err
 	}
 	if resp.Status != 200 {
 		return nil, fail("not_a_feed", "The feed returned no podcast data.")
 	}
+	cancel()
+	ctx, cancel = context.WithTimeout(parent, ceiling) // the save's own
+	defer cancel()
 	rep.Progress(jobs.Progress{Step: "parsing", Code: jobs.SayReadingFeed})
 	parse := podcast.Parse
 	if !created {
@@ -801,8 +806,6 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		return nil, err
 	}
 	defer unlock()
-	ctx, cancel := context.WithTimeout(parent, ceiling)
-	defer cancel()
 	feedURL, err := s.feedURL(f.FeedURL, f.Private, secrets.PodcastFeedName(f.ShowID), "The saved feed URL is invalid.")
 	if err != nil {
 		return nil, err
@@ -811,10 +814,12 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		return nil, fail("identity_changed", "The podcast show identity changed.")
 	}
 	rep.Progress(jobs.Progress{Step: "fetching", Code: jobs.SayCheckingFeed})
-	resp, err := s.o.Fetcher.Fetch(ctx, netguard.Request{URL: feedURL, ETag: params.ETag, LastModified: params.LastModified, MaxBytes: s.o.MaxFeedBytes})
+	resp, err := s.o.Fetcher.Fetch(parent, netguard.Request{URL: feedURL, ETag: params.ETag, LastModified: params.LastModified, MaxBytes: s.o.MaxFeedBytes, Patient: true})
 	if err != nil {
 		return nil, err
 	}
+	ctx, cancel := context.WithTimeout(parent, ceiling)
+	defer cancel()
 	changed, moved := false, false
 	added, skipped := 0, 0
 	if resp.Status != 304 {

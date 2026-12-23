@@ -1031,3 +1031,35 @@ func TestOutcomeLogsTheCauseItDoesNotName(t *testing.T) {
 		t.Fatalf("a failure outcome names was logged: %q", got)
 	}
 }
+
+// A follow's and a poll's feed is asked for patiently, on the fetch's own bound
+// (netguard.PatientLimit) rather than on the time the job has to save it: a
+// feed that took minutes to come still has a whole ceiling for its save.
+func TestASlowFeedTakesNoTimeFromItsSave(t *testing.T) {
+	h := newHarness(t)
+	feeds := 0
+	h.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+		if strings.HasSuffix(r.URL, "/cover.png") {
+			// Artwork, during the save: the save's ceiling bounds it (a minute of
+			// it at most), and nothing waits longer for its host.
+			if left, ok := ctx.Deadline(); !ok || r.Patient || time.Until(left) < 50*time.Second {
+				t.Error("artwork", ok, r.Patient, time.Until(left))
+			}
+			return &netguard.Response{Status: 404}, nil
+		}
+		feeds++
+		if _, ok := ctx.Deadline(); ok || !r.Patient {
+			t.Error("the feed's fetch is bounded by its job", ok, r.Patient)
+		}
+		return h.client.Fetch(ctx, r)
+	})
+	show, id := followed(t, h)
+	params, _ := json.Marshal(map[string]string{"show_id": id})
+	lib := int64(3)
+	if res, err := h.handler.PollJob().Run(context.Background(), jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: params}, jobs.LocalReporter()); err != nil {
+		t.Fatal(res, err)
+	}
+	if feeds != 2 {
+		t.Fatal("feed fetches", feeds)
+	}
+}

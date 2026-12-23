@@ -186,6 +186,67 @@ func TestCapsStallAndConditional(t *testing.T) {
 		t.Fatal("private URL reflected through validators", err)
 	}
 }
+
+// A Patient request (a feed) waits longer for its host's first byte, and for
+// a gap in a body that comes slowly, than any other request; one silent for
+// the whole wait is tried once more, not twice, and the size cap still holds.
+func TestPatientRequestsWaitForASlowFeed(t *testing.T) {
+	if c := New(Options{}); c.transport.ResponseHeaderTimeout != 15*time.Second || c.patient.ResponseHeaderTimeout != time.Minute || c.patientRetry <= time.Minute || c.patientRetry >= 2*time.Minute || PatientLimit <= 3*time.Minute {
+		t.Fatal("the waits", c.transport.ResponseHeaderTimeout, c.patient.ResponseHeaderTimeout, c.patientRetry, PatientLimit)
+	}
+	var silent atomic.Int32
+	slow := make(chan struct{}) // closed once the impatient request gave up
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/slow":
+			select {
+			case <-slow:
+				fmt.Fprint(w, "feed")
+			case <-r.Context().Done():
+			}
+		case "/silent":
+			silent.Add(1)
+			<-r.Context().Done()
+		case "/moving":
+			for range 6 {
+				fmt.Fprint(w, strings.Repeat("x", 50))
+				w.(http.Flusher).Flush()
+				time.Sleep(150 * time.Millisecond)
+			}
+		}
+	}))
+	defer server.Close()
+	c := localClient(t)
+	defer c.Close()
+	c.transport.ResponseHeaderTimeout = 20 * time.Millisecond
+	c.patient.ResponseHeaderTimeout = 30 * time.Second
+	_, err := c.Fetch(context.Background(), Request{URL: server.URL + "/slow", MaxBytes: 100})
+	errorCode(t, err, "timeout")
+	close(slow)
+	if out, err := c.Fetch(context.Background(), Request{URL: server.URL + "/slow", MaxBytes: 100, Patient: true}); err != nil || string(out.Body) != "feed" {
+		t.Fatal("a slow feed", err)
+	}
+	// Each gap is past the stall bound of other requests, the whole body past
+	// a patient one's: it is the gap that counts.
+	c.stall = 100 * time.Millisecond
+	c.patient.ResponseHeaderTimeout = 5 * time.Second
+	c.transport.ResponseHeaderTimeout = 5 * time.Second
+	_, err = c.Fetch(context.Background(), Request{URL: server.URL + "/moving", MaxBytes: 1000})
+	errorCode(t, err, "timeout")
+	c.stall = 400 * time.Millisecond
+	if out, err := c.Fetch(context.Background(), Request{URL: server.URL + "/moving", MaxBytes: 1000, Patient: true}); err != nil || len(out.Body) != 300 {
+		t.Fatal("a feed still moving", err)
+	}
+	_, err = c.Fetch(context.Background(), Request{URL: server.URL + "/moving", MaxBytes: 100, Patient: true})
+	errorCode(t, err, "too_large")
+	c.patient.ResponseHeaderTimeout = 40 * time.Millisecond
+	c.patientRetry = 60 * time.Millisecond
+	_, err = c.Fetch(context.Background(), Request{URL: server.URL + "/silent", MaxBytes: 100, Patient: true})
+	errorCode(t, err, "timeout")
+	if n := silent.Load(); n > 2 {
+		t.Fatal("a silent host was asked", n, "times")
+	}
+}
 func TestRetryPolicyAndSafeFailures(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{500, 408, 429, 404, 410, 401} {
