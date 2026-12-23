@@ -45,14 +45,13 @@ type Client struct {
 	connect        func(context.Context, string, string) (net.Conn, error)
 	transport      *http.Transport
 	// patient is transport waiting patientHeader for an answer's headers
-	// (Request.Patient), patientRetry how late its fetch starts another try.
-	patient      *http.Transport
-	patientRetry time.Duration
-	resolver     Resolver
-	allow        []netip.Prefix
-	version      string
-	stall        time.Duration
-	wait         func(context.Context, time.Duration) error
+	// (Request.Patient).
+	patient  *http.Transport
+	resolver Resolver
+	allow    []netip.Prefix
+	version  string
+	stall    time.Duration
+	wait     func(context.Context, time.Duration) error
 	// minShare is the least of the time left each resolved address gets (New:
 	// 2 s; CheckInternet's checker: none, an equal share of its two seconds).
 	minShare time.Duration
@@ -68,7 +67,7 @@ func New(opts Options) *Client {
 	c := &Client{onInternetDial: opts.OnInternetDial, resolver: opts.Resolver, allow: append([]netip.Prefix(nil), opts.AllowNetworks...), version: opts.Version, stall: 30 * time.Second, wait: timeutil.SleepCtx, minShare: 2 * time.Second}
 	c.connect = (&net.Dialer{Control: c.control}).DialContext
 	c.transport = &http.Transport{Proxy: nil, DialContext: c.dial, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: headerWait, DisableCompression: true, MaxIdleConns: 10, IdleConnTimeout: 30 * time.Second}
-	c.patient, c.patientRetry = c.transport.Clone(), patientRetry
+	c.patient = c.transport.Clone()
 	c.patient.ResponseHeaderTimeout = patientHeader
 	return c
 }
