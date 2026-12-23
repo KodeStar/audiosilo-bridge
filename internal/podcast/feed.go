@@ -39,6 +39,11 @@ type Image struct {
 	SourceSHA256 string `json:"source_sha256"`
 	FetchedAt    string `json:"fetched_at"`
 }
+
+// Episode is one item of the feed. NotesChapters are the stamps its show
+// notes start their lines with (NoteStamps), kept for the episode's fetch
+// to make its chapters from when the audio and the chapters URL give none;
+// absent when the notes have none (readers ignore unknown keys).
 type Episode struct {
 	ID              string       `json:"id"`
 	GUID            string       `json:"guid"`
@@ -53,6 +58,7 @@ type Episode struct {
 	DurationSeconds *int         `json:"duration_seconds"`
 	Enclosure       Enclosure    `json:"enclosure"`
 	ChaptersURL     string       `json:"chapters_url"`
+	NotesChapters   []Stamp      `json:"notes_chapters,omitempty"`
 	Transcripts     []Transcript `json:"transcripts"`
 	FirstSeen       string       `json:"first_seen"`
 	RemovedAt       string       `json:"removed_at"`
@@ -104,6 +110,9 @@ func (f *Feed) ScrubPrivate() {
 		e.Description = RedactText(e.Description)
 		e.Enclosure.Type = RedactText(e.Enclosure.Type)
 		e.Enclosure.URL, e.ChaptersURL = "", ""
+		for n := range e.NotesChapters {
+			e.NotesChapters[n].Title = Clip(RedactText(e.NotesChapters[n].Title), 200)
+		}
 		e.Transcripts = []Transcript{}
 	}
 }

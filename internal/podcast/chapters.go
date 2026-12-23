@@ -16,6 +16,20 @@ import (
 	"unicode/utf8"
 )
 
+// The sources a chapter list is read from, its from (the server's
+// chapters_source), in the order a fetch tries them: the audio's own ID3
+// CHAP frames, the feed item's <podcast:chapters> JSON, then the show
+// notes' timestamps (last: an author's stamps are often slightly off).
+const (
+	FromID3CHAP         = "id3_chap"
+	FromPodcastChapters = "podcast_chapters"
+	FromShowNotes       = "show_notes"
+)
+
+func knownFrom(from string) bool {
+	return from == FromID3CHAP || from == FromPodcastChapters || from == FromShowNotes
+}
+
 type ChapterFile struct {
 	Path       string `json:"path"`
 	Size       int64  `json:"size"`
@@ -115,7 +129,7 @@ func ReadCHAP(r io.Reader, episode string, f Fetch) *ChapterList {
 		return nil
 	}
 	slices.SortFunc(chapters, func(a, b chap) int { return cmp.Compare(a.start, b.start) })
-	out := &ChapterList{Version: 1, Generator: "audiosilo-bridge", GeneratedAt: f.FetchedAt, From: "id3_chap", Files: []ChapterFile{{path.Base(episode), f.Bytes, f.DurationMS}}, Chapters: []Chapter{}}
+	out := &ChapterList{Version: 1, Generator: "audiosilo-bridge", GeneratedAt: f.FetchedAt, From: FromID3CHAP, Files: []ChapterFile{{path.Base(episode), f.Bytes, f.DurationMS}}, Chapters: []Chapter{}}
 	seen := map[string]bool{}
 	for i, c := range chapters {
 		next := f.DurationMS
@@ -264,6 +278,13 @@ func chapterText(b []byte) string {
 	default:
 		return ""
 	}
+	return cleanTitle(s)
+}
+
+// cleanTitle drops control characters, replacement characters and bidi
+// controls from a chapter title, then clips it to 200 bytes on a rune
+// boundary (ValidChapterList's bound).
+func cleanTitle(s string) string {
 	s = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) || r == 0xfffd || r == 0x061c || r == 0x200e || r == 0x200f || r >= 0x202a && r <= 0x202e || r >= 0x2066 && r <= 0x2069 {
 			return -1
@@ -273,8 +294,10 @@ func chapterText(b []byte) string {
 	return Clip(strings.TrimSpace(s), 200)
 }
 
+// ValidChapterList is c's check as the chapters of episode's fetch f, from
+// any of the three sources: one chapter list shape whatever it was read from.
 func ValidChapterList(c *ChapterList, episode string, f *Fetch) bool {
-	if c == nil || !f.Valid() || c.Version != 1 || c.Generator != "audiosilo-bridge" || c.From != "id3_chap" || c.GeneratedAt != f.FetchedAt || len(c.Files) != 1 || c.Files[0].Path != path.Base(episode) || c.Files[0].Size != f.Bytes || c.Files[0].DurationMS != f.DurationMS || len(c.Chapters) < 2 || len(c.Chapters) > 2000 {
+	if c == nil || !f.Valid() || c.Version != 1 || c.Generator != "audiosilo-bridge" || !knownFrom(c.From) || c.GeneratedAt != f.FetchedAt || len(c.Files) != 1 || c.Files[0].Path != path.Base(episode) || c.Files[0].Size != f.Bytes || c.Files[0].DurationMS != f.DurationMS || len(c.Chapters) < 2 || len(c.Chapters) > 2000 {
 		return false
 	}
 	for i, ch := range c.Chapters {

@@ -130,6 +130,10 @@ func parse(raw []byte, base string, allowEmpty bool) (*Parsed, error) {
 				break
 			}
 		}
+		// The fuller of the two first: content:encoded, then the description.
+		if e.NotesChapters = NoteStamps(item.Content); e.NotesChapters == nil {
+			e.NotesChapters = NoteStamps(item.Description)
+		}
 		for _, x := range podcastExtensions(item.Extensions, prefixes, "transcript") {
 			if len(e.Transcripts) == 8 {
 				break

@@ -1,0 +1,15 @@
+{
+  "version": "1.2.0",
+  "chapters": [
+    {"startTime": 0, "title": "Cold open"},
+    {"startTime": 1.25, "title": "  The  news ", "img": "https://example.com/news.jpg"},
+    {"startTime": 2, "title": "A picture within the news", "toc": false},
+    {"startTime": "2.5", "title": "A start that is a string"},
+    {"title": "No start"},
+    {"startTime": 2.75},
+    {"startTime": -1, "title": "Before the start"},
+    {"startTime": 2.9, "title": ""},
+    "not an entry",
+    {"startTime": 3, "title": "Wrap-up", "toc": true, "endTime": 4}
+  ]
+}
