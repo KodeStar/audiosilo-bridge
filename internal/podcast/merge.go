@@ -13,12 +13,13 @@ import (
 // feed item first claims the kept episode of its own identity or id; only then
 // do the items left over try the weaker matches, so a weak match never takes an
 // episode whose own item is still in the feed. An item with a claimed episode's
-// enclosure is that episode listed again (an alias, dropped); one that only
-// shares a claimed episode's title and date is a new episode.
+// enclosure is that episode listed again (an alias, dropped) unless its guid,
+// title and date tell it apart (sameListing); one that only shares a claimed
+// episode's title and date is a new episode.
 func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (int, error) {
 	stamp := now.UTC().Format(time.RFC3339)
 	old := f.Episodes
-	identities, urls, titles := map[string]int{}, map[string]int{}, map[string]int{}
+	identities, urls, titles := map[string]int{}, map[string][]int{}, map[string]int{}
 	ids := map[string]int{}
 	used := map[string]bool{}
 	for _, name := range occupied {
@@ -28,7 +29,8 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 		ids[e.ID] = i
 		identities[Identity(e)] = i
 		if e.Enclosure.URL != "" {
-			urls[EnclosureBase(e.Enclosure.URL)] = i
+			base := EnclosureBase(e.Enclosure.URL)
+			urls[base] = append(urls[base], i)
 		}
 		titles[e.Title+"|"+e.Published] = i
 		used[foldName(e.Path)] = true
@@ -45,7 +47,8 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 	// marks an item whose own episode another item of the feed claimed first.
 	claims := make([]int, len(items))
 	dup := make([]bool, len(items))
-	matched := map[int]bool{}
+	owner := map[int]int{} // the item that claimed each kept episode
+	matched := func(i int) bool { _, ok := owner[i]; return ok }
 	for n, e := range items {
 		claims[n] = -1
 		i, ok := identities[Identity(e)]
@@ -53,28 +56,36 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 			i, ok = ids[EpisodeID(e)]
 		}
 		switch {
-		case ok && matched[i]:
+		case ok && matched(i):
 			dup[n] = true
 		case ok:
-			matched[i], claims[n] = true, i
+			owner[i], claims[n] = n, i
 		}
 	}
 	for n, e := range items {
 		if claims[n] >= 0 || dup[n] {
 			continue
 		}
-		// The same enclosure is the same episode: an item whose enclosure a
-		// claimed episode has is that episode listed again (an alias).
-		if i, ok := urls[EnclosureBase(e.Enclosure.URL)]; ok && !f.Private {
-			if matched[i] {
-				dup[n] = true
-			} else {
-				matched[i], claims[n] = true, i
+		// The same enclosure is the same episode, unless the item says it is
+		// another one (sameListing): a kept episode no item claimed goes on
+		// under it, and one claimed already is listed again (an alias). The
+		// last in the list first, as ever.
+		if !f.Private {
+			again := false
+			for _, i := range slices.Backward(urls[EnclosureBase(e.Enclosure.URL)]) {
+				if matched(i) {
+					again = again || sameListing(e, items[owner[i]], true)
+				} else if sameListing(e, old[i], false) {
+					owner[i], claims[n] = n, i
+					break
+				}
 			}
-			continue
+			if dup[n] = again && claims[n] < 0; dup[n] || claims[n] >= 0 {
+				continue
+			}
 		}
-		if i, ok := titles[e.Title+"|"+e.Published]; ok && !matched[i] {
-			matched[i], claims[n] = true, i
+		if i, ok := titles[e.Title+"|"+e.Published]; ok && !matched(i) {
+			owner[i], claims[n] = n, i
 		}
 	}
 	out := make([]Episode, 0, len(old)+len(items))
@@ -97,7 +108,7 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 		out = append(out, e)
 	}
 	for i, e := range old {
-		if matched[i] {
+		if matched(i) {
 			continue
 		}
 		if e.RemovedAt == "" {
@@ -118,6 +129,30 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 	f.Episodes = out
 	f.ScrubPrivate()
 	return added, nil
+}
+
+// sameListing reports whether item e, whose enclosure has kept's path
+// (EnclosureBase), is kept's episode rather than another one served from one
+// address ("/play.mp3?id=1" and "?id=2", or a "latest.mp3" whose audio is
+// replaced). The guids are asked first: only two items that both name one, and
+// name different ones, can be two episodes. But a publisher does give an
+// episode a new guid (a move to another host) or list it twice, so the title
+// and the date are asked too:
+//   - the whole address the same: one episode when either is the same;
+//   - only its query differing (an episode's id, or a tracking value): one
+//     episode when both are the same (a date that is missing says nothing), or
+//     when the date is and kept's own item is not in the feed beside e
+//     (listed): an episode given a new title.
+func sameListing(e, kept Episode, listed bool) bool {
+	if e.GUID == "" || kept.GUID == "" {
+		return true
+	}
+	title := e.Title == kept.Title
+	date := e.Published != "" && e.Published == kept.Published
+	if e.Enclosure.URL == kept.Enclosure.URL {
+		return title || date
+	}
+	return title && (date || e.Published == "" || kept.Published == "") || date && !listed
 }
 
 // newestFirst is feed.json's episode order: the newest publication date first,

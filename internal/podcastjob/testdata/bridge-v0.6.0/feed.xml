@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Café Histories</title>
+    <item><guid isPermaLink="false">shared-2</guid><title>Shared two</title><pubDate>Tue, 15 Sep 2026 08:00:00 +0000</pubDate><enclosure url="https://cdn.example.com/play.mp3?id=2" type="audio/mpeg" length="16493"/></item>
+    <item><guid isPermaLink="false">shared-1</guid><title>Shared one</title><pubDate>Tue, 08 Sep 2026 08:00:00 +0000</pubDate><enclosure url="https://cdn.example.com/play.mp3?id=1" type="audio/mpeg" length="16493"/></item>
+    <item><guid isPermaLink="false">pilot</guid><title>Pilot</title><pubDate>Tue, 01 Sep 2026 08:00:00 +0000</pubDate><enclosure url="https://cdn.example.com/pilot.mp3?t=1" type="audio/mpeg" length="16493"/></item>
+    <item><title>No guid</title><pubDate>Tue, 02 Sep 2026 08:00:00 +0000</pubDate><enclosure url="https://cdn.example.com/no-guid.m4a?t=1" type="audio/mp4" length="16493"/></item>
+    <item><title>Download A</title><pubDate>Tue, 03 Sep 2026 08:00:00 +0000</pubDate><enclosure url="https://drive.example.com/uc?export=download&amp;id=A" type="audio/mpeg" length="16493"/></item>
+    <item><title>Download B</title><pubDate>Tue, 04 Sep 2026 08:00:00 +0000</pubDate><enclosure url="https://drive.example.com/uc?export=download&amp;id=B" type="audio/mpeg" length="16493"/></item>
+    <item><guid isPermaLink="false">moved-new</guid><title>Moved guid</title><pubDate>Tue, 05 Sep 2026 08:00:00 +0000</pubDate><enclosure url="https://cdn.example.com/moved.mp3" type="audio/mpeg" length="16493"/></item>
+    <item><guid isPermaLink="false">pilot-again</guid><title>Pilot</title><pubDate>Tue, 01 Sep 2026 08:00:00 +0000</pubDate><enclosure url="https://cdn.example.com/pilot.mp3?t=2" type="audio/mpeg" length="16493"/></item>
+  </channel>
+</rss>

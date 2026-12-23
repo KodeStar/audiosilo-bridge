@@ -3204,7 +3204,13 @@ internal/
             Merge: every item first claims the kept episode of its own identity
             or id, then the items left try the weak matches (enclosure, title and
             date), so a weak match never takes an episode whose own item is still
-            listed. EnclosureBase drops the query only when the path names an
+            listed. An enclosure's path does not make two items one episode when
+            both name a guid and the guids differ (sameListing, bridge#153:
+            "/play.mp3?id=1" and "?id=2", a "latest.mp3" replaced each day): the
+            title or the date must agree too, both when only the query differs
+            and the kept episode's own item is listed beside it. Items with no
+            guid keep the older rule: their id IS the enclosure's path, so
+            telling them apart would change ids that listeners' places hang on. EnclosureBase drops the query only when the path names an
             audio file (a download link's query tells episodes apart). Over the
             20,000-episode cap the removed, never-fetched episodes gone longest
             are dropped first. Private feeds scrub URLs before each write. Golden

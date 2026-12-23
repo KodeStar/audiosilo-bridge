@@ -239,6 +239,71 @@ func TestMergeOwnIdentityFirstAndQueryIdentifiedEnclosures(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+// Episodes served from one address, told apart by its query or by nothing at
+// all, are told apart by their guids first: an item is an episode again (or an
+// alias of one) only when its title or date says so too. Every kept episode
+// keeps its id, path and download throughout.
+func TestMergeTellsEpisodesSharingAnEnclosurePathApart(t *testing.T) {
+	t.Parallel()
+	const day1, day2 = "2026-10-01T06:00:00Z", "2026-10-02T06:00:00Z"
+	const one, two, whole = "https://e.example.com/play.mp3?id=1", "https://e.example.com/play.mp3?id=2", "https://e.example.com/latest.mp3"
+	ep := func(guid, title, date, url string) Episode {
+		return Episode{GUID: guid, Title: title, Published: date, EpisodeType: "full", Enclosure: Enclosure{URL: url, Type: "audio/mpeg"}, Transcripts: []Transcript{}}
+	}
+	for _, c := range []struct {
+		name string
+		kept Episode
+		feed func(kept Episode) []Episode
+		// added episodes, and whether kept's own is still in the feed.
+		added   int
+		current bool
+	}{
+		{"another episode beside it", ep("a", "First", day1, one), func(k Episode) []Episode { return []Episode{ep("b", "Second", day2, two), k} }, 1, true},
+		{"another episode of the same date", ep("a", "First", day1, one), func(k Episode) []Episode { return []Episode{ep("b", "Second", day1, two), k} }, 1, true},
+		{"another episode of the same title", ep("a", "Daily", day1, one), func(k Episode) []Episode { return []Episode{ep("b", "Daily", day2, two), k} }, 1, true},
+		{"another episode in its place", ep("a", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "Second", day2, two)} }, 1, false},
+		{"its title again in its place", ep("a", "Daily", day1, one), func(Episode) []Episode { return []Episode{ep("b", "Daily", day2, two)} }, 1, false},
+		{"one address replaced", ep("a", "First", day1, whole), func(Episode) []Episode { return []Episode{ep("b", "Second", day2, whole)} }, 1, false},
+		{"one address for both", ep("a", "First", day1, whole), func(k Episode) []Episode { return []Episode{ep("b", "Second", day2, whole), k} }, 1, true},
+		{"listed twice", ep("a", "First", day1, one), func(k Episode) []Episode { return []Episode{ep("b", "First", day1, two), k} }, 0, true},
+		{"listed twice at one address", ep("a", "First", day1, whole), func(k Episode) []Episode { return []Episode{ep("b", "First", day2, whole), k} }, 0, true},
+		{"a new guid", ep("a", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "First", day1, two)} }, 0, true},
+		{"a new guid and title", ep("a", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "The first", day1, two)} }, 0, true},
+		{"no guids", ep("", "First", day1, one), func(Episode) []Episode { return []Episode{ep("", "The first", day2, two)} }, 0, true},
+		{"a guid at last", ep("", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "The first", day2, two)} }, 0, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &Feed{Episodes: []Episode{}}
+			if _, err := Merge(f, &Parsed{Episodes: []Episode{c.kept}}, "Show", time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC)); err != nil {
+				t.Fatal(err)
+			}
+			fetch := &Fetch{Generation: 1, SHA256: strings.Repeat("a", 64), Bytes: 1, DurationMS: 1, FetchedAt: day1}
+			f.Episodes[0].Fetch = fetch
+			kept := f.Episodes[0]
+			for poll := range 2 { // the second changes nothing
+				added, err := Merge(f, &Parsed{Episodes: c.feed(c.kept)}, "Show", time.Date(2026, 10, 2, 10+poll, 0, 0, 0, time.UTC))
+				if want := map[int]int{0: c.added}[poll]; err != nil || added != want || len(f.Episodes) != 1+c.added {
+					t.Fatalf("poll %d: %d added, want %d: %v %+v", poll, added, want, err, f.Episodes)
+				}
+			}
+			found := false
+			for _, e := range f.Episodes {
+				if e.ID == kept.ID {
+					found = true
+					if e.Path != kept.Path || e.FirstSeen != kept.FirstSeen || e.Fetch != fetch || (e.RemovedAt == "") != c.current {
+						t.Fatalf("the kept episode changed: %+v", e)
+					}
+				} else if e.Fetch != nil || e.Path == kept.Path {
+					t.Fatalf("the new episode took the kept one's file: %+v", e)
+				}
+			}
+			if !found {
+				t.Fatal("the kept episode lost its id")
+			}
+		})
+	}
+}
 func TestMergeOrdersUndatedSerialsByEpisodeNumber(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)
