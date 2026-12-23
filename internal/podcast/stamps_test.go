@@ -75,6 +75,16 @@ func TestParseKeepsShowNotesStamps(t *testing.T) {
 	if p.Episodes[2].NotesChapters != nil || strings.Contains(string(b), "notes_chapters") {
 		t.Fatal("empty stamps written", string(b))
 	}
+	// ParseItems, the enclosure lookup's, reads no stamps and keeps the rest.
+	items, err := ParseItems([]byte(raw), "https://example.com/feed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, e := range items.Episodes {
+		if e.NotesChapters != nil || e.Enclosure != p.Episodes[i].Enclosure || e.GUID != p.Episodes[i].GUID {
+			t.Fatalf("ParseItems %d: %+v", i, e)
+		}
+	}
 }
 
 func TestNoteStampLines(t *testing.T) {

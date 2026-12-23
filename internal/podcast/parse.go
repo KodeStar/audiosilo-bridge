@@ -34,13 +34,18 @@ type Parsed struct {
 // Parse never fetches URLs. Spike 5 confirmed that gofeed retains every tested
 // namespace attribute, including multiple transcripts, in Extensions.
 func Parse(raw []byte, base string) (*Parsed, error) {
-	return parse(raw, base, false)
+	return parse(raw, base, false, true)
 }
 
 // ParseExisting allows an established podcast to temporarily contain no items.
-func ParseExisting(raw []byte, base string) (*Parsed, error) { return parse(raw, base, true) }
+func ParseExisting(raw []byte, base string) (*Parsed, error) { return parse(raw, base, true, true) }
 
-func parse(raw []byte, base string, allowEmpty bool) (*Parsed, error) {
+// ParseItems is ParseExisting without the show notes' stamps (every
+// episode's NotesChapters nil): for a lookup of one item's enclosure and
+// chapters URL, which would read every item's notes only to drop them.
+func ParseItems(raw []byte, base string) (*Parsed, error) { return parse(raw, base, true, false) }
+
+func parse(raw []byte, base string, allowEmpty, stamps bool) (*Parsed, error) {
 	if len(raw) > 64<<20 {
 		return nil, ErrTooLarge
 	}
@@ -131,8 +136,10 @@ func parse(raw []byte, base string, allowEmpty bool) (*Parsed, error) {
 			}
 		}
 		// The fuller of the two first: content:encoded, then the description.
-		if e.NotesChapters = noteStamps(item.Content); e.NotesChapters == nil {
-			e.NotesChapters = noteStamps(item.Description)
+		if stamps {
+			if e.NotesChapters = noteStamps(item.Content); e.NotesChapters == nil {
+				e.NotesChapters = noteStamps(item.Description)
+			}
 		}
 		for _, x := range podcastExtensions(item.Extensions, prefixes, "transcript") {
 			if len(e.Transcripts) == 8 {

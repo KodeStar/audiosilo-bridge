@@ -906,7 +906,7 @@ func (s *service) currentItem(ctx context.Context, f *podcast.Feed, e podcast.Ep
 	if err != nil {
 		return podcast.Episode{}, err
 	}
-	parsed, err := podcast.ParseExisting(resp.Body, resp.URL)
+	parsed, err := podcast.ParseItems(resp.Body, resp.URL)
 	if err != nil {
 		return podcast.Episode{}, err
 	}
