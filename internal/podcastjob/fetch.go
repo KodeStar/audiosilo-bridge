@@ -163,6 +163,9 @@ func (b *budget) tighten(total int64) {
 }
 func (b *budget) close() { b.timer.Stop(); b.cancel(nil) }
 
+// left is the time the fetch has before its ceiling (negative past it).
+func (b *budget) left() time.Duration { return b.deadline.Sub(b.now()) }
+
 // overBudget reports whether ctx (a budget's) was stopped by its ceiling.
 func overBudget(ctx context.Context) bool { return errors.Is(context.Cause(ctx), errOverBudget) }
 
@@ -568,7 +571,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 	chapters := podcast.ReadCHAP(rd, e.Path, received)
 	_ = rd.Close()
 	if chapters == nil {
-		chapters = s.fallbackChapters(ctx, e, chaptersURL, received)
+		chapters = s.fallbackChapters(ctx, e, chaptersURL, received, b.left())
 	}
 	rep.Progress(jobs.Progress{Step: "writing", Code: jobs.SaySavingEpisode})
 	// A case-only rename by hand since the follow above: the show lock is

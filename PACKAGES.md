@@ -3308,7 +3308,9 @@ internal/
             private feed's URL from the feed fetched again for its
             enclosure), then feed.json's notes_chapters. A failed, slow or
             oversized GET falls through, logged by its code only, never the
-            fetch's failure. The list is made once per generation: a poll
+            fetch's failure; it is not made at all with less than twice its
+            timeout left of the fetch's ceiling (the publication's time). The
+            list is made once per generation: a poll
             (show notes changed or not) and a fetch that reuses the audio
             never rewrite it.
             podcast.subscribe and podcast.poll (light lane): require the

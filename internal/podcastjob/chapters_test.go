@@ -229,3 +229,25 @@ func TestChaptersNotRewrittenOnRefresh(t *testing.T) {
 	}
 	unchanged("a fetch again")
 }
+
+// fallbackEpisode and fallbackFetch are an episode with show-notes stamps
+// and a fetch of a minute of its audio, for fallbackChapters alone.
+var fallbackEpisode = podcast.Episode{Path: "Fixture Show/episode.mp3", NotesChapters: []podcast.Stamp{{StartMS: 0, Title: "A"}, {StartMS: 1000, Title: "B"}}}
+var fallbackFetch = podcast.Fetch{Generation: 1, SHA256: strings.Repeat("a", 64), Bytes: 10, DurationMS: 60000, ContentType: "audio/mpeg", FetchedAt: "2026-12-09T08:00:00Z"}
+
+// Near the fetch's ceiling the chapters GET is not made at all: a slow list
+// must not take the time the publication needs (the show notes are used).
+func TestFallbackChaptersSkipsTheGETNearTheCeiling(t *testing.T) {
+	h := newHarness(t)
+	s := h.handler.s
+	s.o.ChaptersTimeout = 200 * time.Millisecond
+	list := newChaptersServer(t, body(validChaptersJSON))
+	got := s.fallbackChapters(context.Background(), fallbackEpisode, list.URL+"/chapters", fallbackFetch, 300*time.Millisecond)
+	if got == nil || got.From != podcast.FromShowNotes || list.calls.Load() != 0 {
+		t.Fatalf("near the ceiling: %+v, GETs %d", got, list.calls.Load())
+	}
+	got = s.fallbackChapters(context.Background(), fallbackEpisode, list.URL+"/chapters", fallbackFetch, time.Minute)
+	if got == nil || got.From != podcast.FromPodcastChapters || list.calls.Load() != 1 {
+		t.Fatalf("with time left: %+v, GETs %d", got, list.calls.Load())
+	}
+}

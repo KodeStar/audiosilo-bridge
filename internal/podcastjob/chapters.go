@@ -23,21 +23,24 @@ const (
 // at chaptersURL (through the guarded client, capped in size and time), else
 // the stamps its show notes start their lines with. nil when neither gives a
 // valid list; a failed, refused or oversized GET falls through to the show
-// notes.
-func (s *service) fallbackChapters(ctx context.Context, e podcast.Episode, chaptersURL string, received podcast.Fetch) *podcast.ChapterList {
-	if chaptersURL != "" {
-		if list := podcast.StampChapters(s.chaptersJSON(ctx, chaptersURL), podcast.FromPodcastChapters, e.Path, received); list != nil {
+// notes. left is the time the fetch has before its ceiling: the GET runs
+// only while at least twice its timeout is left, so a slow list never takes
+// the time the publication after it needs (a fetch past its ceiling fails,
+// its download with it).
+func (s *service) fallbackChapters(ctx context.Context, e podcast.Episode, chaptersURL string, received podcast.Fetch, left time.Duration) *podcast.ChapterList {
+	if timeout := cmp.Or(s.o.ChaptersTimeout, chaptersTimeout); chaptersURL != "" && left >= 2*timeout {
+		if list := podcast.StampChapters(s.chaptersJSON(ctx, chaptersURL, timeout), podcast.FromPodcastChapters, e.Path, received); list != nil {
 			return list
 		}
 	}
 	return podcast.StampChapters(e.NotesChapters, podcast.FromShowNotes, e.Path, received)
 }
 
-// chaptersJSON GETs a <podcast:chapters> document and reads its stamps; nil
-// on any failure, said in the log by its code only (the URL may be a
-// private feed's credential).
-func (s *service) chaptersJSON(ctx context.Context, raw string) []podcast.Stamp {
-	ctx, cancel := context.WithTimeout(ctx, cmp.Or(s.o.ChaptersTimeout, chaptersTimeout))
+// chaptersJSON GETs a <podcast:chapters> document within timeout and reads
+// its stamps; nil on any failure, said in the log by its code only (the URL
+// may be a private feed's credential).
+func (s *service) chaptersJSON(ctx context.Context, raw string, timeout time.Duration) []podcast.Stamp {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	resp, err := s.o.Fetcher.Fetch(ctx, netguard.Request{URL: raw, MaxBytes: chaptersMaxBytes})
 	if err != nil {
