@@ -132,6 +132,14 @@ func episodeFor(f *Feed, j Journal) *Episode {
 // f is the show's feed.json as the caller read it under that lock (nil reads
 // it), so the feed is parsed once per publication; Publish may change f.
 func Publish(root *os.Root, f *Feed, j Journal, now time.Time, fault Boundary) error {
+	return PublishProven(root, f, j, nil, now, fault)
+}
+
+// PublishProven is Publish for an install whose staged audio the caller has
+// read and proven already: while proof stands (the same file, not written
+// since) it is not read and hashed a second time. Any doubt, or no proof,
+// hashes it here (the boundary "hash").
+func PublishProven(root *os.Root, f *Feed, j Journal, proof *Proof, now time.Time, fault Boundary) error {
 	show := path.Dir(j.Path)
 	if !journalValid(&j, show) {
 		return ErrInvalidFile
@@ -163,8 +171,13 @@ func Publish(root *os.Root, f *Feed, j Journal, now time.Time, fault Boundary) e
 		if _, err := root.Lstat(j.Path); !errors.Is(err, os.ErrNotExist) {
 			return ErrInvalidFile
 		}
-		if !Matches(root, show+"/"+j.AudioTemp, &j.Fetch) {
-			return ErrInvalidFile
+		if temp := show + "/" + j.AudioTemp; !proof.stands(root, temp, &j.Fetch) {
+			if err := fault.Hit("hash"); err != nil {
+				return err
+			}
+			if !Matches(root, temp, &j.Fetch) {
+				return ErrInvalidFile
+			}
 		}
 	} else {
 		if e.Fetch == nil || e.Fetch.DeletedAt != "" || e.Fetch.Generation != j.Fetch.Generation || e.Fetch.SHA256 != j.Fetch.SHA256 || !Matches(root, j.Path, e.Fetch) {
@@ -270,7 +283,7 @@ func rehome(root *os.Root, show, name string, j Journal, f *Feed) (Journal, erro
 		return j, ErrInvalidFile
 	}
 	if _, err := root.Lstat(dir); err == nil {
-		if !sameFolder(root, dir, show) {
+		if !SameFolder(root, dir, show) {
 			return j, ErrInvalidFile
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -337,7 +350,7 @@ func Adopt(root *os.Root, show, from string, f *Feed, now time.Time) error {
 		}
 		// Gone, or show itself spelt otherwise (a case-insensitive filesystem:
 		// a second case-only rename after such a stop), as rehome takes it.
-		if _, err := root.Lstat(dir); !errors.Is(err, os.ErrNotExist) && !sameFolder(root, dir, show) {
+		if _, err := root.Lstat(dir); !errors.Is(err, os.ErrNotExist) && !SameFolder(root, dir, show) {
 			return false
 		}
 		// f's episodes are all under from (episodesIn).
@@ -591,6 +604,24 @@ func complete(root *os.Root, f *Feed, j Journal, now time.Time, fault Boundary, 
 		return err
 	}
 	return fault.Hit("remove")
+}
+
+// RehomeTrash is j, the committed trash manifest in show's folder that names
+// another folder, made to name show (rehome): a take-in that moved the
+// manifests to a new name and stopped before feed.json, then the folder
+// renamed back by hand, left it naming a folder that is gone, and no take-in
+// would run to move it back. ErrInvalidFile for one that is not this show's
+// (its show id, and its episode's id and file name) or whose folder is still
+// there: it stays as it is.
+func RehomeTrash(root *os.Root, show string, j Journal) (Journal, error) {
+	if j.Op != "delete" || !ValidShow(show) {
+		return j, ErrInvalidFile
+	}
+	f, err := Read(root, show)
+	if err != nil {
+		return j, err
+	}
+	return rehome(root, show, show+"/"+j.TrashDir+"/transaction.json", j, f)
 }
 
 // CleanupTrash runs after a successful rescan, or for an old owned transaction.

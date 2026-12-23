@@ -12,12 +12,18 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/kodestar/audiosilo-bridge/internal/fsutil"
 	"golang.org/x/text/unicode/norm"
 )
 
 var ErrInvalidFile = errors.New("invalid feed.json")
+
+// ErrSavedTooLarge is an ErrTooLarge of the show's own feed.json, past the
+// reader's cap, told apart from a feed the host sent too large.
+var ErrSavedTooLarge = fmt.Errorf("%w: the saved feed.json", ErrTooLarge)
 
 // maxReadBytes is the reader's cap (the server reads up to the same 32 MiB);
 // the Bridge writes at most MaxFileBytes.
@@ -62,7 +68,7 @@ func readFile(root *os.Root, show string) (*Feed, error) {
 		return nil, ErrInvalidFile
 	}
 	if info.Size() > maxReadBytes {
-		return nil, ErrTooLarge
+		return nil, ErrSavedTooLarge
 	}
 	rd, err := root.Open(name)
 	if err != nil {
@@ -74,7 +80,7 @@ func readFile(root *os.Root, show string) (*Feed, error) {
 		return nil, err
 	}
 	if len(b) > maxReadBytes {
-		return nil, ErrTooLarge
+		return nil, ErrSavedTooLarge
 	}
 	if readHook != nil {
 		readHook(show)
@@ -129,7 +135,7 @@ func ReadMoved(root *os.Root, show string) (*Feed, string, error) {
 	if from == show || !ValidShow(from) || !episodesIn(f, from) {
 		return nil, "", ErrInvalidFile
 	}
-	if sameFolder(root, from, show) {
+	if SameFolder(root, from, show) {
 		// The old name spells this very folder otherwise. Only in its normal
 		// form (NFC and NFD, on a normalising filesystem): the same name, kept
 		// as the feed spells it. In case on a case-insensitive filesystem
@@ -157,15 +163,68 @@ func ReadMoved(root *os.Root, show string) (*Feed, string, error) {
 	return f, from, nil
 }
 
-// sameFolder reports whether a and b, two spellings of a folder's name in
-// root, name the same folder (a case-insensitive or normalising filesystem).
-func sameFolder(root *os.Root, a, b string) bool {
+// SameFolder reports whether a and b, two spellings of a show folder's name in
+// root, open one folder (a case-insensitive or normalising filesystem). The
+// folders' file identity alone does not prove it: some FUSE and CIFS mounts
+// (noserverino) give two folders one inode number. So the names must differ
+// only in case or normal form (no filesystem opens a folder by another name),
+// both must open one feed.json (one file, size and time), and the library's
+// listing must not hold both spellings. Anything that disagrees, or cannot be
+// read to tell, says two folders: a caller then treats a like-named folder as
+// a copy and leaves it alone.
+func SameFolder(root *os.Root, a, b string) bool {
+	if a == b {
+		return true
+	}
+	if foldName(a) != foldName(b) || !sameFile(root, a, b) {
+		return false
+	}
+	x, err := root.Lstat(a + "/feed.json")
+	if err != nil {
+		return false
+	}
+	y, err := root.Lstat(b + "/feed.json")
+	if err != nil || !SameStat(x, y) {
+		return false
+	}
+	names, err := listNames(root, ".")
+	return err == nil && (!slices.Contains(names, a) || !slices.Contains(names, b))
+}
+
+// sameFile reports whether a and b in root have one file identity.
+func sameFile(root *os.Root, a, b string) bool {
 	x, err := root.Lstat(a)
 	if err != nil {
 		return false
 	}
 	y, err := root.Lstat(b)
-	return err == nil && os.SameFile(x, y)
+	return err == nil && identical(x, y)
+}
+
+// identical is os.SameFile; tests replace it to stand in for a filesystem that
+// gives two files one inode number.
+var identical = os.SameFile
+
+// SameStat reports whether a and b are one file with the same size and
+// modification time: a file read once that nothing has written since.
+func SameStat(a, b os.FileInfo) bool {
+	return identical(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
+}
+
+// listHook, when a test sets it, is called once per folder listNames lists.
+var listHook func(dir string)
+
+// listNames is the names in dir, as the filesystem spells them.
+func listNames(root *os.Root, dir string) ([]string, error) {
+	if listHook != nil {
+		listHook(dir)
+	}
+	d, err := root.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	return d.Readdirnames(-1)
 }
 
 // RealName is name (a show folder, or any path in root) as its parent folder
@@ -175,47 +234,58 @@ func sameFolder(root *os.Root, a, b string) bool {
 // name that is no longer its own. name itself when that is how it is spelt,
 // when it is spelt so but for its Unicode normal form (SameName: the same
 // name, which a normalising filesystem stores in either form; the feed's
-// paths keep name's), or when no entry of its parent is the same file; the
-// Lstat's error when name is not there.
+// paths keep name's), or when no entry of its parent is the same file under a
+// name differing only in case or normal form; the Lstat's error when name is
+// not there. The parent is listed only where names are not told apart by case
+// (caseMatters).
 func RealName(root *os.Root, name string) (string, error) {
 	st, err := root.Lstat(name)
 	if err != nil {
 		return name, err
 	}
 	dir, base := path.Split(name)
+	if caseMatters(root, dir, base, st) {
+		return name, nil
+	}
 	parent := strings.TrimSuffix(dir, "/")
 	if parent == "" {
 		parent = "."
 	}
-	d, err := root.Open(parent)
-	if err != nil {
-		return name, err
-	}
-	names, err := d.Readdirnames(-1)
-	_ = d.Close()
+	names, err := listNames(root, parent)
 	if err != nil {
 		return name, err
 	}
 	if slices.Contains(names, base) {
 		return name, nil
 	}
-	sameFile := func(n string) bool {
-		other, err := root.Lstat(dir + n)
-		return err == nil && os.SameFile(st, other)
-	}
-	// name in another normal form first (SameName): one Lstat, not one per
-	// entry, for a folder its feed spells so.
+	real := name
 	for _, n := range names {
-		if SameName(n, base) && sameFile(n) {
+		if foldName(n) != foldName(base) {
+			continue
+		}
+		if other, err := root.Lstat(dir + n); err != nil || !identical(st, other) {
+			continue
+		}
+		if SameName(n, base) {
 			return name, nil
 		}
+		real = dir + n
 	}
-	for _, n := range names {
-		if sameFile(n) {
-			return dir + n, nil
-		}
+	return real, nil
+}
+
+// caseMatters reports whether dir's filesystem is proven to tell names apart
+// by case, so that base, which opens st there, is how the entry is spelt (but
+// for its normal form): base with one ASCII letter in the other case opens
+// nothing, or another file. false when it cannot tell (no such letter, another
+// failure).
+func caseMatters(root *os.Root, dir, base string, st os.FileInfo) bool {
+	i := strings.IndexFunc(base, func(r rune) bool { return r < utf8.RuneSelf && unicode.IsLetter(r) })
+	if i < 0 {
+		return false
 	}
-	return name, nil
+	other, err := root.Lstat(dir + base[:i] + string(base[i]^0x20) + base[i+1:])
+	return errors.Is(err, os.ErrNotExist) || err == nil && !identical(st, other)
 }
 
 // SameName reports whether a and b are one name: spelt alike, or in two
@@ -236,7 +306,7 @@ func SameName(a, b string) bool {
 // by a spelling that is not there or is another folder's.
 func FeedFolder(root *os.Root, f *Feed, show string) string {
 	if len(f.Episodes) > 0 {
-		if from := path.Dir(f.Episodes[0].Path); from != show && SameName(from, show) && sameFolder(root, from, show) {
+		if from := path.Dir(f.Episodes[0].Path); from != show && SameName(from, show) && SameFolder(root, from, show) {
 			return from
 		}
 	}

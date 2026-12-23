@@ -473,6 +473,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		}
 	}
 	var received podcast.Fetch
+	var proof *podcast.Proof // the download read back and found as written, for the publication to stand on
 	for again := false; ; again = true {
 		if c.complete() {
 			// Kept whole by an attempt whose read-back failed: verified below
@@ -495,12 +496,12 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		// and one proven not to be what was written is downloaded again from
 		// byte 0 (once), rather than probed as broken audio or refused at
 		// publication (written, which follows the show first).
-		held, err := s.written(ctx, root, &c, received, follow)
+		proof, err = s.written(ctx, root, &c, received, follow)
 		unread := errors.Is(err, errPartialUnread)
 		if err != nil && !unread {
 			return nil, err
 		}
-		if held {
+		if proof != nil {
 			break
 		}
 		// Only where the show still is: a show folder deleted outright (follow
@@ -623,7 +624,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		// Once a journal exists recovery owns the candidate, including on a failed
 		// write: the exit's clear drops the record but leaves the file
 		// (dropPartial), for RecoverShow to install.
-		err = podcast.Publish(root, feed, j, s.o.Now(), s.o.Fault)
+		err = podcast.PublishProven(root, feed, j, proof, s.o.Now(), s.o.Fault)
 		if _, e := root.Lstat(podcast.AttachmentPath(j.Path, ".publish.json")); e == nil {
 			c.Temp = ""
 		}
@@ -747,32 +748,33 @@ const (
 // to tell whether it holds what the download wrote.
 var errPartialUnread = errors.New("podcastjob: the episode download could not be read back")
 
-// written reports whether the partial c names holds what the download wrote
-// (received: its size and hash), where its show folder is now (follow, run's,
-// first). false with no error only for a partial proven to hold other content
-// (podcast.Verify). One that could not be read to tell (a read the library
-// failed for a moment, as a network share does, or a show folder renamed by
-// hand between the follow and the read, its partial gone from the path) is
-// not a changed one: the show is followed and the partial read again, up to
-// rehashTries times, then errPartialUnread (wrapping the read's error).
+// written reads back the partial c names and answers the proof that it holds
+// what the download wrote (received: its size and hash), where its show folder
+// is now (follow, run's, first). nil with no error only for a partial proven to
+// hold other content (podcast.Prove). One that could not be read to tell (a
+// read the library failed for a moment, as a network share does, or a show
+// folder renamed by hand between the follow and the read, its partial gone
+// from the path) is not a changed one: the show is followed and the partial
+// read again, up to rehashTries times, then errPartialUnread (wrapping the
+// read's error).
 // follow's error, or ctx's when it ended in a wait.
-func (s *service) written(ctx context.Context, root *os.Root, c *checkpoint, received podcast.Fetch, follow func(context.Context) error) (bool, error) {
+func (s *service) written(ctx context.Context, root *os.Root, c *checkpoint, received podcast.Fetch, follow func(context.Context) error) (*podcast.Proof, error) {
 	for try := 1; ; try++ {
 		if err := follow(ctx); err != nil {
-			return false, err
+			return nil, err
 		}
 		err := s.o.Fault.Hit("rehash")
 		if err == nil {
-			var ok bool
-			if ok, err = podcast.Verify(root, c.partialName(), received.Bytes, received.SHA256); err == nil {
-				return ok, nil
+			var proof *podcast.Proof
+			if proof, err = podcast.Prove(root, c.partialName(), received.Bytes, received.SHA256); err == nil {
+				return proof, nil
 			}
 		}
 		if try == rehashTries {
-			return false, fmt.Errorf("%w: %w", errPartialUnread, err)
+			return nil, fmt.Errorf("%w: %w", errPartialUnread, err)
 		}
 		if err := s.o.Wait(ctx, rehashWait<<(try-1)); err != nil {
-			return false, err
+			return nil, err
 		}
 	}
 }

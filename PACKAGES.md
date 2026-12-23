@@ -3217,7 +3217,8 @@ internal/
             title or the date must agree too, both when only the query differs
             and the kept episode's own item is listed beside it. Items with no
             guid keep the older rule: their id IS the enclosure's path, so
-            telling them apart would change ids that listeners' places hang on. EnclosureBase drops the query only when the path names an
+            telling them apart would change ids that listeners' places hang
+            on. EnclosureBase drops the query only when the path names an
             audio file (a download link's query tells episodes apart). Over the
             20,000-episode cap the removed, never-fetched episodes gone longest
             are dropped first. Private feeds scrub URLs before each write. Golden
@@ -3287,7 +3288,7 @@ internal/
             name (sizeLimit allows the name, as JSON spells it, once per
             episode path, never past the read cap), so a folder renamed by hand
             to a longer name never makes its show unadoptable or unwritable.
-            An old name that is the same folder (sameFolder) by a case-only
+            An old name that is the same folder (SameFolder) by a case-only
             rename on a case-insensitive filesystem (APFS or SMB) is a rename,
             taken in only under the spelling on disk (RealName, which the jobs
             resolve first: the old spelling still opens, and reads as, the
@@ -3299,6 +3300,16 @@ internal/
             (FeedFolder), only when that spelling opens the same folder: on a
             filesystem that keeps names as given (Linux) the two forms are two
             folders, and a rename by hand from one to the other is a rename.
+            SameFolder never trusts the folders' inode alone (some FUSE and CIFS
+            mounts give two folders one, bridge#153): the names must differ only
+            in case or normal form, both must open one feed.json (file, size and
+            time: SameStat) and the library's listing must not hold both; any
+            doubt says two folders, so a like-named copy is refused, never taken
+            in. RealName answers only such a spelling, and lists the parent only
+            where the filesystem does not tell names apart by case (caseMatters:
+            one letter in the other case opens nothing): never on Linux's own
+            filesystems, at each look on APFS and SMB, where a fetch's two looks
+            after its download are what catches a rename made meanwhile.
             RecoverShow
             resolves a journal naming a folder that is gone (or this one spelt
             otherwise) to the show's folder when it is the show's by its show
@@ -3309,7 +3320,12 @@ internal/
             read cap, a read the library failed) fails with the read's error,
             never ErrInvalidFile. Holds is Matches' size and hash check without
             a pin; Verify tells a file proven to hold other content from one
-            that could not be read to tell (its error).
+            that could not be read to tell (its error). Prove is Verify answering
+            a Proof, on which PublishProven stands while the staged audio is the
+            same file, size and time as when it was read: a fetch reads its
+            download back once, and the publication hashes it again only when
+            something wrote to it since (the boundary "hash"). RehomeTrash does
+            for a committed trash manifest what rehome does for a journal.
             EnsureDir never makes the show folder itself, so a job
             running on after a rename by hand never brings the old name back.
   podcastjob/ podcast.fetch opts into the interactive reserve (2c-2b), with
@@ -3366,7 +3382,12 @@ internal/
             poll, retain or fetch whose folder is gone, or cannot be read (an
             unreadable feed.json, a refused copy of another show; a copy of its
             own show still fails), finds the show by its id
-            (lockShow, relocate: the cache row, then every folder); one whose
+            (lockShow, relocate: the cache row, then every folder; a search
+            remembers which show each feed.json named (owners) and the next one
+            reads only those new or changed since, so the polls of a show deleted
+            by hand no longer read every feed.json, while a folder renamed or put
+            back is still found; relocate and find read a folder the row and the
+            listing spell in two normal forms once); one whose
             folder holds another show (names swapped by hand) releases that
             show lock and takes the other folder's (lockShow; never two show
             locks, and a fetch does this before its own locks); a follow joins
@@ -3545,7 +3566,9 @@ internal/
             answers 304. A subscribe
             needs its first index and passes a lasting limit to the runner.
             A saved feed.json over
-            the read cap fails as too_large, not write_failed. A new show never
+            the read cap fails as too_large, not write_failed, in words of its
+            own (podcast.ErrSavedTooLarge: the show's saved feed.json, not the
+            feed, which a retain never reads). A new show never
             takes the old name of a renamed folder not taken in yet (find
             answers those names): the server indexes that name as the renamed
             show until its rescan.
@@ -3569,7 +3592,9 @@ internal/
             of the Bridge's clock (replyWindow, bridge#13): a reply held or
             replayed on its way grants nothing, and a Bridge whose clock is
             further off deletes nothing (a warning in the log, on the page's Logs tab). Old cleanup
-            uses only owned checkpoint/trash records, checked mappings and no live matching job;
+            uses only owned checkpoint/trash records, checked mappings and no live matching job
+            (a trash manifest naming a gone middle folder of the show's is its own and
+            goes at the same age, podcast.RehomeTrash);
             then sweepPartials (bridge#87; also after a mapping check, SweepPartials, at most
             once an hour, sweepEvery) removes a show's unrecorded partials: regular files
             directly in a folder holding a feed.json named .audiosilo-tmp-<24 hex>

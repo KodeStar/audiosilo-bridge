@@ -101,6 +101,18 @@ type shared struct {
 	// whose show no other folder held (lockShow): the next jobs there fail
 	// without searching the whole library again.
 	unfound map[string]time.Time
+	// owners is, per library folder, the show each show folder's feed.json
+	// named when relocate last searched there: a search for a show no folder
+	// holds (one deleted by hand, polled on and on) reads again only the
+	// files that changed since.
+	owners map[string]map[string]owner
+}
+
+// owner is a feed.json as it was right before it was read, and the show it
+// names.
+type owner struct {
+	file os.FileInfo
+	show string
 }
 
 // forJob is the service as job's run sees it: its show rows, artwork, locks
@@ -210,7 +222,7 @@ func New(o Options) *Subscribe {
 	if o.WriteProbe == nil {
 		o.WriteProbe = mapping.ProbeWritable
 	}
-	return &Subscribe{s: &service{o: o, shared: &shared{locks: map[string]*lock{}, indexed: map[string]bool{}, migrated: map[string]bool{}, unfound: map[string]time.Time{}}}}
+	return &Subscribe{s: &service{o: o, shared: &shared{locks: map[string]*lock{}, indexed: map[string]bool{}, migrated: map[string]bool{}, unfound: map[string]time.Time{}, owners: map[string]map[string]owner{}}}}
 }
 func (h *Subscribe) PollJob() *Poll { return &Poll{s: h.s} }
 func (h *Subscribe) Kind() string   { return SubscribeKind }
@@ -1015,7 +1027,7 @@ func (s *service) cache(ctx context.Context, root *os.Root, lib link.Library, en
 		if !e.IsDir() || !podcast.ValidShow(e.Name()) {
 			continue
 		}
-		f, _, err := podcast.ReadMoved(root, e.Name())
+		f, _, err := readMoved(root, e.Name())
 		if err != nil {
 			continue
 		}
@@ -1060,8 +1072,7 @@ func (s *service) find(root *os.Root, entries []os.DirEntry, rows []store.Podcas
 		if !podcast.ValidShow(name) {
 			return "", nil
 		}
-		f, from, err := podcast.ReadMoved(root, name)
-		warnHeld(name, from, err)
+		f, from, err := readMoved(root, name)
 		if err == nil && from != "" {
 			renamed = append(renamed, from)
 		}
@@ -1079,18 +1090,28 @@ func (s *service) find(root *os.Root, entries []os.DirEntry, rows []store.Podcas
 		}
 		return "", nil, nil, missing
 	}
-	tried := map[string]bool{}
+	var read []string
+	// tried reports whether name's folder was read above, also under another
+	// spelling: a row may spell a folder in another normal form than the
+	// listing does (SameFolder, never by the name alone: on a filesystem that
+	// keeps names as given those are two folders).
+	tried := func(name string) bool {
+		return slices.ContainsFunc(read, func(at string) bool { return podcast.SameFolder(root, at, name) })
+	}
 	for _, r := range rows {
 		if r.FeedURLSHA256 == hash || p.ShowID != "" && r.ShowID == p.ShowID {
 			at, _ := podcast.RealName(root, r.ShowPath) // spelt as on disk, as entries are
-			tried[at] = true
+			if tried(at) {
+				continue
+			}
+			read = append(read, at)
 			if show, f := match(at); f != nil {
 				return show, f, nil, nil
 			}
 		}
 	}
 	for _, e := range entries {
-		if e.IsDir() && !tried[e.Name()] {
+		if e.IsDir() && !tried(e.Name()) {
 			if show, f := match(e.Name()); f != nil {
 				return show, f, nil, nil
 			}
@@ -1254,12 +1275,26 @@ func (s *service) unfoundKey(lib int64, show, id string) string {
 // spells in another normal form than show is read under that spelling
 // (lockShow relocates to it).
 func holds(root *os.Root, show, id string) string {
-	f, from, err := podcast.ReadMoved(root, show)
-	warnHeld(show, from, err)
+	f, _, err := readMoved(root, show)
 	if err != nil || f.ShowID != id {
 		return ""
 	}
 	return podcast.FeedFolder(root, f, show)
+}
+
+// readFolderHook, when a test sets it, is called once per show folder
+// readMoved reads.
+var readFolderHook func(show string)
+
+// readMoved is podcast.ReadMoved, a refusal because of the old folder's files
+// logged (warnHeld).
+func readMoved(root *os.Root, show string) (*podcast.Feed, string, error) {
+	if readFolderHook != nil {
+		readFolderHook(show)
+	}
+	f, from, err := podcast.ReadMoved(root, show)
+	warnHeld(show, from, err)
+	return f, from, err
 }
 
 // warnHeld logs a show folder podcast.ReadMoved refused because held, the
@@ -1281,6 +1316,14 @@ var searchHook func()
 // holds another show or cannot be read: one renamed by hand. The folder its
 // cache row names is read first, every show folder only when that one does
 // not hold it. "" when none does.
+//
+// A show folder deleted by hand is searched for at every poll of its show, so
+// a search remembers which show each feed.json named (owners) and the next one
+// reads only the files that are new or changed since (podcast.SameStat: the
+// same file, size and time under the same folder name). A folder renamed or
+// moved in by hand since is under a new name or holds another file, and is
+// read. Only a file that read as another show's is passed over: one that could
+// not be read, or was refused, is read again every time.
 func (s *service) relocate(ctx context.Context, root *os.Root, lib link.Library, id string) string {
 	tried := ""
 	if row, ok, err := s.o.DB.PodcastShowByID(ctx, s.o.ServerID(), id); err == nil && ok && row.LibraryID == lib.ID {
@@ -1299,15 +1342,44 @@ func (s *service) relocate(ctx context.Context, root *os.Root, lib link.Library,
 	if err != nil {
 		return ""
 	}
+	known, now := s.ownersIn(root.Name()), map[string]owner{}
 	for _, e := range entries {
-		if !e.IsDir() || !podcast.ValidShow(e.Name()) || e.Name() == tried {
+		name := e.Name()
+		if !e.IsDir() || !podcast.ValidShow(name) || tried != "" && podcast.SameFolder(root, tried, name) {
 			continue
 		}
-		if held := holds(root, e.Name(), id); held != "" {
-			return held // as its feed spells it, which a normalising filesystem may list otherwise
+		st, serr := root.Lstat(name + "/feed.json") // before the read: a file replaced meanwhile differs from it
+		if o, ok := known[name]; ok && serr == nil && o.show != id && podcast.SameStat(o.file, st) {
+			now[name] = o
+			continue
+		}
+		f, _, err := readMoved(root, name)
+		if err != nil {
+			continue
+		}
+		if f.ShowID == id {
+			return podcast.FeedFolder(root, f, name) // as its feed spells it, which a normalising filesystem may list otherwise
+		}
+		if serr == nil {
+			now[name] = owner{st, f.ShowID}
 		}
 	}
+	s.setOwners(root.Name(), now)
 	return ""
+}
+
+// ownersIn is what the last whole search of library folder mount read (owners;
+// never changed once set).
+func (s *service) ownersIn(mount string) map[string]owner {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.owners[mount]
+}
+
+func (s *service) setOwners(mount string, now map[string]owner) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.owners[mount] = now
 }
 
 // readShow recovers show's pending journals and reads its feed.json, under
@@ -1348,8 +1420,7 @@ func (s *service) readShow(ctx context.Context, root *os.Root, lib link.Library,
 // folder. A folder that cannot say whether it may be written is undecided
 // (writeNow), never waited for here.
 func (s *service) adopt(ctx context.Context, root *os.Root, lib link.Library, mount, show string) (bool, error) {
-	f, from, err := podcast.ReadMoved(root, show)
-	warnHeld(show, from, err)
+	f, from, err := readMoved(root, show)
 	if err != nil || from == "" {
 		return false, nil
 	}
@@ -1479,6 +1550,10 @@ func outcome(result any, err error) (any, error) {
 		failure = fail("not_a_feed", "The response is not a feed.")
 	case errors.Is(err, podcast.ErrNotPodcast):
 		failure = fail("not_a_podcast", "The feed has no supported podcast episodes.")
+	case errors.Is(err, podcast.ErrSavedTooLarge):
+		// The show's own file, not the feed: a retention check reads no feed at
+		// all. The code stays the one the server knows.
+		failure = fail("too_large", "The show's saved feed.json is larger than the Bridge can read (32 MB).")
 	case errors.Is(err, podcast.ErrTooLarge):
 		failure = fail("too_large", "The podcast feed exceeds its size or episode limit.")
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

@@ -424,7 +424,8 @@ func TestFetchAndRetainFindAShowFolderRenamedByHand(t *testing.T) {
 
 // A saved feed.json over the reader's cap fails a poll and a retention check
 // as too_large, as it did before either took in renamed folders, never
-// write_failed.
+// write_failed, and says it is the saved file, not the feed (a retention check
+// reads no feed).
 func TestAnOversizedSavedFeedIsTooLarge(t *testing.T) {
 	h, _ := audioHarness(t)
 	if err := os.Truncate(filepath.Join(h.mount, "Fixture Show", "feed.json"), 32<<20+1); err != nil {
@@ -444,7 +445,7 @@ func TestAnOversizedSavedFeedIsTooLarge(t *testing.T) {
 	} {
 		_, err := c.handler.Run(context.Background(), c.job, jobs.LocalReporter())
 		var failure *netguard.Error
-		if !errors.As(err, &failure) || failure.Code != "too_large" {
+		if !errors.As(err, &failure) || failure.Code != "too_large" || !strings.Contains(failure.Message, "saved feed.json") {
 			t.Fatal(c.job.Kind, err)
 		}
 	}
@@ -3034,5 +3035,189 @@ func TestAMigrationStoppedBetweenItsWriteAndItsRemoveIsFinished(t *testing.T) {
 	}
 	if v, _ := s.o.Vault.Get(c.Validator); v != `"one"` {
 		t.Fatal("the validator both names shared was dropped")
+	}
+}
+
+// folderReads counts the show folders the jobs read (readMoved), by name, for
+// the rest of the test.
+func folderReads(t *testing.T) map[string]int {
+	t.Helper()
+	reads := map[string]int{}
+	readFolderHook = func(show string) { reads[show]++ }
+	t.Cleanup(func() { readFolderHook = nil })
+	return reads
+}
+
+// copyShow makes show's folder again as name, a show of its own (id, its
+// episodes under name).
+func copyShow(t *testing.T, h *harness, show, name, id string) {
+	t.Helper()
+	f := h.read(show)
+	f.ShowID, f.FeedURLSHA256 = id, podcast.FeedURLHash("https://example.com/"+id)
+	for i := range f.Episodes {
+		f.Episodes[i].Path = name + "/" + path.Base(f.Episodes[i].Path)
+	}
+	root, err := os.OpenRoot(h.mount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.Mkdir(name, 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+		t.Fatal(err)
+	}
+	if _, err := podcast.Write(root, name, f, h.handler.s.o.Now()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A show folder deleted by hand, its show polled on: the first poll reads
+// every other show folder looking for it, the next ones none of them again,
+// only a file written since. The show is still found once its folder is back
+// under another name, and under the name of another show's folder read before.
+func TestADeletedShowIsSearchedForWithoutReadingEveryFeed(t *testing.T) {
+	h := newHarness(t)
+	show, id := followed(t, h)
+	copyShow(t, h, show, "Show B", "00000000000000bb")
+	copyShow(t, h, show, "Show C", "00000000000000cc")
+	kept := filepath.Join(t.TempDir(), "kept")
+	if err := os.Rename(filepath.Join(h.mount, show), kept); err != nil {
+		t.Fatal(err)
+	}
+	reads := folderReads(t)
+	params, _ := json.Marshal(map[string]string{"show_id": id, "etag": `"abc"`})
+	lib := int64(3)
+	poll := func() (any, error) {
+		clear(reads)
+		return h.handler.PollJob().Run(context.Background(), jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: params}, jobs.LocalReporter())
+	}
+	gone := func(b, c int) {
+		t.Helper()
+		_, err := poll()
+		var failure *netguard.Error
+		if !errors.As(err, &failure) || failure.Code != "write_failed" {
+			t.Fatal(err)
+		}
+		if reads["Show B"] != b || reads["Show C"] != c {
+			t.Fatal("reads", reads)
+		}
+	}
+	gone(1, 1)
+	gone(0, 0)
+	gone(0, 0)
+	later := time.Now().Add(time.Minute)
+	if err := os.Chtimes(filepath.Join(h.mount, "Show C", "feed.json"), later, later); err != nil {
+		t.Fatal(err)
+	}
+	gone(0, 1)
+	gone(0, 0)
+	for _, name := range []string{"Renamed Show", "Show C"} {
+		if err := os.RemoveAll(filepath.Join(h.mount, name)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(kept, filepath.Join(h.mount, name)); err != nil {
+			t.Fatal(err)
+		}
+		if res, err := poll(); err != nil || fields(t, res)["show_path"] != name {
+			t.Fatal(name, res, err)
+		}
+		if reads["Show B"] != 0 {
+			t.Fatal("reads", reads)
+		}
+		if err := os.Rename(filepath.Join(h.mount, name), kept); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A cache row spelling a show folder in one Unicode normal form and the
+// library's listing in the other: a follow and a search read that folder once
+// where both spellings open it (APFS, SMB). Where they are two folders (Linux)
+// each is read, so a show in the second is still found.
+func TestAFolderListedInAnotherNormalFormIsReadOnce(t *testing.T) {
+	const nfc, nfd = "Caf\u00e9 Show", "Cafe\u0301 Show"
+	h := newHarness(t)
+	show, _ := followed(t, h)
+	copyShow(t, h, show, nfd, "00000000000000bb")
+	_, err := os.Lstat(filepath.Join(h.mount, nfc))
+	alias := err == nil
+	if !alias {
+		copyShow(t, h, show, nfc, "00000000000000cc")
+	}
+	s := h.handler.s
+	root, err := os.OpenRoot(h.mount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	// The row says nfc holds the show looked for; no folder does.
+	const lost = "00000000000000dd"
+	hash := podcast.FeedURLHash("https://example.com/lost")
+	row := store.PodcastShow{ServerID: "server-1", LibraryID: 3, ShowID: lost, ShowPath: nfc, FeedURLSHA256: hash, CreatedAt: "2026-10-20T10:00:00Z"}
+	if err := h.db.UpsertPodcastShow(context.Background(), row); err != nil {
+		t.Fatal(err)
+	}
+	reads := folderReads(t)
+	check := func(what string) {
+		t.Helper()
+		want := map[bool]int{true: 1, false: 2}[alias]
+		if got := reads[nfc] + reads[nfd]; got != want || reads[nfc] != 1 || reads[show] != 1 {
+			t.Fatalf("%s: reads %v, want %d of the folder", what, reads, want)
+		}
+		clear(reads)
+	}
+	if at := s.relocate(context.Background(), root, link.Library{ID: 3}, lost); at != "" {
+		t.Fatal("found", at)
+	}
+	check("relocate")
+	entries, err := readDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at, f, _, err := s.find(root, entries, []store.PodcastShow{row, row}, subscribeParams{}, "https://example.com/lost")
+	if err != nil || at != "" || f != nil {
+		t.Fatal(at, err)
+	}
+	check("find")
+	if !alias {
+		if at := s.relocate(context.Background(), root, link.Library{ID: 3}, "00000000000000bb"); at != nfd {
+			t.Fatalf("the show in the second folder: %+q", at)
+		}
+	}
+}
+
+// A download is read back and hashed once: the publication stands on that
+// read while the partial is as it was. One written to between the two is
+// hashed again there, and other bytes are never published.
+func TestADownloadIsReadBackOnce(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		h, job := audioHarness(t)
+		audio := data(t, "chap-v24-reverse.mp3")
+		setAudio(h, func(w http.ResponseWriter, _ *http.Request) { w.Write(audio) })
+		show := filepath.Join(h.mount, "Fixture Show")
+		hits := map[string]int{}
+		s := h.handler.s
+		s.o.Fault = func(at string) error { hits[at]++; return nil }
+		s.o.Probe = func(context.Context, *os.File) (ProbeResult, error) {
+			if changed {
+				later := time.Now().Add(time.Minute)
+				for _, p := range partials(show) {
+					if err := os.WriteFile(p, bytes.Repeat([]byte{0x55}, len(audio)), 0o600); err != nil {
+						t.Error(err)
+					}
+					if err := os.Chtimes(p, later, later); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			return ProbeResult{DurationMS: 4056, Codec: "mp3", ContentType: "audio/mpeg"}, nil
+		}
+		res, err := h.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
+		_, there := os.Lstat(filepath.Join(h.mount, *job.Path))
+		if want := map[bool]int{false: 0, true: 1}[changed]; hits["rehash"] != 1 || hits["hash"] != want {
+			t.Fatal("changed", changed, "hashes", hits)
+		}
+		if (err != nil) != changed || errors.Is(there, os.ErrNotExist) != changed {
+			t.Fatal("changed", changed, res, err, there)
+		}
 	}
 }
