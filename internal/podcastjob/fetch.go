@@ -571,7 +571,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 	chapters := podcast.ReadCHAP(rd, e.Path, received)
 	_ = rd.Close()
 	if chapters == nil {
-		chapters = s.fallbackChapters(ctx, e, chaptersURL, received, b.left())
+		chapters = s.fallbackChapters(ctx, f.Private, e, chaptersURL, received, b.left())
 	}
 	rep.Progress(jobs.Progress{Step: "writing", Code: jobs.SaySavingEpisode})
 	// A case-only rename by hand since the follow above: the show lock is

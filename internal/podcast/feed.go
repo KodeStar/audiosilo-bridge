@@ -110,9 +110,7 @@ func (f *Feed) ScrubPrivate() {
 		e.Description = RedactText(e.Description)
 		e.Enclosure.Type = RedactText(e.Enclosure.Type)
 		e.Enclosure.URL, e.ChaptersURL = "", ""
-		for n := range e.NotesChapters {
-			e.NotesChapters[n].Title = Clip(RedactText(e.NotesChapters[n].Title), 200)
-		}
+		RedactStamps(e.NotesChapters)
 		e.Transcripts = []Transcript{}
 	}
 }

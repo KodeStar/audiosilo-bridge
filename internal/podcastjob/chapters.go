@@ -26,10 +26,15 @@ const (
 // notes. left is the time the fetch has before its ceiling: the GET runs
 // only while at least twice its timeout is left, so a slow list never takes
 // the time the publication after it needs (a fetch past its ceiling fails,
-// its download with it).
-func (s *service) fallbackChapters(ctx context.Context, e podcast.Episode, chaptersURL string, received podcast.Fetch, left time.Duration) *podcast.ChapterList {
+// its download with it). A private feed's titles are redacted as its show
+// notes' are in feed.json (podcast.RedactStamps).
+func (s *service) fallbackChapters(ctx context.Context, private bool, e podcast.Episode, chaptersURL string, received podcast.Fetch, left time.Duration) *podcast.ChapterList {
 	if timeout := cmp.Or(s.o.ChaptersTimeout, chaptersTimeout); chaptersURL != "" && left >= 2*timeout {
-		if list := podcast.StampChapters(s.chaptersJSON(ctx, chaptersURL, timeout), podcast.FromPodcastChapters, e.Path, received); list != nil {
+		stamps := s.chaptersJSON(ctx, chaptersURL, timeout)
+		if private {
+			podcast.RedactStamps(stamps)
+		}
+		if list := podcast.StampChapters(stamps, podcast.FromPodcastChapters, e.Path, received); list != nil {
 			return list
 		}
 	}

@@ -242,12 +242,28 @@ func TestFallbackChaptersSkipsTheGETNearTheCeiling(t *testing.T) {
 	s := h.handler.s
 	s.o.ChaptersTimeout = 200 * time.Millisecond
 	list := newChaptersServer(t, body(validChaptersJSON))
-	got := s.fallbackChapters(context.Background(), fallbackEpisode, list.URL+"/chapters", fallbackFetch, 300*time.Millisecond)
+	got := s.fallbackChapters(context.Background(), false, fallbackEpisode, list.URL+"/chapters", fallbackFetch, 300*time.Millisecond)
 	if got == nil || got.From != podcast.FromShowNotes || list.calls.Load() != 0 {
 		t.Fatalf("near the ceiling: %+v, GETs %d", got, list.calls.Load())
 	}
-	got = s.fallbackChapters(context.Background(), fallbackEpisode, list.URL+"/chapters", fallbackFetch, time.Minute)
+	got = s.fallbackChapters(context.Background(), false, fallbackEpisode, list.URL+"/chapters", fallbackFetch, time.Minute)
 	if got == nil || got.From != podcast.FromPodcastChapters || list.calls.Load() != 1 {
 		t.Fatalf("with time left: %+v, GETs %d", got, list.calls.Load())
+	}
+}
+
+// A private feed's <podcast:chapters> titles are redacted as its show
+// notes' are; a public feed's are kept as given.
+func TestFallbackChaptersPrivateTitlesRedacted(t *testing.T) {
+	h := newHarness(t)
+	s := h.handler.s
+	list := newChaptersServer(t, body(`{"chapters":[{"startTime":0,"title":"Opening"},{"startTime":2,"title":"See https://example.com/x?token=SECRET123"}]}`))
+	private := s.fallbackChapters(context.Background(), true, fallbackEpisode, list.URL+"/chapters", fallbackFetch, time.Minute)
+	if private == nil || private.From != podcast.FromPodcastChapters || strings.Contains(private.Chapters[1].Title, "SECRET123") || private.Chapters[0].Title != "Opening" {
+		t.Fatalf("private %+v", private)
+	}
+	public := s.fallbackChapters(context.Background(), false, fallbackEpisode, list.URL+"/chapters", fallbackFetch, time.Minute)
+	if public == nil || !strings.Contains(public.Chapters[1].Title, "SECRET123") {
+		t.Fatalf("public %+v", public)
 	}
 }

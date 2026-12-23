@@ -129,6 +129,16 @@ func noteStamp(line string) (Stamp, bool) {
 	return Stamp{StartMS: seconds * 1000, Title: title}, true
 }
 
+// RedactStamps redacts the URLs in stamps' titles in place (RedactText), each
+// clipped again to ValidChapterList's 200 bytes: a private feed's stamps,
+// its show notes' in feed.json (ScrubPrivate) and its <podcast:chapters>
+// JSON's in the episode's chapters file alike.
+func RedactStamps(stamps []Stamp) {
+	for i := range stamps {
+		stamps[i].Title = Clip(RedactText(stamps[i].Title), 200)
+	}
+}
+
 // ChaptersJSON reads a <podcast:chapters> JSON document's stamps: the
 // entries with a startTime (seconds, a number) and a title, in the order
 // given. An entry marked "toc": false (an image or link change within a
