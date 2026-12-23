@@ -274,9 +274,8 @@ func stillHolds(root *os.Root, from string) bool {
 
 // Write changes updated_at only when another field changed. Removed episode
 // descriptions, then the show notes' stamps, are expendable when the
-// serialized file reaches its cap (encode); a feed shed so is compared again
-// as it would be written, so a poll of an unchanged feed over the cap writes
-// nothing.
+// serialized file reaches its cap (encode); f is compared as it would be
+// written, so a poll of an unchanged feed over the cap writes nothing.
 func Write(root *os.Root, show string, f *Feed, now time.Time) (bool, error) {
 	if err := prepare(show, f); err != nil {
 		return false, err
@@ -285,15 +284,11 @@ func Write(root *os.Root, show string, f *Feed, now time.Time) (bool, error) {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	if sameFeed(old, f) {
-		f.UpdatedAt = old.UpdatedAt
-		return false, nil
-	}
-	data, shed, err := encode(show, f, now)
+	data, err := encode(show, f, now)
 	if err != nil {
 		return false, err
 	}
-	if shed && sameFeed(old, f) {
+	if sameFeed(old, f) {
 		f.UpdatedAt = old.UpdatedAt
 		return false, nil
 	}
@@ -340,7 +335,7 @@ func prepare(show string, f *Feed) error {
 
 // save writes f, already scrubbed, as show's feed.json updated at now.
 func save(root *os.Root, show string, f *Feed, now time.Time) error {
-	data, _, err := encode(show, f, now)
+	data, err := encode(show, f, now)
 	if err != nil {
 		return err
 	}
@@ -353,8 +348,8 @@ func save(root *os.Root, show string, f *Feed, now time.Time) error {
 // push a feed near the cap over it, and the take-in (Adopt) and every write
 // after it would fail for good (sizeLimit). Over the cap, f sheds its
 // removed episodes' descriptions and stamps, then every episode's stamps
-// (optional: they never make a feed too large to write); shed says so.
-func encode(show string, f *Feed, now time.Time) (data []byte, shed bool, err error) {
+// (optional: they never make a feed too large to write).
+func encode(show string, f *Feed, now time.Time) ([]byte, error) {
 	f.UpdatedAt = now.UTC().Format(time.RFC3339)
 	limit := sizeLimit(show, len(f.Episodes))
 	sheds := []func(*Episode){
@@ -368,13 +363,13 @@ func encode(show string, f *Feed, now time.Time) (data []byte, shed bool, err er
 	for step := 0; ; step++ {
 		b, err := json.MarshalIndent(f, "", "  ")
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if len(b)+1 <= limit {
-			return append(b, '\n'), step > 0, nil
+			return append(b, '\n'), nil
 		}
 		if step == len(sheds) {
-			return nil, false, ErrTooLarge
+			return nil, ErrTooLarge
 		}
 		for i := range f.Episodes {
 			sheds[step](&f.Episodes[i])
