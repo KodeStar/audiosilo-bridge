@@ -3626,15 +3626,17 @@ internal/
             the pairing now's records of the episode are another folder's and
             stay. A subscribe's 3-minute ceiling starts once it holds the
             library lock and again once it has the feed, a poll's once it has the
-            feed (the mapping wait and the lock wait get one more; the feed's own
+            feed and its show's lock again (the mapping wait with the first lock
+            wait, and the second lock wait, get one more each; the feed's own
             fetch has netguard's PatientLimit, so a slow feed takes nothing from
             its save). A poll lets its show's lock go while it fetches the feed
             and reads the show again under it for the save, so a slow feed never
             holds up a download's publication or a retention check, and what they
-            save meanwhile is kept; a feed address a follow changed meanwhile
-            stands (bridge_lost). Artwork gets at most a minute and half the time
-            left; a follow that fails before feed.json takes back the folder it made. A
-            poll asks for a rescan of any show the server hasn't indexed since
+            save meanwhile is kept; a feed address or a later answer of the feed
+            a follow saved meanwhile stands (bridge_lost). Artwork gets at most
+            a minute and half the time left; a follow that fails before
+            feed.json takes back the folder it made. A poll asks for a rescan of
+            any show the server hasn't indexed since
             this start (one a failed job left owed), 304 or not. An
             itunes:new-feed-url never names a URL the show moved away from nor
             takes https to http. A cover deleted by hand is fetched again, subject to durable artwork backoff.

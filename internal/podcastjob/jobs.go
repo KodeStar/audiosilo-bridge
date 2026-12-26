@@ -91,6 +91,10 @@ type shared struct {
 	// this start: a poll asks for a rescan of any other, so an index update a
 	// failed job left owed is not lost when the feed stays the same.
 	indexed map[string]bool
+	// merges counts, per show (its id), the feeds persist saved since this
+	// start: a poll, which fetches without the show's lock, never saves its
+	// answer over one a follow saved meanwhile.
+	merges map[string]int
 	// swept is when SweepPartials last started a whole-library sweep.
 	swept time.Time
 	// recMu guards migrated, the pairings whose records an older Bridge
@@ -221,7 +225,7 @@ func New(o Options) *Subscribe {
 	if o.WriteProbe == nil {
 		o.WriteProbe = mapping.ProbeWritable
 	}
-	return &Subscribe{s: &service{o: o, shared: &shared{locks: map[string]*lock{}, indexed: map[string]bool{}, migrated: map[string]bool{}, unfound: map[string]time.Time{}, owners: map[string]map[string]owner{}}}}
+	return &Subscribe{s: &service{o: o, shared: &shared{locks: map[string]*lock{}, indexed: map[string]bool{}, merges: map[string]int{}, migrated: map[string]bool{}, unfound: map[string]time.Time{}, owners: map[string]map[string]owner{}}}}
 }
 func (h *Subscribe) PollJob() *Poll { return &Poll{s: h.s} }
 func (h *Subscribe) Kind() string   { return SubscribeKind }
@@ -330,8 +334,9 @@ func (h *Poll) Run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 // fetch, which has a bound of its own (netguard.PatientLimit: a slow feed that
 // keeps moving), so a slow feed never leaves its save short of time: a
 // subscribe's starts once it holds its lock and again once it has the feed, a
-// poll's once it has the feed. The wait for the library's mapping check is
-// bounded by one more ceiling, which a poll's first wait for its show shares (a
+// poll's once it has the feed and its show's lock again (that wait has a
+// ceiling of its own). The wait for the library's mapping check is bounded by
+// one more ceiling, which a poll's first wait for its show shares (a
 // subscribe's for its library waits on that follow's own ceiling). No job holds
 // a show's lock while it fetches a feed. A retain's covers its whole run.
 const ceiling = 3 * time.Minute
@@ -820,6 +825,7 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	// The feed is fetched without the show's lock: it may take minutes
 	// (netguard.PatientLimit), longer than a download waiting to be published,
 	// a retention check or a follow of the show has left.
+	merges := s.mergesOf(lib.ID, f.ShowID)
 	unlock()
 	feedURL, err := s.feedURL(f.FeedURL, f.Private, secrets.PodcastFeedName(f.ShowID), "The saved feed URL is invalid.")
 	if err != nil {
@@ -833,8 +839,6 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(parent, ceiling)
-	defer cancel()
 	// Asked once: a download published after this look has the server index the
 	// show itself, and this check then neither locks nor rescans it.
 	idle := resp.Status == 304 && s.isIndexed(lib.ID, show)
@@ -842,7 +846,9 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		// The show as it is now, where it is now: what a download or a
 		// retention check saved in it meanwhile is never written over.
 		asked := f.FeedURLSHA256
-		show, f, unlock, err = s.lockShowToWrite(ctx, root, lib, mount, show, f.ShowID, nil)
+		again, stop := context.WithTimeout(parent, ceiling)
+		show, f, unlock, err = s.lockShowToWrite(again, root, lib, mount, show, f.ShowID, nil)
+		stop()
 		if err != nil {
 			return nil, err
 		}
@@ -852,7 +858,14 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 			// it: this answer, the old address's, would move it back.
 			return nil, fail("bridge_lost", "The feed's address changed while it was checked. Check the feed again.")
 		}
+		if resp.Status != 304 && s.mergesOf(lib.ID, f.ShowID) != merges {
+			// A follow saved its own, later answer meanwhile: this one may be
+			// older, and would mark that one's new episodes gone.
+			return nil, fail("bridge_lost", "The show was saved again while its feed was checked. Check the feed again.")
+		}
 	}
+	ctx, cancel := context.WithTimeout(parent, ceiling) // the save's own
+	defer cancel()
 	changed, moved := false, false
 	added, skipped := 0, 0
 	if resp.Status != 304 {
@@ -959,6 +972,7 @@ func (s *service) persist(ctx context.Context, root *os.Root, lib link.Library, 
 	}
 	if changed {
 		s.setIndexed(lib.ID, show, false) // before anything else can fail
+		s.countMerge(lib.ID, f.ShowID)
 	}
 	if err := s.save(ctx, lib, show, f, feedURL); err != nil {
 		return 0, false, err
@@ -1006,6 +1020,19 @@ func (s *service) setIndexed(id int64, show string, indexed bool) {
 	} else {
 		delete(s.indexed, s.indexKey(id, show))
 	}
+}
+
+// mergesOf is how many feeds persist has saved for the show (merges), read and
+// counted (countMerge) under the show's lock.
+func (s *service) mergesOf(id int64, showID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.merges[s.indexKey(id, showID)]
+}
+func (s *service) countMerge(id int64, showID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.merges[s.indexKey(id, showID)]++
 }
 func (s *service) indexKey(id int64, show string) string {
 	return s.o.ServerID() + "|" + strconv.FormatInt(id, 10) + "|" + show
