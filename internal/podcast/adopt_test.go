@@ -877,6 +877,29 @@ func TestSameFolderNeedsMoreThanAnInode(t *testing.T) {
 	}
 }
 
+// A feed.json another job replaced between the two looks SameFolder takes at it
+// does not make one folder two; one that never reads as one file does.
+func TestSameFolderAsksAgainAboutAReplacedFeed(t *testing.T) {
+	root, two := twoFolders(t, "Fixture Show", "fixture show")
+	if two {
+		t.Skip("the filesystem tells the names apart by case")
+	}
+	for misses, want := range map[int]bool{0: true, 1: true, 2: false} {
+		identical = func(a, b os.FileInfo) bool {
+			if !a.IsDir() && misses > 0 {
+				misses--
+				return false
+			}
+			return os.SameFile(a, b)
+		}
+		got := SameFolder(root, "Fixture Show", "fixture show")
+		identical = os.SameFile
+		if got != want {
+			t.Fatalf("one folder %v, want %v", got, want)
+		}
+	}
+}
+
 // A backup beside the show ("Backup", whose feed.json still names "Fixture
 // Show") on a mount giving both folders one inode number: a copy, refused, not
 // the show's folder renamed. RealName never answers another folder for it

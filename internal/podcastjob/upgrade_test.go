@@ -20,6 +20,7 @@ import (
 // tree is every file and folder under dir.
 func tree(t *testing.T, dir string) []string {
 	t.Helper()
+	dir = filepath.Clean(dir) // as WalkDir's paths are, whatever TMPDIR is
 	var names []string
 	err := filepath.WalkDir(dir, func(p string, _ fs.DirEntry, err error) error {
 		names = append(names, strings.TrimPrefix(p, dir))

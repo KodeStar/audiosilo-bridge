@@ -174,7 +174,16 @@ func SameFolder(root *os.Root, a, b string) bool {
 	if a == b {
 		return true
 	}
-	if foldName(a) != foldName(b) || !bothAre(root, a, b, identical) || !bothAre(root, a+"/feed.json", b+"/feed.json", SameStat) {
+	if foldName(a) != foldName(b) || !bothAre(root, a, b, identical) {
+		return false
+	}
+	// A feed.json a job replaces between the two looks at it is two files only
+	// once: asked again.
+	one := false
+	for try := 0; try < 2 && !one; try++ {
+		one = bothAre(root, a+"/feed.json", b+"/feed.json", SameStat)
+	}
+	if !one {
 		return false
 	}
 	names, err := listNames(root, ".")
