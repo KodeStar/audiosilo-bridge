@@ -330,10 +330,10 @@ func (h *Poll) Run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 // fetch, which has a bound of its own (netguard.PatientLimit: a slow feed that
 // keeps moving), so a slow feed never leaves its save short of time: a
 // subscribe's starts once it holds its lock and again once it has the feed, a
-// poll's once it has the feed. Neither is spent on a wait. The wait for the
-// library's mapping check is bounded by one more ceiling, which a poll's
-// wait for its show shares (a subscribe's for its library waits on that
-// follow's own ceiling). A retain's covers its whole run.
+// poll's once it has the feed. The wait for the library's mapping check is
+// bounded by one more ceiling, which a poll's first wait for its show shares (a
+// subscribe's for its library waits on that follow's own ceiling). No job holds
+// a show's lock while it fetches a feed. A retain's covers its whole run.
 const ceiling = 3 * time.Minute
 
 func (s *service) acquire(ctx context.Context, key string) (func(), error) {
@@ -817,7 +817,10 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
+	// The feed is fetched without the show's lock: it may take minutes
+	// (netguard.PatientLimit), longer than a download waiting to be published,
+	// a retention check or a follow of the show has left.
+	unlock()
 	feedURL, err := s.feedURL(f.FeedURL, f.Private, secrets.PodcastFeedName(f.ShowID), "The saved feed URL is invalid.")
 	if err != nil {
 		return nil, err
@@ -832,6 +835,24 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	}
 	ctx, cancel := context.WithTimeout(parent, ceiling)
 	defer cancel()
+	// Asked once: a download published after this look has the server index the
+	// show itself, and this check then neither locks nor rescans it.
+	idle := resp.Status == 304 && s.isIndexed(lib.ID, show)
+	if !idle {
+		// The show as it is now, where it is now: what a download or a
+		// retention check saved in it meanwhile is never written over.
+		asked := f.FeedURLSHA256
+		show, f, unlock, err = s.lockShowToWrite(ctx, root, lib, mount, show, f.ShowID, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		if f.FeedURLSHA256 != asked {
+			// A follow moved the feed to another address meanwhile and saved
+			// it: this answer, the old address's, would move it back.
+			return nil, fail("bridge_lost", "The feed's address changed while it was checked. Check the feed again.")
+		}
+	}
 	changed, moved := false, false
 	added, skipped := 0, 0
 	if resp.Status != 304 {
@@ -855,7 +876,7 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 			return nil, err
 		}
 	}
-	if !s.isIndexed(lib.ID, show) {
+	if !idle && !s.isIndexed(lib.ID, show) {
 		rep.Progress(jobs.Progress{Step: "indexing", Code: jobs.SayIndexingShow})
 		if err := s.rescan(ctx, lib.ID, show, true); err != nil {
 			return nil, err
