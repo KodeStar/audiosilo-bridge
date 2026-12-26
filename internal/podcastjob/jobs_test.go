@@ -1157,8 +1157,7 @@ func TestAPollNeverSavesOverALaterFollow(t *testing.T) {
 		if feeds > 1 {
 			return &netguard.Response{Status: 200, Body: body("new", "old"), URL: r.URL}, nil
 		}
-		again, _ := json.Marshal(map[string]string{"feed_url": before.FeedURL})
-		if _, err := h.handler.Run(ctx, jobs.Job{ID: 21, Kind: SubscribeKind, LibraryID: &lib, Params: again}, jobs.LocalReporter()); err != nil {
+		if _, err := h.handler.Run(ctx, h.claim(before.FeedURL, false), jobs.LocalReporter()); err != nil {
 			t.Error("the follow", err)
 		}
 		return &netguard.Response{Status: 200, Body: body("old"), URL: r.URL}, nil

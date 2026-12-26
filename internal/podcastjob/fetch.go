@@ -446,11 +446,6 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 	// enclosure is resolved from it.
 	chaptersURL := e.ChaptersURL
 	resolve := func() error {
-		// Never downloaded from an address that serves another episode now. A
-		// whole download kept from when it was the episode's own needs no GET.
-		if !c.complete() && servesAnother(f, e) {
-			return fail("enclosure_missing", "The episode left the feed, and its address now serves another episode.")
-		}
 		if enc.URL != "" {
 			return nil
 		}
@@ -486,6 +481,8 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 			// against the hash it was written with, and published with no GET.
 			// One proven changed is downloaded again from byte 0, once.
 			received = podcast.Fetch{Bytes: c.Offset, SHA256: c.SHA256}
+		} else if servesAnother(f, e) {
+			return nil, fail("enclosure_missing", "The episode left the feed, and its address now serves another episode.")
 		} else if err = resolve(); err != nil {
 			return nil, err
 		} else if received, err = s.download(ctx, b, &job, root, enc, &c, tag, settle, follow, rep); err != nil {
