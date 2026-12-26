@@ -3214,11 +3214,14 @@ internal/
             both name a guid and the guids differ (sameListing, bridge#153:
             "/play.mp3?id=1" and "?id=2", a "latest.mp3" replaced each day). At
             one address the title or the date must agree too; when the query
-            differs both must (a missing date says nothing), or the date alone
-            once the kept episode's own item is not listed. Items with no
-            guid keep the older rule: their id IS the enclosure's path, so
-            telling them apart would change ids that listeners' places hang
-            on. EnclosureBase drops the query only when the path names an
+            differs both must (a missing date says nothing; the date alone never
+            says one episode). The surest match goes first over the whole feed
+            (title and date, then these), so episodes of one date never swap ids
+            and files when every guid changes. A fetch refuses an episode gone
+            from the feed whose very address a listed one has (enclosure_missing:
+            it serves that one's audio now). Items with no guid keep the older
+            rule: their id IS the enclosure's path, so telling them apart would
+            change ids that listeners' places hang on. EnclosureBase drops the query only when the path names an
             audio file (a download link's query tells episodes apart). Over the
             20,000-episode cap the removed, never-fetched episodes gone longest
             are dropped first. Private feeds scrub URLs before each write. Golden
@@ -3621,8 +3624,12 @@ internal/
             library lock and again once it has the feed, a poll's once it has the
             feed (the mapping wait and the lock wait get one more; the feed's own
             fetch has netguard's PatientLimit, so a slow feed takes nothing from
-            its save); artwork gets at most a minute and half the time left; a
-            follow that fails before feed.json takes back the folder it made. A
+            its save). A poll lets its show's lock go while it fetches the feed
+            and reads the show again under it for the save, so a slow feed never
+            holds up a download's publication or a retention check, and what they
+            save meanwhile is kept; a feed address a follow changed meanwhile
+            stands (bridge_lost). Artwork gets at most a minute and half the time
+            left; a follow that fails before feed.json takes back the folder it made. A
             poll asks for a rescan of any show the server hasn't indexed since
             this start (one a failed job left owed), 304 or not. An
             itunes:new-feed-url never names a URL the show moved away from nor

@@ -269,7 +269,8 @@ func TestMergeTellsEpisodesSharingAnEnclosurePathApart(t *testing.T) {
 		{"listed twice", ep("a", "First", day1, one), func(k Episode) []Episode { return []Episode{ep("b", "First", day1, two), k} }, 0, true},
 		{"listed twice at one address", ep("a", "First", day1, whole), func(k Episode) []Episode { return []Episode{ep("b", "First", day2, whole), k} }, 0, true},
 		{"a new guid", ep("a", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "First", day1, two)} }, 0, true},
-		{"a new guid and title", ep("a", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "The first", day1, two)} }, 0, true},
+		{"a new guid and title at its address", ep("a", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "The first", day1, one)} }, 0, true},
+		{"another episode of its date in its place", ep("a", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "Second", day1, two)} }, 1, false},
 		{"no guids", ep("", "First", day1, one), func(Episode) []Episode { return []Episode{ep("", "The first", day2, two)} }, 0, true},
 		{"a guid at last", ep("", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "The first", day2, two)} }, 0, true},
 	} {
@@ -304,6 +305,103 @@ func TestMergeTellsEpisodesSharingAnEnclosurePathApart(t *testing.T) {
 		})
 	}
 }
+
+// Several episodes of one date behind one enclosure path: the surest match goes
+// first, whatever the feed's order, so each kept episode's id, path and download
+// stay with its own title when every guid changes, and an episode listed twice
+// never takes the download of another one of its date that left the feed.
+func TestMergeNeverMixesUpEpisodesOfOneDate(t *testing.T) {
+	t.Parallel()
+	const date = "2026-10-01T00:00:00Z"
+	now := time.Date(2026, 10, 2, 0, 0, 0, 0, time.UTC)
+	names := []string{"One", "Two", "Three", "Four"}
+	ep := func(guid, title, query string) Episode {
+		return Episode{GUID: guid, Title: title, Published: date, EpisodeType: "full", Enclosure: Enclosure{URL: "https://e.example.com/play.mp3?" + query, Type: "audio/mpeg"}, Transcripts: []Transcript{}}
+	}
+	followed := func() (*Feed, map[string]Episode) {
+		f := &Feed{Episodes: []Episode{}}
+		var items []Episode
+		for _, name := range names {
+			items = append(items, ep("old "+name, name, "id="+name))
+		}
+		if _, err := Merge(f, &Parsed{Episodes: items}, "Show", now); err != nil {
+			t.Fatal(err)
+		}
+		kept := map[string]Episode{}
+		for i := range f.Episodes {
+			f.Episodes[i].Fetch = &Fetch{Generation: 1, SHA256: strings.Repeat("a", 64), Bytes: int64(i + 1), DurationMS: 1, FetchedAt: date}
+			kept[f.Episodes[i].Title] = f.Episodes[i]
+		}
+		return f, kept
+	}
+	same := func(e, kept Episode) bool { return e.ID == kept.ID && e.Path == kept.Path && e.Fetch == kept.Fetch }
+	for _, c := range []struct{ name, title, query string }{
+		{"new guids", "%s", "id=%s"},
+		{"new guids and queries", "%s", "session=%s"},
+		{"new guids and titles", "%s, again", "id=%s"},
+	} {
+		for _, reversed := range []bool{false, true} {
+			f, kept := followed()
+			var items []Episode
+			for _, name := range names {
+				items = append(items, ep("new "+name, strings.ReplaceAll(c.title, "%s", name), strings.ReplaceAll(c.query, "%s", name)))
+			}
+			if reversed {
+				slices.Reverse(items)
+			}
+			if added, err := Merge(f, &Parsed{Episodes: items}, "Show", now); err != nil || added != 0 || len(f.Episodes) != len(names) {
+				t.Fatal(c.name, added, len(f.Episodes), err)
+			}
+			for _, e := range f.Episodes {
+				if name := strings.TrimPrefix(e.GUID, "new "); !same(e, kept[name]) || e.RemovedAt != "" {
+					t.Fatalf("%s (reversed %v): %q took another episode's file: %+v", c.name, reversed, e.Title, e)
+				}
+			}
+		}
+	}
+	// New guids, titles and queries all at once: nothing but the date is left to
+	// go by, so none is taken for another. The kept ones keep their files.
+	f, kept := followed()
+	var items []Episode
+	for _, name := range names {
+		items = append(items, ep("new "+name, "Another "+name, "session="+name))
+	}
+	if added, err := Merge(f, &Parsed{Episodes: items}, "Show", now); err != nil || added != len(names) || len(f.Episodes) != 2*len(names) {
+		t.Fatal(added, len(f.Episodes), err)
+	}
+	for _, e := range f.Episodes {
+		if k, ok := kept[e.Title]; ok && (!same(e, k) || e.RemovedAt == "") || !ok && e.Fetch != nil {
+			t.Fatalf("a shared date moved a file: %+v", e)
+		}
+	}
+	for _, listed := range names {
+		f, kept := followed()
+		items := []Episode{ep("old "+listed, listed, "id="+listed), ep("twice", listed, "id=another")}
+		if added, err := Merge(f, &Parsed{Episodes: items}, "Show", now); err != nil || added != 0 || len(f.Episodes) != len(names) {
+			t.Fatal(listed, added, len(f.Episodes), err)
+		}
+		for _, e := range f.Episodes {
+			if !same(e, kept[e.Title]) || e.GUID != "old "+e.Title || (e.RemovedAt == "") != (e.Title == listed) {
+				t.Fatalf("%q listed twice: %+v", listed, e)
+			}
+		}
+	}
+	// An item with no guid beside the last kept episode's own is that one again,
+	// as before guids were asked: it takes none of the others.
+	f, kept = followed()
+	last := f.Episodes[len(f.Episodes)-1].Title
+	bare := ep("", "Five", "id=5")
+	bare.Published = "2026-10-02T00:00:00Z"
+	if added, err := Merge(f, &Parsed{Episodes: []Episode{bare, ep("old "+last, last, "id="+last)}}, "Show", now); err != nil || added != 0 {
+		t.Fatal(added, err)
+	}
+	for _, e := range f.Episodes {
+		if !same(e, kept[e.Title]) {
+			t.Fatalf("an item with no guid took a file: %+v", e)
+		}
+	}
+}
+
 func TestMergeOrdersUndatedSerialsByEpisodeNumber(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)

@@ -61,26 +61,35 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 			owner[i], claims[n] = n, i
 		}
 	}
-	for n, e := range items {
-		if claims[n] >= 0 || dup[n] {
-			continue
-		}
-		// The same enclosure is the same episode, unless the item says it is
-		// another one (sameListing): a kept episode no item claimed goes on
-		// under it, and one claimed already is listed again (an alias). The
-		// last in the list first, as ever.
-		if !f.Private {
+	// The same enclosure is the same episode, unless the item says it is another
+	// one (sameListing): a kept episode no item claimed goes on under it, and one
+	// claimed already is listed again (an alias). The surest match goes first over
+	// the whole feed, so an item that shares only its title or its date with a kept
+	// episode never takes it (its id, its file) from the item that shares both, nor
+	// does another episode's alias. Of several as sure, the last in the list, as
+	// ever (an item with no guid, which nothing tells apart from any of them, is
+	// then an alias when that one is claimed).
+	for _, least := range []likeness{alikeInAll, alike} {
+		for n, e := range items {
+			if claims[n] >= 0 || dup[n] || f.Private {
+				continue
+			}
 			for _, i := range slices.Backward(urls[EnclosureBase(e.Enclosure.URL)]) {
 				if owner[i] >= 0 {
-					dup[n] = dup[n] || sameListing(e, items[owner[i]], true)
-				} else if sameListing(e, old[i], false) {
+					dup[n] = dup[n] || sameListing(&e, &items[owner[i]]) >= least
+					if dup[n] && e.GUID == "" {
+						break
+					}
+				} else if sameListing(&e, &old[i]) >= least {
 					owner[i], claims[n], dup[n] = n, i, false
 					break
 				}
 			}
-			if dup[n] || claims[n] >= 0 {
-				continue
-			}
+		}
+	}
+	for n, e := range items {
+		if claims[n] >= 0 || dup[n] {
+			continue
 		}
 		if i, ok := titles[e.Title+"|"+e.Published]; ok && owner[i] < 0 {
 			owner[i], claims[n] = n, i
@@ -129,28 +138,40 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 	return added, nil
 }
 
-// sameListing reports whether item e, whose enclosure has kept's path
+// likeness is how surely two listings with one enclosure path are one episode
+// (sameListing), the surest highest.
+type likeness int
+
+const (
+	apart      likeness = iota // two episodes
+	alike                      // one
+	alikeInAll                 // one, the title and the date the same
+)
+
+// sameListing is how surely item e, whose enclosure has kept's path
 // (EnclosureBase), is kept's episode rather than another one served from one
 // address ("/play.mp3?id=1" and "?id=2", or a "latest.mp3" whose audio is
-// replaced). The guids are asked first: only two items that both name one, and
-// name different ones, can be two episodes. But a publisher does give an
-// episode a new guid (a move to another host) or list it twice, so the title
-// and the date are asked too:
+// replaced). Only two items that both name a guid, and name different ones,
+// can be two episodes. But a publisher does give an episode a new guid (a move
+// to another host) or list it twice, so the title and the date are asked too:
 //   - the whole address the same: one episode when either is the same;
 //   - only its query differing (an episode's id, or a tracking value): one
-//     episode when both are the same (a date that is missing says nothing), or
-//     when the date is and kept's own item is not in the feed beside e
-//     (listed): an episode given a new title.
-func sameListing(e, kept Episode, listed bool) bool {
-	if e.GUID == "" || kept.GUID == "" {
-		return true
-	}
+//     episode when both are the same (a date that is missing says nothing).
+//     The date alone never says so: two episodes of one day would share one
+//     file. An episode given a new guid, title and query at once is a new
+//     episode, and the kept one keeps its file.
+func sameListing(e, kept *Episode) likeness {
 	title := e.Title == kept.Title
 	date := e.Published != "" && e.Published == kept.Published
-	if e.Enclosure.URL == kept.Enclosure.URL {
-		return title || date
+	switch {
+	case title && date:
+		return alikeInAll
+	case e.GUID == "" || kept.GUID == "",
+		(title || date) && e.Enclosure.URL == kept.Enclosure.URL,
+		title && (e.Published == "" || kept.Published == ""):
+		return alike
 	}
-	return title && (date || e.Published == "" || kept.Published == "") || date && !listed
+	return apart
 }
 
 // newestFirst is feed.json's episode order: the newest publication date first,
