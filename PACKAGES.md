@@ -3222,7 +3222,9 @@ internal/
             (enclosure_missing: it serves that one's audio now), but for a whole
             download kept from before, which needs no GET. Items with no guid
             keep the older rule: their id IS the enclosure's path, so telling
-            them apart would change ids that listeners' places hang on.
+            them apart would change ids that listeners' places hang on. A new
+            item with a guid is never such an item's alias for the missing guid
+            alone: the title or the date must say so, as between two guids.
             EnclosureBase drops the query only when the path names an audio file
             (a download link's query tells episodes apart). Over the
             20,000-episode cap the removed, never-fetched episodes gone longest

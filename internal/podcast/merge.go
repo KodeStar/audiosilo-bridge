@@ -101,13 +101,16 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 			}
 			// Of several as sure, the last in the list, as ever: an item with no
 			// guid, which nothing tells apart from any of them, is an alias when
-			// that one is claimed.
+			// that one is claimed. One with a guid is no alias only because the
+			// item that claimed the episode has none: another title and another
+			// date say it is an episode of its own, never left out of the show.
 			for _, i := range slices.Backward(shared[n]) {
 				kept, claimed := &old[i], owner[i] >= 0
 				if claimed {
 					kept = &items[owner[i]]
 				}
-				if sameListing(&e, kept) < least {
+				like := sameListing(&e, kept)
+				if like < least || claimed && like == alike && e.GUID != "" {
 					continue
 				}
 				if !claimed {
@@ -184,7 +187,8 @@ const (
 // (EnclosureBase), is kept's episode rather than another one served from one
 // address ("/play.mp3?id=1" and "?id=2", or a "latest.mp3" whose audio is
 // replaced). Only two items that both name a guid, and name different ones,
-// can be two episodes. But a publisher does give an episode a new guid (a move
+// can be two episodes (but Merge takes alike alone for no alias of an item with
+// a guid). But a publisher does give an episode a new guid (a move
 // to another host) or list it twice, so the title and the date are asked too:
 //   - the whole address the same: one episode when either is the same;
 //   - only its query differing (an episode's id, or a tracking value): one

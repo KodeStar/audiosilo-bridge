@@ -433,6 +433,31 @@ func TestMergeNeverMixesUpEpisodesOfOneDate(t *testing.T) {
 			t.Fatalf("an episode that had no guid went to another item: %+v", e)
 		}
 	}
+	// Nor is a new episode with a guid left out as one listed again because the
+	// item beside it, at another query, lost its guid (or never had one).
+	for _, guid := range []string{"a", ""} {
+		for _, reversed := range []bool{false, true} {
+			f = &Feed{Episodes: []Episode{}}
+			if _, err := Merge(f, &Parsed{Episodes: []Episode{ep(guid, "One", "id=1")}}, "Show", now); err != nil {
+				t.Fatal(err)
+			}
+			id := f.Episodes[0].ID
+			items := []Episode{other, ep("", "One, again", "id=1")}
+			if reversed {
+				slices.Reverse(items)
+			}
+			for poll, want := range []int{1, 0} {
+				if added, err := Merge(f, &Parsed{Episodes: items}, "Show", now); err != nil || added != want || len(f.Episodes) != 2 {
+					t.Fatalf("guid %q, reversed %v, poll %d: %d added, want %d: %v", guid, reversed, poll, added, want, err)
+				}
+			}
+			for _, e := range f.Episodes {
+				if (e.ID == id) != (e.GUID == "") || e.RemovedAt != "" {
+					t.Fatalf("guid %q, reversed %v: a new episode beside one with no guid: %+v", guid, reversed, e)
+				}
+			}
+		}
+	}
 }
 
 // Two episodes of one title and date (or with no date) behind one enclosure path
