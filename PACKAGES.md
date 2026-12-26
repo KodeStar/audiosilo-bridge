@@ -3216,10 +3216,8 @@ internal/
             one address the title or the date must agree too; when the query
             differs both must (a missing date says nothing; the date alone never
             says one episode). The surest match goes first over the whole feed
-            (title, date and whole address; title and date, at the enclosure's
-            path and then at any other; then these), so episodes of one date
-            never swap ids and files when every guid changes; a match that
-            stands only on a missing guid goes last. A fetch refuses an episode
+            (Merge's match loop lists the order), so episodes of one date never
+            swap ids and files when every guid changes. A fetch refuses an episode
             gone from the feed whose very address a listed one has
             (enclosure_missing: it serves that one's audio now), but for a whole
             download kept from before, which needs no GET. Items with no guid

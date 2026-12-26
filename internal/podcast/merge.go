@@ -73,24 +73,36 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 			}
 		}
 	}
+	// The kept episodes each item left over shares an enclosure path with.
+	shared := make([][]int, len(items))
+	if len(urls) > 0 {
+		for n, e := range items {
+			if claims[n] < 0 && !dup[n] {
+				shared[n] = urls[EnclosureBase(e.Enclosure.URL)]
+			}
+		}
+	}
 	// The same enclosure is the same episode, unless the item says it is another
 	// one (sameListing): a kept episode no item claimed goes on under it, and one
 	// claimed already is listed again (an alias). The surest match goes first over
-	// the whole feed, so an item that shares only its title or its date with a kept
-	// episode never takes it (its id, its file) from the item that shares both, nor
-	// does another episode's alias, and two episodes of one title and date are told
-	// apart by their addresses while those last; one matched only because a guid is missing comes
-	// last. Of several as sure, the last in the list, as ever (an item with no
-	// guid, which nothing tells apart from any of them, is then an alias when that
-	// one is claimed). An episode whose title and date are both the same at another
-	// address (a "latest.mp3" moved to an archive) comes right after the surest,
-	// before the next day's of its title at the old address.
+	// the whole feed, so no item, nor another episode's alias, takes a kept episode
+	// (its id, its file) from the one that is more surely it:
+	//  1. the title, the date and the whole address the same;
+	//  2. the title and the date, at its enclosure's path;
+	//  3. the title and the date, at any address (a "latest.mp3" moved to an
+	//     archive, before the next day's of its title at the old address);
+	//  4. the title or the date, at its enclosure's path;
+	//  5. its enclosure's path alone, for want of a guid;
+	//  6. the title, at any address, neither having a date.
 	for _, least := range []likeness{alikeExactly, alikeInAll, alikeInPart, alike} {
 		for n, e := range items {
 			if claims[n] >= 0 || dup[n] {
 				continue
 			}
-			for _, i := range slices.Backward(urls[EnclosureBase(e.Enclosure.URL)]) {
+			// Of several as sure, the last in the list, as ever: an item with no
+			// guid, which nothing tells apart from any of them, is an alias when
+			// that one is claimed.
+			for _, i := range slices.Backward(shared[n]) {
 				kept, claimed := &old[i], owner[i] >= 0
 				if claimed {
 					kept = &items[owner[i]]
@@ -98,11 +110,12 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 				if sameListing(&e, kept) < least {
 					continue
 				}
-				dup[n] = claimed
 				if !claimed {
-					owner[i], claims[n] = n, i
+					owner[i], claims[n], dup[n] = n, i, false
+					break
 				}
-				if !claimed || e.GUID == "" {
+				dup[n] = true
+				if e.GUID == "" {
 					break
 				}
 			}

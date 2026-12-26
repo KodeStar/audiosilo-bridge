@@ -200,7 +200,7 @@ func TestMergeOwnIdentityFirstAndQueryIdentifiedEnclosures(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)
 	ep := func(guid, title, url string) Episode {
-		return Episode{GUID: guid, Title: title, EpisodeType: "full", Enclosure: Enclosure{URL: url, Type: "audio/mpeg"}, Transcripts: []Transcript{}}
+		return listedItem(guid, title, "", url)
 	}
 	// A new item that only shares a kept episode's title and date, listed before
 	// that episode's own item, is a new episode: it never takes the kept one.
