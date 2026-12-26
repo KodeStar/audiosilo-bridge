@@ -2224,13 +2224,12 @@ func TestAnEpisodeWhoseAddressServesAnotherIsNotDownloaded(t *testing.T) {
 				t.Fatal(err)
 			}
 			_, err = h.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
-			code := ""
-			var failure *netguard.Error
-			if errors.As(err, &failure) {
-				code = failure.Code
-			}
-			if code != c.code {
-				t.Fatalf("%q, want %q: %v", code, c.code, err)
+			if c.code == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if got := code(t, err); got != c.code {
+				t.Fatalf("%q, want %q: %v", got, c.code, err)
 			}
 			if _, err := root.Lstat(*job.Path); (err == nil) != (c.code == "") {
 				t.Fatal("the episode's file:", err)

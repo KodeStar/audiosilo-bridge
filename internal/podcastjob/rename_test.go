@@ -2623,10 +2623,11 @@ func TestAKeptWholeDownloadStillUnreadKeepsItsRecordsAge(t *testing.T) {
 // cleared and the episode downloaded again from byte 0, the old audio never
 // published; one whose partial the clear cannot remove fails write_failed
 // with no GET, never a download beside it. A record from before the source
-// was kept has none, and is still verified by its hash alone.
+// was kept has none, and is still verified by its hash alone. Nor does one whose
+// episode left the feed, its address another one's now, need the address again.
 func TestAKeptWholeDownloadIsDownloadedAgainWhenItsEnclosureChanged(t *testing.T) {
 	requireProbe(t)
-	for _, scenario := range []string{"same", "url", "length", "legacy", "stuck"} {
+	for _, scenario := range []string{"same", "url", "length", "legacy", "stuck", "gone"} {
 		t.Run(scenario, func(t *testing.T) {
 			if scenario == "stuck" {
 				requireNonRoot(t)
@@ -2681,6 +2682,12 @@ func TestAKeptWholeDownloadIsDownloadedAgainWhenItsEnclosureChanged(t *testing.T
 			case "length":
 				f.Episodes[0].Enclosure.Length = int64(len(remade))
 				serving = remade
+			case "gone":
+				today := f.Episodes[0]
+				today.ID, today.GUID, today.Path, today.Title = "00000000000000aa", "today", "Fixture Show/today.mp3", "Today"
+				f.Episodes[0].RemovedAt = "2026-10-21T08:00:00Z"
+				f.Episodes = append(f.Episodes, today)
+				serving = remade
 			}
 			writeFeed(f)
 			if scenario == "legacy" {
@@ -2713,7 +2720,7 @@ func TestAKeptWholeDownloadIsDownloadedAgainWhenItsEnclosureChanged(t *testing.T
 				t.Fatal(res, err)
 			}
 			want, published := int32(2), remade
-			if scenario == "same" || scenario == "legacy" {
+			if scenario == "same" || scenario == "legacy" || scenario == "gone" {
 				want, published = 1, old
 			}
 			if calls.Load() != want {

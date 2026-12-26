@@ -446,6 +446,11 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 	// enclosure is resolved from it.
 	chaptersURL := e.ChaptersURL
 	resolve := func() error {
+		// Never downloaded from an address that serves another episode now. A
+		// whole download kept from when it was the episode's own needs no GET.
+		if !c.complete() && servesAnother(f, e) {
+			return fail("enclosure_missing", "The episode left the feed, and its address now serves another episode.")
+		}
 		if enc.URL != "" {
 			return nil
 		}
@@ -891,22 +896,23 @@ func (s *service) episodeRescan(ctx context.Context, id int64, p string) error {
 	return nil
 }
 
+// servesAnother reports whether e left the feed and another episode, still
+// listed, has its very address (a "latest.mp3" replaced for each episode,
+// podcast.Merge): what the address serves now is that one's audio. A private
+// feed's feed.json keeps no address to tell by (currentItem reads the feed).
+func servesAnother(f *podcast.Feed, e podcast.Episode) bool {
+	return !f.Private && e.RemovedAt != "" && e.Enclosure.URL != "" && slices.ContainsFunc(f.Episodes, func(o podcast.Episode) bool {
+		return o.RemovedAt == "" && o.Enclosure.URL == e.Enclosure.URL
+	})
+}
+
 // currentItem is episode e as its feed lists it now, for its enclosure (and
-// its chapters URL): e from feed.json (enclosure_missing for one gone from the
-// feed whose address serves another episode now), or for a private feed (whose
+// its chapters URL): e from feed.json, or for a private feed (whose
 // feed.json keeps no URL) the item of the feed itself, fetched again.
 func (s *service) currentItem(ctx context.Context, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
 	if !f.Private {
 		if e.Enclosure.URL == "" {
 			return podcast.Episode{}, fail("enclosure_missing", "The episode has no available enclosure.")
-		}
-		// An episode that left the feed, whose very address another one still
-		// listed has (a "latest.mp3" replaced for each episode, podcast.Merge):
-		// what it serves now is that one's audio.
-		if e.RemovedAt != "" && slices.ContainsFunc(f.Episodes, func(o podcast.Episode) bool {
-			return o.RemovedAt == "" && o.Enclosure.URL == e.Enclosure.URL
-		}) {
-			return podcast.Episode{}, fail("enclosure_missing", "The episode left the feed, and its address now serves another episode.")
 		}
 		return e, nil
 	}
