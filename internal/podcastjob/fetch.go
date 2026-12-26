@@ -13,6 +13,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/kodestar/audiosilo-bridge/internal/jobs"
@@ -891,12 +892,21 @@ func (s *service) episodeRescan(ctx context.Context, id int64, p string) error {
 }
 
 // currentItem is episode e as its feed lists it now, for its enclosure (and
-// its chapters URL): e from feed.json, or for a private feed (whose
+// its chapters URL): e from feed.json (enclosure_missing for one gone from the
+// feed whose address serves another episode now), or for a private feed (whose
 // feed.json keeps no URL) the item of the feed itself, fetched again.
 func (s *service) currentItem(ctx context.Context, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
 	if !f.Private {
 		if e.Enclosure.URL == "" {
 			return podcast.Episode{}, fail("enclosure_missing", "The episode has no available enclosure.")
+		}
+		// An episode that left the feed, whose very address another one still
+		// listed has (a "latest.mp3" replaced for each episode, podcast.Merge):
+		// what it serves now is that one's audio.
+		if e.RemovedAt != "" && slices.ContainsFunc(f.Episodes, func(o podcast.Episode) bool {
+			return o.RemovedAt == "" && o.Enclosure.URL == e.Enclosure.URL
+		}) {
+			return podcast.Episode{}, fail("enclosure_missing", "The episode left the feed, and its address now serves another episode.")
 		}
 		return e, nil
 	}
