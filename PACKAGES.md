@@ -3225,6 +3225,9 @@ internal/
             them apart would change ids that listeners' places hang on. A new
             item with a guid is never such an item's alias for the missing guid
             alone: the title or the date must say so, as between two guids.
+            Nor is any item one of an episode that moved from that address: with
+            no guid it gets an id of its own (EpisodeID's address is taken).
+            TestMergeHoldsForFeedsThatChangeAtRandom checks the whole.
             EnclosureBase drops the query only when the path names an audio file
             (a download link's query tells episodes apart). Over the
             20,000-episode cap the removed, never-fetched episodes gone longest

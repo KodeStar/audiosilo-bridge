@@ -19,7 +19,7 @@ import (
 func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (int, error) {
 	stamp := now.UTC().Format(time.RFC3339)
 	old := f.Episodes
-	identities, urls, titles := map[string]int{}, map[string][]int{}, map[string]int{}
+	identities, urls, titles := map[string]int{}, map[string][]int{}, map[string][]int{}
 	ids := map[string]int{}
 	used := map[string]bool{}
 	for _, name := range occupied {
@@ -32,7 +32,8 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 			base := EnclosureBase(e.Enclosure.URL)
 			urls[base] = append(urls[base], i)
 		}
-		titles[e.Title+"|"+e.Published] = i
+		key := e.Title + "|" + e.Published
+		titles[key] = append(titles[key], i)
 		used[foldName(e.Path)] = true
 	}
 	seen := map[string]bool{}
@@ -50,43 +51,53 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 	owner := slices.Repeat([]int{-1}, len(old)) // the item that claimed each kept episode (-1: none)
 	for n, e := range items {
 		claims[n] = -1
-		i, ok := identities[Identity(e)]
-		if !ok {
-			i, ok = ids[EpisodeID(e)]
+		if i, ok := identities[Identity(e)]; ok {
+			owner[i], claims[n] = n, i
 		}
-		switch {
-		case ok && owner[i] >= 0:
+	}
+	for n, e := range items {
+		i, ok := ids[EpisodeID(e)]
+		// The id of an item with no guid is only its address's: an episode that
+		// moved to another one since is not the item found there now.
+		if !ok || claims[n] >= 0 || e.GUID == "" && old[i].Enclosure.URL != "" {
+			continue
+		}
+		if owner[i] >= 0 {
 			dup[n] = true
-		case ok:
+		} else {
 			owner[i], claims[n] = n, i
 		}
 	}
 	// byTitle has the items left over claim the unclaimed kept episodes of their
-	// title and date, whatever their address (dated: only the items with a date).
+	// title and date (the last in the list first), whatever their address (dated:
+	// only the items with a date).
 	byTitle := func(dated bool) {
 		for n, e := range items {
 			if claims[n] >= 0 || dup[n] || dated && e.Published == "" {
 				continue
 			}
-			if i, ok := titles[e.Title+"|"+e.Published]; ok && owner[i] < 0 {
-				owner[i], claims[n] = n, i
+			key := e.Title + "|" + e.Published
+			for left := titles[key]; len(left) > 0 && claims[n] < 0; titles[key] = left {
+				i := left[len(left)-1]
+				left = left[:len(left)-1]
+				if owner[i] < 0 {
+					owner[i], claims[n] = n, i
+				}
 			}
 		}
 	}
-	// The kept episodes each item left over shares an enclosure path with.
-	shared := make([][]int, len(items))
+	bases := make([]string, len(items)) // each item's enclosure path, when a kept one has any
 	if len(urls) > 0 {
 		for n, e := range items {
-			if claims[n] < 0 && !dup[n] {
-				shared[n] = urls[EnclosureBase(e.Enclosure.URL)]
-			}
+			bases[n] = EnclosureBase(e.Enclosure.URL)
 		}
 	}
 	// The same enclosure is the same episode, unless the item says it is another
 	// one (sameListing): a kept episode no item claimed goes on under it, and one
-	// claimed already is listed again (an alias). The surest match goes first over
-	// the whole feed, so no item, nor another episode's alias, takes a kept episode
-	// (its id, its file) from the one that is more surely it:
+	// claimed already, and still at that enclosure, is listed again (an alias).
+	// The surest match goes first over the whole feed, so no item, nor another
+	// episode's alias, takes a kept episode (its id, its file) from the one that is
+	// more surely it:
 	//  1. the title, the date and the whole address the same;
 	//  2. the title and the date, at its enclosure's path;
 	//  3. the title and the date, at any address (a "latest.mp3" moved to an
@@ -99,28 +110,34 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 			if claims[n] >= 0 || dup[n] {
 				continue
 			}
-			// Of several as sure, the last in the list, as ever: an item with no
+			// Of several as sure, the last in the list, as ever. An item with no
 			// guid, which nothing tells apart from any of them, is an alias when
-			// that one is claimed. One with a guid is no alias only because the
+			// one of them is claimed. One with a guid is no alias only because the
 			// item that claimed the episode has none: another title and another
 			// date say it is an episode of its own, never left out of the show.
-			for _, i := range slices.Backward(shared[n]) {
+			take := -1
+			for _, i := range slices.Backward(urls[bases[n]]) {
 				kept, claimed := &old[i], owner[i] >= 0
 				if claimed {
-					kept = &items[owner[i]]
+					if kept = &items[owner[i]]; bases[owner[i]] != bases[n] {
+						continue // moved since: what is there now is not it
+					}
 				}
 				like := sameListing(&e, kept)
 				if like < least || claimed && like == alike && e.GUID != "" {
 					continue
 				}
-				if !claimed {
-					owner[i], claims[n], dup[n] = n, i, false
+				if claimed {
+					dup[n] = true
+				} else if take < 0 {
+					take = i
+				}
+				if e.GUID == "" && dup[n] || e.GUID != "" && take >= 0 {
 					break
 				}
-				dup[n] = true
-				if e.GUID == "" {
-					break
-				}
+			}
+			if take >= 0 && (e.GUID != "" || !dup[n]) {
+				owner[take], claims[n], dup[n] = n, take, false
 			}
 		}
 		if least == alikeInAll {
@@ -139,6 +156,12 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 			e.ID, e.Path, e.FirstSeen, e.Fetch = kept.ID, kept.Path, kept.FirstSeen, kept.Fetch
 		} else {
 			e.ID = EpisodeID(e)
+			for again := 2; ; again++ { // an episode that moved keeps the id of its old address
+				if _, taken := ids[e.ID]; !taken {
+					break
+				}
+				e.ID = FeedURLHash(Identity(e) + "#" + strconv.Itoa(again))[:16]
+			}
 			e.Path = EpisodePath(show, e, Extension(e.Enclosure.Type, e.Enclosure.URL), used)
 			e.FirstSeen = stamp
 			used[foldName(e.Path)] = true
@@ -187,9 +210,9 @@ const (
 // (EnclosureBase), is kept's episode rather than another one served from one
 // address ("/play.mp3?id=1" and "?id=2", or a "latest.mp3" whose audio is
 // replaced). Only two items that both name a guid, and name different ones,
-// can be two episodes (but Merge takes alike alone for no alias of an item with
-// a guid). But a publisher does give an episode a new guid (a move
-// to another host) or list it twice, so the title and the date are asked too:
+// can be two episodes (Merge asks more of one before it leaves it out as an
+// alias). But a publisher does give an episode a new guid (a move to another
+// host) or list it twice, so the title and the date are asked too:
 //   - the whole address the same: one episode when either is the same;
 //   - only its query differing (an episode's id, or a tracking value): one
 //     episode when both are the same (a date that is missing says nothing).
@@ -199,11 +222,12 @@ const (
 func sameListing(e, kept *Episode) likeness {
 	title := e.Title == kept.Title
 	date := e.Published != "" && e.Published == kept.Published
+	both := title && e.Published == kept.Published // neither has a date, too
 	address := e.Enclosure.URL == kept.Enclosure.URL
 	switch {
-	case title && address && e.Published == kept.Published:
+	case both && address:
 		return alikeExactly
-	case title && date:
+	case both:
 		return alikeInAll
 	case (title || date) && address,
 		title && (e.Published == "" || kept.Published == ""):

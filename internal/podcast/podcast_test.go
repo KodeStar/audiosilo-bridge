@@ -528,6 +528,55 @@ func TestMergeKeepsAnArchivedEpisodeFromTheNextOfItsTitle(t *testing.T) {
 	}
 }
 
+// The next episode at an address an earlier one moved from is a new one at the
+// first poll that lists it, and each keeps its own id and file at every later
+// one, in either order; and an item with no guid beside a listed episode's never
+// takes the file of one that left the feed.
+func TestMergeGivesAnAddressMovedFromToTheNextEpisode(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
+	const day1, day2, day3 = "2026-10-01T00:00:00Z", "2026-10-02T00:00:00Z", "2026-10-03T00:00:00Z"
+	const latest, archive = "https://e.example.com/latest.mp3", "https://e.example.com/archive/1.mp3"
+	first := listedItem("a", "First", day1, latest)
+	for _, c := range []struct {
+		name  string
+		polls [][]Episode
+		added int // by the last poll
+	}{
+		{"moved with it", [][]Episode{{first}, {listedItem("", "Second", day2, latest), listedItem("a", "First", day1, archive)}}, 1},
+		{"moved before it, no guids", [][]Episode{{listedItem("", "First", day1, latest)}, {listedItem("", "First", day1, archive)}, {listedItem("", "Second", day2, latest), listedItem("", "First", day1, archive)}}, 1},
+		{"beside a listed one", [][]Episode{{listedItem("b", "Second", day2, latest), first}, {listedItem("", "Third", day3, latest), first}}, 0},
+	} {
+		for _, reversed := range []bool{false, true} {
+			f, files := &Feed{Episodes: []Episode{}}, map[string]string{}
+			for n, items := range append(c.polls, c.polls[len(c.polls)-1]) {
+				if items = slices.Clone(items); reversed {
+					slices.Reverse(items)
+				}
+				added, err := Merge(f, &Parsed{Episodes: items}, "Show", now)
+				if want := map[int]int{0: len(items), len(c.polls) - 1: c.added}[n]; err != nil || added != want {
+					t.Fatalf("%s, reversed %v, poll %d: %d added, want %d: %v", c.name, reversed, n, added, want, err)
+				}
+				for _, e := range f.Episodes {
+					if files[e.Title] == "" {
+						files[e.Title] = e.ID + " " + e.Path
+					}
+					if files[e.Title] != e.ID+" "+e.Path {
+						t.Fatalf("%s, reversed %v, poll %d: %q changed its id or file: %+v", c.name, reversed, n, e.Title, e)
+					}
+				}
+			}
+			ids := map[string]bool{}
+			for _, file := range files {
+				ids[file[:16]] = true
+			}
+			if len(f.Episodes) != 2 || len(files) != 2 || len(ids) != 2 {
+				t.Fatalf("%s, reversed %v: %+v", c.name, reversed, files)
+			}
+		}
+	}
+}
+
 func TestMergeOrdersUndatedSerialsByEpisodeNumber(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)
