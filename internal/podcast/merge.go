@@ -28,7 +28,7 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 	for i, e := range old {
 		ids[e.ID] = i
 		identities[Identity(e)] = i
-		if e.Enclosure.URL != "" {
+		if e.Enclosure.URL != "" && !f.Private {
 			base := EnclosureBase(e.Enclosure.URL)
 			urls[base] = append(urls[base], i)
 		}
@@ -61,40 +61,57 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 			owner[i], claims[n] = n, i
 		}
 	}
+	// byTitle has the items left over claim the unclaimed kept episodes of their
+	// title and date, whatever their address (dated: only the items with a date).
+	byTitle := func(dated bool) {
+		for n, e := range items {
+			if claims[n] >= 0 || dup[n] || dated && e.Published == "" {
+				continue
+			}
+			if i, ok := titles[e.Title+"|"+e.Published]; ok && owner[i] < 0 {
+				owner[i], claims[n] = n, i
+			}
+		}
+	}
 	// The same enclosure is the same episode, unless the item says it is another
 	// one (sameListing): a kept episode no item claimed goes on under it, and one
 	// claimed already is listed again (an alias). The surest match goes first over
 	// the whole feed, so an item that shares only its title or its date with a kept
 	// episode never takes it (its id, its file) from the item that shares both, nor
-	// does another episode's alias. Of several as sure, the last in the list, as
-	// ever (an item with no guid, which nothing tells apart from any of them, is
-	// then an alias when that one is claimed).
-	for _, least := range []likeness{alikeInAll, alike} {
+	// does another episode's alias, and two episodes of one title and date are told
+	// apart by their addresses while those last; one matched only because a guid is missing comes
+	// last. Of several as sure, the last in the list, as ever (an item with no
+	// guid, which nothing tells apart from any of them, is then an alias when that
+	// one is claimed). An episode whose title and date are both the same at another
+	// address (a "latest.mp3" moved to an archive) comes right after the surest,
+	// before the next day's of its title at the old address.
+	for _, least := range []likeness{alikeExactly, alikeInAll, alikeInPart, alike} {
 		for n, e := range items {
-			if claims[n] >= 0 || dup[n] || f.Private {
+			if claims[n] >= 0 || dup[n] {
 				continue
 			}
 			for _, i := range slices.Backward(urls[EnclosureBase(e.Enclosure.URL)]) {
-				if owner[i] >= 0 {
-					dup[n] = dup[n] || sameListing(&e, &items[owner[i]]) >= least
-					if dup[n] && e.GUID == "" {
-						break
-					}
-				} else if sameListing(&e, &old[i]) >= least {
-					owner[i], claims[n], dup[n] = n, i, false
+				kept, claimed := &old[i], owner[i] >= 0
+				if claimed {
+					kept = &items[owner[i]]
+				}
+				if sameListing(&e, kept) < least {
+					continue
+				}
+				dup[n] = claimed
+				if !claimed {
+					owner[i], claims[n] = n, i
+				}
+				if !claimed || e.GUID == "" {
 					break
 				}
 			}
 		}
-	}
-	for n, e := range items {
-		if claims[n] >= 0 || dup[n] {
-			continue
-		}
-		if i, ok := titles[e.Title+"|"+e.Published]; ok && owner[i] < 0 {
-			owner[i], claims[n] = n, i
+		if least == alikeInAll {
+			byTitle(true)
 		}
 	}
+	byTitle(false)
 	out := make([]Episode, 0, len(old)+len(items))
 	added := 0
 	for n, e := range items {
@@ -143,9 +160,11 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 type likeness int
 
 const (
-	apart      likeness = iota // two episodes
-	alike                      // one
-	alikeInAll                 // one, the title and the date the same
+	apart        likeness = iota // two episodes
+	alike                        // one, only as a missing guid tells nothing apart
+	alikeInPart                  // one, by its title or its date
+	alikeInAll                   // one, the title and the date the same
+	alikeExactly                 // one, the whole address the same too
 )
 
 // sameListing is how surely item e, whose enclosure has kept's path
@@ -163,12 +182,16 @@ const (
 func sameListing(e, kept *Episode) likeness {
 	title := e.Title == kept.Title
 	date := e.Published != "" && e.Published == kept.Published
+	address := e.Enclosure.URL == kept.Enclosure.URL
 	switch {
+	case title && address && e.Published == kept.Published:
+		return alikeExactly
 	case title && date:
 		return alikeInAll
-	case e.GUID == "" || kept.GUID == "",
-		(title || date) && e.Enclosure.URL == kept.Enclosure.URL,
+	case (title || date) && address,
 		title && (e.Published == "" || kept.Published == ""):
+		return alikeInPart
+	case e.GUID == "" || kept.GUID == "":
 		return alike
 	}
 	return apart

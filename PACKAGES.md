@@ -3216,13 +3216,17 @@ internal/
             one address the title or the date must agree too; when the query
             differs both must (a missing date says nothing; the date alone never
             says one episode). The surest match goes first over the whole feed
-            (title and date, then these), so episodes of one date never swap ids
-            and files when every guid changes. A fetch refuses an episode gone
-            from the feed whose very address a listed one has (enclosure_missing:
-            it serves that one's audio now). Items with no guid keep the older
-            rule: their id IS the enclosure's path, so telling them apart would
-            change ids that listeners' places hang on. EnclosureBase drops the query only when the path names an
-            audio file (a download link's query tells episodes apart). Over the
+            (title, date and whole address; title and date, at the enclosure's
+            path and then at any other; then these), so episodes of one date
+            never swap ids and files when every guid changes; a match that
+            stands only on a missing guid goes last. A fetch refuses an episode
+            gone from the feed whose very address a listed one has
+            (enclosure_missing: it serves that one's audio now), but for a whole
+            download kept from before, which needs no GET. Items with no guid
+            keep the older rule: their id IS the enclosure's path, so telling
+            them apart would change ids that listeners' places hang on.
+            EnclosureBase drops the query only when the path names an audio file
+            (a download link's query tells episodes apart). Over the
             20,000-episode cap the removed, never-fetched episodes gone longest
             are dropped first. Private feeds scrub URLs before each write. Golden
             fixtures and URL vectors are shared with the server.
