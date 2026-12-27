@@ -423,8 +423,8 @@ func TestABacklogSharesItsFeedReadings(t *testing.T) {
 
 // A feed that does not answer fails the download, to be tried again: what its
 // address serves is not known. The failure is shared as a reading is. A feed
-// that is gone, or has not answered for a day, does not keep its episodes back.
-func TestAnUnreadableFeedHoldsADownloadForADayAtMost(t *testing.T) {
+// that is gone, or has not answered for 12 hours, does not keep its episodes back.
+func TestAnUnreadableFeedHoldsADownloadForTwelveHoursAtMost(t *testing.T) {
 	requireProbe(t)
 	setup := func(t *testing.T) (*daily, *atomic.Int32) {
 		d := followDaily(t, dailyItem(1, "", "/audio?n=1"), dailyItem(2, "", "/audio?n=2"), dailyItem(3, "", "/audio?n=3"))
@@ -447,7 +447,7 @@ func TestAnUnreadableFeedHoldsADownloadForADayAtMost(t *testing.T) {
 			}
 			d.now = d.now.Add(time.Second)
 			if err := d.fetch("Day 1"); err != nil {
-				t.Fatal("a feed silent for a day still keeps its episodes back:", err)
+				t.Fatal("a feed silent for 12 hours still keeps its episodes back:", err)
 			}
 			// An answer ends the silence, and a failure later starts a new one.
 			d.fails = nil
