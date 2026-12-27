@@ -3228,7 +3228,10 @@ internal/
             episode of an address has EpisodeID's id, each later one a numbered
             id of its own (numberedID), so ids kept from before never change and
             the ids tell who came to an address in which order (numbered,
-            addressAt). Only the last to have the address (its holder) goes on
+            addressAt; by first_seen, as a dropped one's number is given again).
+            Only the last to have the address (its holder: the last to come, or
+            one named after another address that moved there and left later, as
+            in a feed whose "slot2.mp3" is always the second newest) goes on
             under an item there on less than its title and date together. Two
             such items at one address in ONE feed stay one, the first. A private
             feed.json keeps no address, so there the numbered ids alone say which

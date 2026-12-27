@@ -318,35 +318,45 @@ type address struct {
 }
 
 // addressAt is the address base. The one the feed still lists there holds it,
-// else the last to come, as their ids tell (numbered). A private feed.json keeps
-// no address, so there the ids alone say which episodes were at it.
+// else the last to come, as their ids tell (numbered), or one named after another
+// address that moved there and left later still. A private feed.json keeps no
+// address, so there the ids alone say which episodes were at it.
 func addressAt(old []Episode, ids map[string]int, urls map[string][]int, base string) address {
 	at := address{kept: urls[base], saved: len(urls[base]), holder: -1}
-	last := -1 // to come there, as the ids tell (-1: they tell nothing)
-	for _, i := range numbered(ids, urlIdentity(base)) {
-		if last = i; old[i].Enclosure.URL == "" {
+	came := numbered(ids, urlIdentity(base))
+	last := -1
+	for _, i := range came {
+		if old[i].Enclosure.URL == "" {
 			at.kept = append(at.kept, i)
 		}
+		// A number is free again once its episode was dropped (dropRemoved).
+		if last < 0 || old[i].FirstSeen >= old[last].FirstSeen {
+			last = i
+		}
 	}
-	listed := -1
-	for _, i := range at.kept {
+	there := "" // when the last one known at the address was
+	if last >= 0 {
+		there = old[last].FirstSeen // and moved on, or was given a guid
+		if old[last].GUID == "" && slices.Contains(at.kept, last) {
+			at.holder, there = last, lastThere(&old[last])
+		}
+	}
+	for n, i := range at.kept {
 		e := &old[i]
 		if e.GUID != "" {
 			continue
 		}
 		at.bare = true
-		if e.RemovedAt == "" && e.Enclosure.URL != "" {
-			listed = i
+		if n < at.saved && lastThere(e) > there && (e.RemovedAt == "" || !slices.Contains(came, i)) {
+			at.holder, there = i, lastThere(e)
 		}
-		if i == last || last < 0 && (at.holder < 0 || e.RemovedAt > old[at.holder].RemovedAt) {
-			at.holder = i
-		}
-	}
-	if listed >= 0 {
-		at.holder = listed
 	}
 	return at
 }
+
+// lastThere is when e was last at its address, to compare: once the feed no
+// longer listed it, or after any such time while it does.
+func lastThere(e *Episode) string { return cmp.Or(e.RemovedAt, "~") }
 
 // AddressReused reports whether e, an episode with no guid that left the feed,
 // had its address taken by a later one: what the address serves is not its audio.

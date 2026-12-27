@@ -235,15 +235,40 @@ func TestMergeKeepsTheNextEpisodeFromOneWithAGuidBesideIt(t *testing.T) {
 	}
 }
 
+// The number of a dropped episode (dropRemoved) is given again, so the last to
+// come to an address is the one first seen last, not the one with the highest
+// number: a private feed.json has nothing else to tell by.
+func TestMergeTakesTheLastSeenForTheLastAtAnAddress(t *testing.T) {
+	t.Parallel()
+	const day1, day9 = "2026-10-01T06:00:00Z", "2026-10-09T06:00:00Z"
+	base := urlIdentity(latestURL)
+	f := &Feed{Private: true, Episodes: []Episode{listedItem("", "Day 9", day9, ""), listedItem("", "Day 1", day1, "")}}
+	for i, seen := range []string{day9, day1} {
+		e := &f.Episodes[i]
+		e.ID, e.FirstSeen, e.Path = numberedID(base, i+1), seen, fmt.Sprintf("Show/%d.mp3", i)
+	}
+	f.Episodes[1].RemovedAt = day9
+	id := f.Episodes[0].ID
+	added, err := Merge(f, &Parsed{Episodes: []Episode{listedItem("", "Day nine", day9, latestURL)}}, "Show", time.Date(2026, 10, 9, 7, 0, 0, 0, time.UTC))
+	if err != nil || added != 0 || f.Episodes[0].ID != id || f.Episodes[0].Title != "Day nine" {
+		t.Fatal(added, err, f.Episodes)
+	}
+}
+
 // What an address serves is no more the audio of an episode with no guid that
 // left the feed once a later one had it, listed or not, whatever its query, and
-// also when that one moved on. The last to have it may still be served there.
+// also when that one moved on. The last to have it may still be served there,
+// also when it came from another address.
 func TestAddressReused(t *testing.T) {
 	t.Parallel()
 	one := day{"1", "Day 1", "2026-10-01T06:00:00Z", tokenURL + "1"}
 	two := day{"2", "Day 2", "2026-10-02T06:00:00Z", tokenURL + "2"}
 	moved := two
 	moved.url = archiveURL(2)
+	// The newest at one address, the one before it always at the next (a slot).
+	at := func(d day, url string) day { d.url = url; return d }
+	three := day{"3", "Day 3", "2026-10-03T06:00:00Z", tokenURL + "3"}
+	const slot = "https://e.example.com/slot2.mp3"
 	for _, c := range []struct {
 		name  string
 		polls [][]day
@@ -255,6 +280,9 @@ func TestAddressReused(t *testing.T) {
 		{"moved on and gone", [][]day{{one}, {two}, {moved}, nil}, []string{"1"}},
 		{"alone", [][]day{{one}, nil}, nil},
 		{"never left", [][]day{{one}}, nil},
+		{"a slot, both gone", [][]day{{two, at(one, slot)}, {three, at(two, slot)}, nil}, []string{"1"}},
+		{"a slot, the last one gone", [][]day{{two, at(one, slot)}, {three, at(two, slot), at(one, archiveURL(1))}, {three}}, nil},
+		{"swapped addresses, both gone", [][]day{{at(one, archiveURL(1)), at(two, archiveURL(2))}, {at(one, archiveURL(2)), at(two, archiveURL(1))}, nil}, nil},
 	} {
 		s := newReusedShow(false)
 		for _, items := range c.polls {
