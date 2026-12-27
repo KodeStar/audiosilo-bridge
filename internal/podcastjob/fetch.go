@@ -469,7 +469,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		// download is never published, nor a partial resumed against
 		// another URL with its old ETag, and the episode is downloaded again
 		// from byte 0 (the loop's one GET).
-		if !c.resumes(enc) {
+		if !c.resumes(enc) && !c.asListed(e.Enclosure, enc) {
 			slog.Info("podcasts: an episode's enclosure changed since its partial was kept; it is downloaded again", "partial", c.partialName())
 			_ = settle(ctx) // the clear finds the partial where it is now (a feed's fetch may take a while)
 			if err := s.restartPartial(job, root, &c, errors.New("the episode's enclosure changed")); err != nil {
@@ -478,6 +478,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 			tag = ""
 		}
 	}
+	c.Listed = listing(e.Enclosure)
 	var received podcast.Fetch
 	downloaded := false      // in this run, not kept whole by an attempt before
 	var proof *podcast.Proof // the download read back and found as written, for the publication to stand on

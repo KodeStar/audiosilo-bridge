@@ -266,6 +266,70 @@ func TestAnEarlierCopyOfTheFeedMovesNoEpisodeBack(t *testing.T) {
 	}
 }
 
+// The feed has the episode at another address than feed.json, or tags its
+// addresses anew at every request: what was downloaded from there is as good at
+// the next attempt while feed.json has not changed. A whole download needs no
+// GET, and a partial goes on.
+func TestAKeptDownloadIsNotHeldToAFeedThatTagsItsAddresses(t *testing.T) {
+	requireProbe(t)
+	const tagged = "/audio.mp3?t="
+	for _, c := range []struct{ name, next, after string }{
+		{"tagged", tagged + "2", tagged + "3"},
+		{"moved", "/audio?archive=1", "/audio?archive=1"},
+	} {
+		for _, whole := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, whole %v", c.name, whole), func(t *testing.T) {
+				d := followDaily(t, dailyItem(1, "", tagged+"1"))
+				own := data(t, "chap-v23.mp3")
+				half := len(own) / 2
+				var ranges []string
+				setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+					ranges = append(ranges, r.Header.Get("Range"))
+					w.Header().Set("ETag", `"one"`)
+					switch {
+					case r.Header.Get("Range") != "":
+						w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", half, len(own)-1, len(own)))
+						w.WriteHeader(206)
+						w.Write(own[half:])
+					case whole:
+						w.Write(own)
+					default: // broken off, and the feed does not answer before the retry
+						d.now = d.now.Add(time.Hour)
+						d.fails = fail("dns", "The feed host could not be resolved.")
+						w.Header().Set("Content-Length", strconv.Itoa(len(own)))
+						w.Write(own[:half])
+					}
+				})
+				s := d.handler.s
+				want, gets := "dns", []string{"", fmt.Sprintf("bytes=%d-", half)}
+				if whole {
+					want, gets = "write_failed", gets[:1]
+					s.o.Fault = func(at string) error {
+						if at == "rehash" {
+							return syscall.EIO
+						}
+						return nil
+					}
+				}
+				job := d.fetchJob("Day 1")
+				d.feed = dailyItem(1, "", c.next)
+				if _, err := d.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter()); code(t, err) != want {
+					t.Fatal(err)
+				}
+				s.o.Fault, d.fails = nil, nil
+				d.now = d.now.Add(time.Hour)
+				d.feed = dailyItem(1, "", c.after)
+				if _, err := d.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter()); err != nil || !slices.Equal(ranges, gets) {
+					t.Fatalf("%v after %q, want %q", err, ranges, gets)
+				}
+				if got, err := os.ReadFile(filepath.Join(d.mount, d.episode("Day 1").Path)); err != nil || string(got) != string(own) {
+					t.Fatal("not the episode's audio", err)
+				}
+			})
+		}
+	}
+}
+
 // A whole download kept from before (its read-back failed) is its episode's own
 // audio: it is published with no request at all, whatever the feed lists now.
 // Changed on disk since, it is needed again, and then the feed is asked.

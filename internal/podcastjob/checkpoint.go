@@ -51,7 +51,11 @@ type checkpoint struct {
 	Source       string `json:"source,omitempty"`
 	SourceLength int64  `json:"source_length,omitempty"`
 	SourceBase   string `json:"source_base,omitempty"`
-	UpdatedAt    string `json:"updated_at"`
+	// Listed is the hash of the enclosure feed.json had for the episode then
+	// (listing): Source may be another, the feed's own (itemNow). A private
+	// feed, whose feed.json has none, and a record from before it have none.
+	Listed    string `json:"listed,omitempty"`
+	UpdatedAt string `json:"updated_at"`
 	// Mount is the library mount the partial was written under (the root's
 	// name at its save): a job whose pairing has ended has no mapping of its
 	// library to read any more, and is released here (abandonEnded). A record
@@ -107,6 +111,25 @@ func (c *checkpoint) resumes(enc podcast.Enclosure) bool {
 		return true
 	}
 	return !c.complete() && c.SourceBase != "" && c.SourceBase == sourceBase(enc.URL) && c.SourceLength > 0 && enc.Length == c.SourceLength
+}
+
+// listing is the hash of saved, an episode's enclosure as feed.json has it, for
+// checkpoint.Listed ("" when it has none).
+func listing(saved podcast.Enclosure) string {
+	if saved.URL == "" {
+		return ""
+	}
+	return podcast.FeedURLHash(saved.URL + "|" + strconv.FormatInt(saved.Length, 10))
+}
+
+// asListed reports whether feed.json still has the enclosure for the episode
+// (saved) that it had when c's partial was downloaded. An episode with no guid is
+// downloaded from the feed's own item (itemNow), whose address may be another
+// than feed.json's, or tagged anew at every request, so its source says less: a
+// whole download is still good then, and a resumable partial when enc, the one to
+// go on from, has its source's path (the strong ETag proves the bytes).
+func (c *checkpoint) asListed(saved, enc podcast.Enclosure) bool {
+	return c.Listed != "" && c.Listed == listing(saved) && (c.complete() || c.SourceBase == sourceBase(enc.URL))
 }
 
 // partialName is the root-relative name of the partial c records, beside its

@@ -3393,7 +3393,11 @@ internal/
             ends it), then asks with its ETag and Last-Modified. It is asked
             before every GET of the job, not only the first: a retry may go out
             long after, and find the next episode at the address. A whole download
-            kept from before asks nothing. A failure that may pass
+            kept from before asks nothing. As the feed may have another address
+            than feed.json, or tag its addresses anew at every request, the record
+            holds what feed.json had too (checkpoint.Listed): while that is the
+            same, a whole download is published and a partial from the same path
+            goes on. A failure that may pass
             (netguard.Retryable) fails the fetch with the feed's code, a resumable
             partial kept, until the feed has not answered polls or downloads for a
             day (heard, feedSilent; counted from the Bridge's start at the
