@@ -132,3 +132,63 @@ func TestEpisodesOfAReusedAddressGetTheirOwnAudio(t *testing.T) {
 		})
 	}
 }
+
+// A poll that finds the next episode at the address while the last one downloads
+// from it: whose audio came is not known, so it is not saved as the last one's,
+// whether the feed still lists that one elsewhere or not. A new episode at an
+// address of its own says nothing, nor does the last one's move alone.
+func TestAnEpisodeIsNotSavedOnceItsAddressWasTakenMeanwhile(t *testing.T) {
+	requireProbe(t)
+	item := func(n int, url string) string {
+		return fmt.Sprintf(`<item><title>Day %d</title><pubDate>0%d Oct 2026 06:00:00 +0000</pubDate><enclosure url="%s" type="audio/mpeg"/></item>`, n, n, url)
+	}
+	const latest = "/audio.mp3"
+	for _, c := range []struct {
+		name  string
+		then  string // the feed the poll finds
+		saved bool
+	}{
+		{"gone from the feed", item(2, latest), false},
+		{"moved to an archive", item(2, latest) + item(1, "/audio?archive=1"), false},
+		{"the next one elsewhere", item(2, "/audio?archive=2") + item(1, latest), true},
+		{"moved, its address free", item(1, "/audio?archive=1"), true},
+	} {
+		for _, private := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, private %v", c.name, private), func(t *testing.T) {
+				h := newHarness(t)
+				s := h.handler.s
+				s.o.DataDir = h.data
+				feed := item(1, latest)
+				s.o.Fetcher = feedFetcher(func(_ context.Context, r netguard.Request) (*netguard.Response, error) {
+					return &netguard.Response{Status: 200, URL: r.URL, Body: []byte(`<rss version="2.0"><channel><title>Daily</title>` + feed + `</channel></rss>`)}, nil
+				})
+				lib, show := int64(3), "Daily"
+				setAudio(h, func(w http.ResponseWriter, _ *http.Request) {
+					feed = c.then
+					if _, err := h.handler.PollJob().Run(context.Background(), jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: json.RawMessage(`{}`)}, jobs.LocalReporter()); err != nil {
+						t.Error(err)
+					}
+					w.Write(data(t, "plain.mp3"))
+				})
+				if _, err := h.handler.Run(context.Background(), h.claim(h.http.URL+"/daily", private), jobs.LocalReporter()); err != nil {
+					t.Fatal(err)
+				}
+				f := h.read(show)
+				e := f.Episodes[0]
+				params, _ := json.Marshal(fetchParams{f.ShowID, e.ID})
+				_, err := h.handler.FetchJob().Run(context.Background(), jobs.Job{ID: 30, Kind: FetchKind, LibraryID: &lib, Path: &e.Path, Params: params, Attempt: 1}, jobs.LocalReporter())
+				if c.saved && err != nil || !c.saved && code(t, err) != "identity_changed" {
+					t.Fatal(err)
+				}
+				for _, got := range h.read(show).Episodes {
+					if (got.Fetch != nil) != (c.saved && got.ID == e.ID) {
+						t.Fatalf("saved: %+v", got)
+					}
+				}
+				if left, _ := filepath.Glob(filepath.Join(h.mount, show, podcast.TempPrefix+"*")); len(left) != 0 {
+					t.Fatal("a partial was left:", left)
+				}
+			})
+		}
+	}
+}

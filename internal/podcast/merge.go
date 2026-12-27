@@ -386,6 +386,28 @@ func AddressReused(f *Feed, e *Episode) bool {
 	return holder < 0 || f.Episodes[holder].ID != e.ID
 }
 
+// AddressTaken reports whether another episode came to raw, the enclosure
+// address e (one with no guid) was downloaded from, between was and now, its
+// feed.json read before the download and after it: then nothing tells whose
+// audio the download is. A private feed.json keeps no address, so there only an
+// episode that is new since says so, by its id.
+func AddressTaken(was, now *Feed, e *Episode, raw string) bool {
+	if e.GUID != "" {
+		return false
+	}
+	base := EnclosureBase(raw)
+	if slices.ContainsFunc(now.Episodes, func(o Episode) bool {
+		return o.ID != e.ID && o.GUID == "" && o.RemovedAt == "" && o.Enclosure.URL != "" && EnclosureBase(o.Enclosure.URL) == base
+	}) {
+		return true
+	}
+	known := idIndex(was.Episodes)
+	return slices.ContainsFunc(numbered(idIndex(now.Episodes), urlIdentity(base)), func(i int) bool {
+		_, ok := known[now.Episodes[i].ID]
+		return !ok
+	})
+}
+
 // likeness is how surely two listings with one enclosure path are one episode
 // (sameListing), the surest highest.
 type likeness int

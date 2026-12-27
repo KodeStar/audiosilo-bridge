@@ -3250,7 +3250,9 @@ internal/
             listed one has, or, with no guid, whose address a later one had since
             (AddressReused, listed or not): enclosure_missing, as it serves that
             one's audio now, but for a whole download kept from before, which
-            needs no GET. A private episode with no guid is downloaded from the
+            needs no GET. One whose address a poll gave to another episode while
+            it downloaded is not saved (AddressTaken, identity_changed). A
+            private episode with no guid is downloaded from the
             item a poll would save as it (ItemOf), never by its id's address.
             TestMergeHoldsForFeedsThatChangeAtRandom checks the whole,
             TestMergeKnowsTheAudioOfAReusedAddressAtRandom the items with no guid,

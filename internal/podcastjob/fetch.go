@@ -474,6 +474,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		}
 	}
 	var received podcast.Fetch
+	downloaded := false      // in this run, not kept whole by an attempt before
 	var proof *podcast.Proof // the download read back and found as written, for the publication to stand on
 	for again := false; ; again = true {
 		if c.complete() {
@@ -487,6 +488,8 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 			return nil, err
 		} else if received, err = s.download(ctx, b, &job, root, enc, &c, tag, settle, follow, rep); err != nil {
 			return nil, err
+		} else {
+			downloaded = true
 		}
 		// A show folder renamed by hand while the episode downloaded took the
 		// partial and the episode's lock with it: the episode is published where
@@ -619,6 +622,11 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		}
 		if !sameFetch(latest.Fetch, e.Fetch) {
 			return false, fail("identity_changed", "The episode generation changed.")
+		}
+		// A poll meanwhile gave the address to the next episode (a "latest.mp3"):
+		// the download may be that one's audio, and is never saved as this one's.
+		if downloaded && (servesAnother(feed, latest) || podcast.AddressTaken(f, feed, &latest, enc.URL)) {
+			return false, fail("identity_changed", "The episode's address was given to another episode while it downloaded.")
 		}
 		if ctx.Err() != nil {
 			return false, ctx.Err()
