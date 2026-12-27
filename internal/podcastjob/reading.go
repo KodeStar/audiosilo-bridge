@@ -19,8 +19,10 @@ const readingShared = 2 * time.Minute
 
 // feedSilent is how long a public feed must have gone without an answer before
 // its episodes with no guid are downloaded from the addresses feed.json has: a
-// feed gone for good must not keep back files that are still there.
-const feedSilent = 24 * time.Hour
+// feed gone for good must not keep back files that are still there. The Bridge
+// counts it in memory, so it is well under a day: one restarted every night (a
+// NAS backup) gets there too.
+const feedSilent = 12 * time.Hour
 
 // reading is a feed's items as last read for a download (askFeed), with what a
 // conditional request for them needs.
@@ -129,7 +131,7 @@ func mayPass(err error) bool {
 // for the next poll to say which of the two feeds is the newer. A feed that does
 // not answer fails the job, to be tried again, as another episode's audio would
 // be this one's for good; one that is gone (a 404, no longer a feed), or silent
-// for a day (feedSilent), leaves e as it is.
+// for feedSilent, leaves e as it is.
 func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
 	items, err := s.askFeed(ctx, lib, f)
 	if err != nil {

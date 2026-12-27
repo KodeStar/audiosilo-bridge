@@ -3399,9 +3399,9 @@ internal/
             same, a whole download is published and a partial from the same path
             goes on. A failure that may pass
             (netguard.Retryable) fails the fetch with the feed's code, a resumable
-            partial kept, until the feed has not answered polls or downloads for a
-            day (heard, feedSilent; counted from the Bridge's start at the
-            earliest); then, and at once for a feed that is gone (404, 410, not a
+            partial kept, until the feed has not answered polls or downloads for
+            12 hours (heard, feedSilent; counted from the Bridge's start at the
+            earliest, so under a day for one restarted every night); then, and at once for a feed that is gone (404, 410, not a
             feed), the episode is downloaded from feed.json's address.
             The list of chapters is made once per generation: a poll
             (show notes changed or not) and a fetch that reuses the audio
