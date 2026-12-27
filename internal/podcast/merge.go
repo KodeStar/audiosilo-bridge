@@ -392,6 +392,17 @@ func listedAt(o *Episode, base string) bool {
 	return o.RemovedAt == "" && o.Enclosure.URL != "" && EnclosureBase(o.Enclosure.URL) == base
 }
 
+// MovedBack reports whether item, what the feed read now lists e as, is at an
+// address feed.json (f) gives to an episode that is not surely an earlier one.
+// An address goes from an episode to a later one, so that feed may be an earlier
+// copy of the saved one (a cache's), and the address the other one's by now.
+func MovedBack(f *Feed, e, item *Episode) bool {
+	base := EnclosureBase(item.Enclosure.URL)
+	return !listedAt(e, base) && slices.ContainsFunc(f.Episodes, func(o Episode) bool {
+		return o.ID != e.ID && listedAt(&o, base) && (o.Published == "" || item.Published <= o.Published)
+	})
+}
+
 // AddressTaken reports whether another episode came to raw, the enclosure
 // address e (one with no guid) was downloaded from, between was and now, its
 // feed.json read before the download and after it: then nothing tells whose

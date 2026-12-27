@@ -118,7 +118,7 @@ func TestAnEpisodeIsDownloadedFromWhereItsFeedHasItNow(t *testing.T) {
 	}{
 		{"replaced", first, dailyItem(2, "", latest), "", "enclosure_missing", 1},
 		{"replaced and archived", first, dailyItem(2, "", latest) + dailyItem(1, "", archived), archived, "", 1},
-		{"moved to the second newest's address", first + dailyItem(9, "", second), dailyItem(2, "", latest) + dailyItem(1, "", second), second, "", 1},
+		{"moved to the second newest's address", first + strings.Replace(dailyItem(9, "", second), "Oct", "Sep", 1), dailyItem(2, "", latest) + dailyItem(1, "", second), second, "", 1},
 		{"unchanged", first, first, latest, "", 1},
 		{"only its title corrected", first, strings.Replace(first, "Day 1", "Day one", 1), latest, "", 1},
 		{"gone, its address no other's", first, dailyItem(2, "", archived), latest, "", 1},
@@ -152,6 +152,40 @@ func TestAnEpisodeIsDownloadedFromWhereItsFeedHasItNow(t *testing.T) {
 			}
 			if got, err := os.ReadFile(filepath.Join(d.mount, e.Path)); err != nil || string(got) != string(own) {
 				t.Fatal("not the episode's audio", err)
+			}
+		})
+	}
+}
+
+// A cache may answer with an earlier copy of the feed than the one the last poll
+// saved, and has the archived episode at the address the next one has by now:
+// nothing is downloaded until the two agree. So it is when that copy lists an
+// episode no poll ever saw.
+func TestAnEarlierCopyOfTheFeedMovesNoEpisodeBack(t *testing.T) {
+	requireProbe(t)
+	const latest, archived = "/audio.mp3", "/audio?archive=1"
+	for _, guid := range []string{"", "two"} {
+		t.Run("guid "+guid, func(t *testing.T) {
+			d := followDaily(t, dailyItem(1, "", latest))
+			earlier := d.feed + dailyItem(9, "", "/audio?archive=9")
+			d.feed = dailyItem(2, guid, latest) + dailyItem(1, "", archived)
+			now := d.feed
+			if err := d.poll(); err != nil {
+				t.Fatal(err)
+			}
+			var asked []string
+			setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.URL.String())
+				w.Write(data(t, "plain.mp3"))
+			})
+			d.feed = earlier
+			if got := code(t, d.fetch("Day 1")); got != "identity_changed" || len(asked) != 0 {
+				t.Fatalf("%q after %v", got, asked)
+			}
+			d.feed = now
+			d.now = d.now.Add(readingShared)
+			if err := d.fetch("Day 1"); err != nil || !slices.Equal(asked, []string{archived}) {
+				t.Fatal(err, asked)
 			}
 		})
 	}

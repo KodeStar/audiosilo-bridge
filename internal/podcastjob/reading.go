@@ -125,9 +125,11 @@ func mayPass(err error) bool {
 // itemNow is episode e, which has no guid, as the next poll of public show f
 // would save it: its feed.json address may serve the next episode by now. An
 // episode the feed no longer lists keeps the address it had while no other one
-// took it. A feed that does not answer fails the job, to be tried again, as
-// another episode's audio would be this one's for good; one that is gone (a
-// 404, no longer a feed), or silent for a day (feedSilent), leaves e as it is.
+// took it. One listed where feed.json has a later one (podcast.MovedBack) waits
+// for the next poll to say which of the two feeds is the newer. A feed that does
+// not answer fails the job, to be tried again, as another episode's audio would
+// be this one's for good; one that is gone (a 404, no longer a feed), or silent
+// for a day (feedSilent), leaves e as it is.
 func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
 	items, err := s.askFeed(ctx, lib, f)
 	if err != nil {
@@ -138,6 +140,9 @@ func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e pod
 		return e, nil
 	}
 	if item, ok := podcast.ItemOf(f, items, e.ID); ok {
+		if podcast.MovedBack(f, &e, &item) {
+			return podcast.Episode{}, fail("identity_changed", "The feed read has the episode at an address the saved feed gives to another one.")
+		}
 		return item, nil
 	}
 	next := *f

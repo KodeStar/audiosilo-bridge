@@ -392,3 +392,39 @@ func TestAddressReused(t *testing.T) {
 		}
 	}
 }
+
+// An address goes from an episode to a later one, so a feed that has an episode
+// where feed.json has a later one may be an earlier copy than the saved one. One
+// that has it where an earlier one was, or at an address of its own, is newer.
+func TestMovedBack(t *testing.T) {
+	t.Parallel()
+	const day1, day2, day3 = "2026-10-01T06:00:00Z", "2026-10-02T06:00:00Z", "2026-10-03T06:00:00Z"
+	const slot = "https://e.example.com/slot2.mp3"
+	for _, c := range []struct {
+		name      string
+		guid      string // the other one's
+		date      string // the other one's, at slot
+		saved, to string // the episode's address in feed.json, and in the feed read
+		gone      bool   // the other one left the feed
+		want      bool
+	}{
+		{"a later one there", "", day3, latestURL, slot, false, true},
+		{"a later one with a guid there", "three", day3, latestURL, slot + "?token=2", false, true},
+		{"one of its date there", "", day2, latestURL, slot, false, true},
+		{"one with no date there", "", "", latestURL, slot, false, true},
+		{"an earlier one there", "", day1, latestURL, slot, false, false},
+		{"a later one that left", "", day3, latestURL, slot, true, false},
+		{"an address of its own", "", day3, latestURL, archiveURL(2), false, false},
+		{"there already", "three", day3, slot, slot, false, false},
+	} {
+		e, other := listedItem("", "Day 2", day2, c.saved), listedItem(c.guid, "Other", c.date, slot)
+		e.ID, other.ID = "e", "other"
+		if c.gone {
+			other.RemovedAt = day3
+		}
+		item := listedItem("", "Day 2", day2, c.to)
+		if got := MovedBack(&Feed{Episodes: []Episode{e, other}}, &e, &item); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}

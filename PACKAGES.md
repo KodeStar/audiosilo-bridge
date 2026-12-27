@@ -3255,7 +3255,11 @@ internal/
             identity_changed). An
             episode with no guid is downloaded from the item a poll would save as
             it (ItemOf), never by its id's address nor by feed.json's: the feed is
-            asked again first, a public one through podcastjob's askFeed.
+            asked again first, a public one through podcastjob's askFeed. An
+            address goes from an episode to a later one, so a feed that has it
+            where feed.json has a later one, or one of no known date, may be an
+            earlier copy (a cache's): nothing is downloaded before the next poll
+            (MovedBack, identity_changed).
             TestMergeHoldsForFeedsThatChangeAtRandom checks the whole,
             TestMergeKnowsTheAudioOfAReusedAddressAtRandom the items with no guid,
             against the audio each episode is.
