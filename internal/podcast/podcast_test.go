@@ -274,7 +274,7 @@ func TestMergeTellsEpisodesSharingAnEnclosurePathApart(t *testing.T) {
 		{"a new guid", ep("a", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "First", day1, two)} }, 0, true},
 		{"a new guid and title at its address", ep("a", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "The first", day1, one)} }, 0, true},
 		{"another episode of its date in its place", ep("a", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "Second", day1, two)} }, 1, false},
-		{"no guids", ep("", "First", day1, one), func(Episode) []Episode { return []Episode{ep("", "The first", day2, two)} }, 0, true},
+		{"no guids", ep("", "First", day1, one), func(Episode) []Episode { return []Episode{ep("", "The first", day2, two)} }, 1, false},
 		{"a guid at last", ep("", "First", day1, one), func(Episode) []Episode { return []Episode{ep("b", "The first", day2, two)} }, 0, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

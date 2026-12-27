@@ -3207,27 +3207,46 @@ internal/
             produces plain text, keeping what only looks like a tag (a name that
             is no HTML element, "Vec<T>", or a tag left open at the end, "x<y").
             itunes:duration is S, M:S or H:M:S, a fraction of its seconds dropped.
-            Merge: every item first claims the kept episode of its own identity
-            or id, then the items left try the weak matches (enclosure, title and
-            date), so a weak match never takes an episode whose own item is still
-            listed. An enclosure's path does not make two items one episode when
-            both name a guid and the guids differ (sameListing, bridge#153:
-            "/play.mp3?id=1" and "?id=2", a "latest.mp3" replaced each day). At
-            one address the title or the date must agree too; when the query
-            differs both must (a missing date says nothing; the date alone never
-            says one episode). The surest match goes first over the whole feed
-            (Merge's match loop lists the order), so episodes of one date never
-            swap ids and files when every guid changes. A fetch refuses an episode
-            gone from the feed whose very address a listed one has
-            (enclosure_missing: it serves that one's audio now), but for a whole
-            download kept from before, which needs no GET. Items with no guid
-            keep the older rule: their id IS the enclosure's path, so telling
-            them apart would change ids that listeners' places hang on. A new
-            item with a guid is never such an item's alias for the missing guid
-            alone: the title or the date must say so, as between two guids.
-            Nor is any item one of an episode that moved from that address: with
-            no guid it gets an id of its own (EpisodeID's address is taken).
-            TestMergeHoldsForFeedsThatChangeAtRandom checks the whole.
+            Merge (match): every item first claims the kept episode of its own
+            guid or id, then the items left try the weak matches (enclosure,
+            title and date), so a weak match never takes an episode whose own
+            item is still listed. An enclosure's path does not make two items one
+            episode when both name a guid and the guids differ (sameListing,
+            bridge#153: "/play.mp3?id=1" and "?id=2", a "latest.mp3" replaced
+            each day). At one address the title or the date must agree too; when
+            the query differs both must (a missing date says nothing; the date
+            alone never says one episode). The surest match goes first over the
+            whole feed (match's loop lists the order), so episodes of one date
+            never swap ids and files when every guid changes.
+            Items with no guid (bridge#221): an address is no identity, so they
+            go through the same order, and one at a kept episode's address
+            (EnclosureBase, neither with a guid) is another episode when both
+            have a date and the title AND the date differ. One of them the same,
+            or a date missing, is still that episode (a corrected title, a moved
+            date): a feed that keeps one title for every episode, one address
+            and only the newest item still reads as one episode. The first
+            episode of an address has EpisodeID's id, each later one a numbered
+            id of its own (numberedID), so ids kept from before never change and
+            the ids tell who came to an address in which order (numbered,
+            addressAt). Only the last to have the address (its holder) goes on
+            under an item there on less than its title and date together. Two
+            such items at one address in ONE feed stay one, the first. A private
+            feed.json keeps no address, so there the numbered ids alone say which
+            episodes were at an item's; titles are compared as redacted.
+            A new item with a guid is never a guidless item's alias for the
+            missing guid alone: the title or the date must say so, as between two
+            guids; nor is a guidless one an alias of an item with a guid once an
+            episode with none was at the address. Nor is any item one of an
+            episode that moved from that address.
+            A fetch refuses an episode gone from the feed whose very address a
+            listed one has, or, with no guid, whose address a later one had since
+            (AddressReused, listed or not): enclosure_missing, as it serves that
+            one's audio now, but for a whole download kept from before, which
+            needs no GET. A private episode with no guid is downloaded from the
+            item a poll would save as it (ItemOf), never by its id's address.
+            TestMergeHoldsForFeedsThatChangeAtRandom checks the whole,
+            TestMergeKnowsTheAudioOfAReusedAddressAtRandom the items with no guid,
+            against the audio each episode is.
             EnclosureBase drops the query only when the path names an audio file
             (a download link's query tells episodes apart). Over the
             20,000-episode cap the removed, never-fetched episodes gone longest

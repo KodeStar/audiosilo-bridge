@@ -1,0 +1,275 @@
+package podcast
+
+import (
+	"encoding/json"
+	"fmt"
+	"slices"
+	"testing"
+	"time"
+)
+
+const (
+	latestURL = "https://e.example.com/latest.mp3"
+	tokenURL  = "https://e.example.com/latest.mp3?token="
+	getURL    = "https://e.example.com/get?show=1"
+)
+
+func archiveURL(n int) string { return fmt.Sprintf("https://e.example.com/arch/%d.mp3", n) }
+
+// day is an item with no guid, and the audio its episode is.
+type day struct{ audio, title, date, url string }
+
+// reusedShow is a show followed poll by poll, each new episode downloaded at
+// once: an episode's Fetch says which audio its file has.
+type reusedShow struct {
+	f     *Feed
+	now   time.Time
+	first map[string]Episode // each audio's episode as it was first saved
+}
+
+func newReusedShow(private bool) *reusedShow {
+	return &reusedShow{&Feed{Private: private, Episodes: []Episode{}}, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), map[string]Episode{}}
+}
+
+// poll merges a feed of items and reports what is wrong ("" for nothing): every
+// item is the episode of its own audio, with the id, path, first-seen time and
+// file it had from the start.
+func (s *reusedShow) poll(items []day) string {
+	s.now = s.now.Add(time.Hour)
+	p := &Parsed{}
+	for _, d := range items {
+		p.Episodes = append(p.Episodes, listedItem("", d.title, d.date, d.url))
+	}
+	if _, err := Merge(s.f, p, "Show", s.now); err != nil {
+		return err.Error()
+	}
+	for _, d := range items {
+		if s.f.Private {
+			d.title, d.url = RedactText(d.title), "" // as feed.json has them
+		}
+		n := slices.IndexFunc(s.f.Episodes, func(e Episode) bool {
+			return e.RemovedAt == "" && e.Title == d.title && e.Published == d.date
+		})
+		if n < 0 {
+			return fmt.Sprintf("%q is not in the show", d.audio)
+		}
+		e := &s.f.Episodes[n]
+		if _, seen := s.first[d.audio]; !seen {
+			if e.Fetch != nil {
+				return fmt.Sprintf("%q has the file of %q", d.audio, e.Fetch.SHA256)
+			}
+			e.Fetch = &Fetch{Generation: 1, SHA256: d.audio}
+			s.first[d.audio] = *e
+		}
+		if was := s.first[d.audio]; e.ID != was.ID || e.Path != was.Path || e.FirstSeen != was.FirstSeen || e.Fetch != was.Fetch {
+			return fmt.Sprintf("%q changed its id, path, first-seen time or file: %+v, was %+v", d.audio, *e, was)
+		}
+		if e.Enclosure.URL != d.url {
+			return fmt.Sprintf("%q is at %q, want %q", d.audio, e.Enclosure.URL, d.url)
+		}
+	}
+	ids, paths := map[string]bool{}, map[string]bool{}
+	for _, e := range s.f.Episodes {
+		ids[e.ID], paths[e.Path] = true, true
+	}
+	if len(s.f.Episodes) != len(s.first) || len(ids) != len(s.first) || len(paths) != len(s.first) {
+		return fmt.Sprintf("%d episodes with %d ids and %d paths, want %d of each", len(s.f.Episodes), len(ids), len(paths), len(s.first))
+	}
+	s.f.ScrubPrivate() // as the write of feed.json does once more
+	return ""
+}
+
+// In a feed with no guids that puts each new episode at one address, every
+// episode has its own id and file, whether the feed lists the earlier ones (at
+// an address of their own) or not, whatever its order, at every later poll, and
+// for a private feed, whose feed.json keeps no address. A corrected title or a
+// moved date alone, or a date that is missing, still says the same episode.
+func TestMergeTellsEpisodesOfAReusedAddressApart(t *testing.T) {
+	t.Parallel()
+	one := day{"1", "Day 1", "2026-10-01T06:00:00Z", latestURL}
+	two := day{"2", "Day 2", "2026-10-02T06:00:00Z", latestURL}
+	three := day{"3", "Day 3", "2026-10-03T06:00:00Z", latestURL}
+	with := func(d day, change func(*day)) day { change(&d); return d }
+	at := func(d day, n int) day { d.url = archiveURL(n); return d }
+	titled := func(d day, title string) day { d.title = title; return d }
+	dated := func(d day, date string) day { d.date = date; return d }
+	for _, c := range []struct {
+		name  string
+		polls [][]day
+	}{
+		{"moved to an archive", [][]day{{one}, {two, at(one, 1)}, {three, at(two, 2), at(one, 1)}}},
+		{"only the newest listed", [][]day{{one}, {two}, {three}}},
+		{"listed later at the archive", [][]day{{one}, {two}, {three, at(two, 2), at(one, 1)}}},
+		{"the earlier feed once more", [][]day{{one}, {two}, {one}, {two}, {three}}},
+		{"another query each time", [][]day{{with(one, func(d *day) { d.url = tokenURL + "1" })}, {with(two, func(d *day) { d.url = tokenURL + "2" })}, {with(three, func(d *day) { d.url = tokenURL + "3" })}}},
+		{"an address that names no file", [][]day{{with(one, func(d *day) { d.url = getURL })}, {with(two, func(d *day) { d.url = getURL })}}},
+		{"swapped addresses", [][]day{{at(one, 1), at(two, 2)}, {at(one, 2), at(two, 1)}}},
+		{"one title, the last one archived", [][]day{{titled(one, "News")}, {titled(two, "News"), at(titled(one, "News"), 1)}}},
+		{"the title of an episode two before", [][]day{{titled(one, "News")}, {two}, {titled(three, "News")}}},
+		{"the date of an episode two before", [][]day{{one}, {two}, {dated(three, one.date)}}},
+		{"that title once the last one moved", [][]day{{titled(one, "News")}, {two}, {titled(three, "News"), at(two, 2)}}},
+		{"a corrected title", [][]day{{one}, {titled(one, "Day one")}}},
+		{"a corrected title after another", [][]day{{one}, {two}, {titled(two, "Day two")}, {three}}},
+		{"a moved date", [][]day{{one}, {dated(one, "2026-10-01T09:00:00Z")}}},
+		{"a moved date after another", [][]day{{one}, {two}, {dated(two, "2026-10-02T09:00:00Z")}, {three}}},
+		{"another title, no date before", [][]day{{dated(one, "")}, {titled(one, "Day one")}}},
+		{"another title, no date now", [][]day{{one}, {dated(titled(one, "Day one"), "")}}},
+		{"another title, no date now, after another", [][]day{{one}, {two}, {dated(titled(two, "Day two"), "")}}},
+		{"another title, never a date", [][]day{{dated(one, "")}, {dated(titled(one, "Day one"), "")}}},
+		{"an address in the title", [][]day{{titled(one, "At https://e.example.com/a?b=1")}, {titled(dated(one, "2026-10-01T09:00:00Z"), "At https://e.example.com/a?b=1")}}},
+	} {
+		for _, private := range []bool{false, true} {
+			for _, reversed := range []bool{false, true} {
+				s := newReusedShow(private)
+				for n, items := range c.polls {
+					if reversed {
+						items = slices.Clone(items)
+						slices.Reverse(items)
+					}
+					for range 2 { // the second changes nothing
+						if wrong := s.poll(items); wrong != "" {
+							t.Fatalf("%s, private %v, reversed %v, poll %d: %s", c.name, private, reversed, n, wrong)
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// A feed.json an earlier Bridge wrote says enough: the feed as that Bridge read
+// it last changes nothing, and the next day's is the one new episode. It gave
+// the next day of a moved episode an id of its own already, and gave its one
+// episode to each day in turn otherwise.
+func TestMergeTakesAReusedAddressOverFromAnEarlierBridge(t *testing.T) {
+	t.Parallel()
+	const day1, day2, day3 = "2026-10-01T06:00:00Z", "2026-10-02T06:00:00Z", "2026-10-03T06:00:00Z"
+	const first, second, third, archived = "011e4191b32d08f0", "c40efe53156bcde8", "974e527e2aafe81a", "9a8b511e01524c0a"
+	now := time.Date(2026, 10, 3, 7, 0, 0, 0, time.UTC)
+	kept := func(id, title, date, url string) Episode {
+		e := listedItem("", title, date, url)
+		e.ID, e.Path, e.FirstSeen = id, "Show/"+date[:10]+"-"+id[:10]+".mp3", date
+		e.Fetch = &Fetch{Generation: 1, SHA256: id}
+		return e
+	}
+	next := listedItem("", "Day 3", day3, latestURL)
+	for _, c := range []struct {
+		name string
+		kept []Episode
+		id   string // the next day's
+	}{
+		{"one episode", []Episode{kept(first, "Day 1", day1, latestURL)}, second},
+		{"its episode given to day 2, day 1 new", []Episode{kept(first, "Day 2", day2, latestURL), kept(archived, "Day 1", day1, archiveURL(1))}, second},
+		{"day 1 moved before day 2 came", []Episode{kept(second, "Day 2", day2, latestURL), kept(first, "Day 1", day1, archiveURL(1))}, third},
+	} {
+		for _, private := range []bool{false, true} {
+			f := &Feed{Private: private, Episodes: slices.Clone(c.kept)}
+			var items []Episode
+			for _, e := range c.kept {
+				items = append(items, listedItem("", e.Title, e.Published, e.Enclosure.URL))
+			}
+			f.ScrubPrivate()
+			was, _ := json.Marshal(f)
+			if added, err := Merge(f, &Parsed{Episodes: items}, "Show", now); err != nil || added != 0 {
+				t.Fatalf("%s, private %v: %d added: %v", c.name, private, added, err)
+			}
+			if is, _ := json.Marshal(f); string(is) != string(was) {
+				t.Fatalf("%s, private %v: the same feed changed the show: %s, was %s", c.name, private, is, was)
+			}
+			// The newest one goes on at an archive address, or leaves the feed.
+			for _, listed := range []bool{true, false} {
+				f := &Feed{Private: private, Episodes: slices.Clone(f.Episodes)}
+				feed := []Episode{next}
+				if listed {
+					moved := items[0]
+					moved.Enclosure.URL = archiveURL(2)
+					feed = append(append(feed, moved), items[1:]...)
+				}
+				if added, err := Merge(f, &Parsed{Episodes: feed}, "Show", now); err != nil || added != 1 || len(f.Episodes) != len(c.kept)+1 {
+					t.Fatalf("%s, private %v: the next day: %d added: %v", c.name, private, added, err)
+				}
+				for _, e := range f.Episodes {
+					n := slices.IndexFunc(c.kept, func(k Episode) bool { return k.ID == e.ID })
+					if n < 0 {
+						if e.ID != c.id || e.Title != "Day 3" || e.Fetch != nil {
+							t.Fatalf("%s, private %v: the next day's episode: %+v, want id %s", c.name, private, e, c.id)
+						}
+					} else if k := c.kept[n]; e.Title != k.Title || e.Path != k.Path || e.FirstSeen != k.FirstSeen || e.Fetch != k.Fetch || (e.RemovedAt == "") != listed {
+						t.Fatalf("%s, private %v: a kept episode changed: %+v, was %+v", c.name, private, e, k)
+					}
+				}
+			}
+		}
+	}
+}
+
+// An episode with a guid at the same address does not take the next one with
+// none for itself: not as an alias while it is listed, nor to go on as it (its
+// file) once it is gone.
+func TestMergeKeepsTheNextEpisodeFromOneWithAGuidBesideIt(t *testing.T) {
+	t.Parallel()
+	const day1, day2 = "2026-10-01T06:00:00Z", "2026-10-02T06:00:00Z"
+	bonus := listedItem("bonus", "Bonus", "2026-09-01T06:00:00Z", latestURL)
+	for _, listed := range []bool{true, false} {
+		f := &Feed{Episodes: []Episode{}}
+		for n, items := range [][]Episode{{listedItem("", "Day 1", day1, latestURL), bonus}, {listedItem("", "Day 2", day2, latestURL), bonus}} {
+			if n == 1 && !listed {
+				items = items[:1]
+			}
+			for poll, want := range []int{2 - n, 0} {
+				if added, err := Merge(f, &Parsed{Episodes: items}, "Show", time.Date(2026, 10, 3, n, poll, 0, 0, time.UTC)); err != nil || added != want {
+					t.Fatalf("listed %v, day %d, poll %d: %d added, want %d: %v", listed, n+1, poll, added, want, err)
+				}
+			}
+		}
+		var titles []string
+		for _, e := range f.Episodes {
+			titles = append(titles, e.Title)
+			if e.Title == "Bonus" && (e.GUID != "bonus" || (e.RemovedAt == "") != listed) {
+				t.Fatalf("listed %v: the one with a guid changed: %+v", listed, e)
+			}
+		}
+		if !slices.Equal(titles, []string{"Day 2", "Day 1", "Bonus"}) {
+			t.Fatalf("listed %v: %q", listed, titles)
+		}
+	}
+}
+
+// What an address serves is no more the audio of an episode with no guid that
+// left the feed once a later one had it, listed or not, whatever its query, and
+// also when that one moved on. The last to have it may still be served there.
+func TestAddressReused(t *testing.T) {
+	t.Parallel()
+	one := day{"1", "Day 1", "2026-10-01T06:00:00Z", tokenURL + "1"}
+	two := day{"2", "Day 2", "2026-10-02T06:00:00Z", tokenURL + "2"}
+	moved := two
+	moved.url = archiveURL(2)
+	for _, c := range []struct {
+		name  string
+		polls [][]day
+		want  []string // the episodes whose address is another's
+	}{
+		{"listed", [][]day{{one}, {two}}, []string{"1"}},
+		{"both gone", [][]day{{one}, {two}, nil}, []string{"1"}},
+		{"moved on", [][]day{{one}, {two}, {moved}}, []string{"1"}},
+		{"moved on and gone", [][]day{{one}, {two}, {moved}, nil}, []string{"1"}},
+		{"alone", [][]day{{one}, nil}, nil},
+		{"never left", [][]day{{one}}, nil},
+	} {
+		s := newReusedShow(false)
+		for _, items := range c.polls {
+			if wrong := s.poll(items); wrong != "" {
+				t.Fatal(c.name, wrong)
+			}
+		}
+		var got []string
+		for i := range s.f.Episodes {
+			if e := &s.f.Episodes[i]; AddressReused(s.f, e) {
+				got = append(got, e.Fetch.SHA256)
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Fatalf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}
