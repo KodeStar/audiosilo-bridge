@@ -2186,3 +2186,54 @@ func barShow(t *testing.T, h *harness) (string, func()) {
 		}
 	}
 }
+
+// An episode gone from the feed whose address another one has now (a
+// "latest.mp3" replaced each day) is never downloaded: the address serves the
+// other one's audio. The one the feed lists, and one gone from an address of its
+// own, are.
+func TestAnEpisodeWhoseAddressServesAnotherIsNotDownloaded(t *testing.T) {
+	requireProbe(t)
+	for _, c := range []struct {
+		name          string
+		removed, same bool
+		code          string
+	}{
+		{"replaced", true, true, "enclosure_missing"},
+		{"listed", false, true, ""},
+		{"an address of its own", true, false, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, job := audioHarness(t)
+			audio := data(t, "chap-v24-reverse.mp3")
+			setAudio(h, func(w http.ResponseWriter, _ *http.Request) { w.Write(audio) })
+			root, err := os.OpenRoot(h.mount)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			f := h.read("Fixture Show")
+			today := podcast.Episode{ID: "00000000000000aa", GUID: "today", Path: "Fixture Show/today.mp3", Title: "Today", EpisodeType: "full", Enclosure: f.Episodes[0].Enclosure, Transcripts: []podcast.Transcript{}, FirstSeen: "2026-10-21T08:00:00Z"}
+			if !c.same {
+				today.Enclosure.URL += "?another"
+			}
+			if c.removed {
+				f.Episodes[0].RemovedAt = "2026-10-21T08:00:00Z"
+			}
+			f.Episodes = append(f.Episodes, today)
+			if _, err := podcast.Write(root, "Fixture Show", f, h.handler.s.o.Now()); err != nil {
+				t.Fatal(err)
+			}
+			_, err = h.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
+			if c.code == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if got := code(t, err); got != c.code {
+				t.Fatalf("%q, want %q: %v", got, c.code, err)
+			}
+			if _, err := root.Lstat(*job.Path); (err == nil) != (c.code == "") {
+				t.Fatal("the episode's file:", err)
+			}
+		})
+	}
+}

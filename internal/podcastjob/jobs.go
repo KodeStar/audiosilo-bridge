@@ -91,6 +91,10 @@ type shared struct {
 	// this start: a poll asks for a rescan of any other, so an index update a
 	// failed job left owed is not lost when the feed stays the same.
 	indexed map[string]bool
+	// merges counts, per show (its id), the feeds persist saved since this
+	// start: a poll, which fetches without the show's lock, never saves its
+	// answer over one a follow saved meanwhile.
+	merges map[string]int
 	// swept is when SweepPartials last started a whole-library sweep.
 	swept time.Time
 	// recMu guards migrated, the pairings whose records an older Bridge
@@ -101,6 +105,17 @@ type shared struct {
 	// whose show no other folder held (lockShow): the next jobs there fail
 	// without searching the whole library again.
 	unfound map[string]time.Time
+	// owners is, per library folder, the show each show folder's feed.json
+	// named when relocate last searched there in vain. An inner map never
+	// changes once set.
+	owners map[string]map[string]owner
+}
+
+// owner is a feed.json as it was right before it was read, and the show it
+// names.
+type owner struct {
+	file os.FileInfo
+	show string
 }
 
 // forJob is the service as job's run sees it: its show rows, artwork, locks
@@ -210,7 +225,7 @@ func New(o Options) *Subscribe {
 	if o.WriteProbe == nil {
 		o.WriteProbe = mapping.ProbeWritable
 	}
-	return &Subscribe{s: &service{o: o, shared: &shared{locks: map[string]*lock{}, indexed: map[string]bool{}, migrated: map[string]bool{}, unfound: map[string]time.Time{}}}}
+	return &Subscribe{s: &service{o: o, shared: &shared{locks: map[string]*lock{}, indexed: map[string]bool{}, merges: map[string]int{}, migrated: map[string]bool{}, unfound: map[string]time.Time{}, owners: map[string]map[string]owner{}}}}
 }
 func (h *Subscribe) PollJob() *Poll { return &Poll{s: h.s} }
 func (h *Subscribe) Kind() string   { return SubscribeKind }
@@ -315,11 +330,15 @@ func (h *Poll) Run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	return outcome((&Poll{s: h.s.forJob(job)}).run(parent, job, rep))
 }
 
-// ceiling bounds a subscribe's or a poll's work, which starts once it holds its
-// lock: a wait never leaves the feed's own fetch short of time. The wait for
-// the library's mapping check is bounded by one more ceiling, which a poll's
-// wait for its show shares (a subscribe's for its library waits on that
-// follow's own ceiling). A retain's covers its whole run.
+// ceiling bounds a subscribe's or a poll's work before and after its feed's
+// fetch, which has a bound of its own (netguard.PatientLimit: a slow feed that
+// keeps moving), so a slow feed never leaves its save short of time: a
+// subscribe's starts once it holds its lock and again once it has the feed, a
+// poll's once it has the feed and its show's lock again (that wait has a
+// ceiling of its own). The wait for the library's mapping check is bounded by
+// one more ceiling, which a poll's first wait for its show shares (a
+// subscribe's for its library waits on that follow's own ceiling). No job holds
+// a show's lock while it fetches a feed. A retain's covers its whole run.
 const ceiling = 3 * time.Minute
 
 func (s *service) acquire(ctx context.Context, key string) (func(), error) {
@@ -617,8 +636,8 @@ func (h *Subscribe) run(parent context.Context, job jobs.Job, rep *jobs.Reporter
 		return nil, err
 	}
 	// A follow queued behind another one into the same library waits its turn
-	// (that one is bounded by its own ceiling), then gets a whole ceiling: the
-	// wait never times it out unfetched.
+	// (that one is bounded by its own ceilings and its feed's), then gets a
+	// whole ceiling: the wait never times it out unfetched.
 	unlock, err := s.acquire(parent, s.o.ServerID()+"|"+lib.Root)
 	if err != nil {
 		return nil, err
@@ -669,13 +688,16 @@ func (h *Subscribe) run(parent context.Context, job jobs.Job, rep *jobs.Reporter
 		}
 	}
 	rep.Progress(jobs.Progress{Step: "fetching", Code: jobs.SayFetchingFeed})
-	resp, err := s.o.Fetcher.Fetch(ctx, netguard.Request{URL: feedURL, MaxBytes: s.o.MaxFeedBytes})
+	resp, err := s.o.Fetcher.Fetch(parent, netguard.Request{URL: feedURL, MaxBytes: s.o.MaxFeedBytes, Patient: true})
 	if err != nil {
 		return nil, err
 	}
 	if resp.Status != 200 {
 		return nil, fail("not_a_feed", "The feed returned no podcast data.")
 	}
+	cancel()
+	ctx, cancel = context.WithTimeout(parent, ceiling) // the save's own
+	defer cancel()
 	rep.Progress(jobs.Progress{Step: "parsing", Code: jobs.SayReadingFeed})
 	parse := podcast.Parse
 	if !created {
@@ -800,9 +822,11 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	if err != nil {
 		return nil, err
 	}
-	defer unlock()
-	ctx, cancel := context.WithTimeout(parent, ceiling)
-	defer cancel()
+	// The feed is fetched without the show's lock: it may take minutes
+	// (netguard.PatientLimit), longer than a download waiting to be published,
+	// a retention check or a follow of the show has left.
+	merges := s.mergesOf(lib.ID, f.ShowID)
+	unlock()
 	feedURL, err := s.feedURL(f.FeedURL, f.Private, secrets.PodcastFeedName(f.ShowID), "The saved feed URL is invalid.")
 	if err != nil {
 		return nil, err
@@ -811,10 +835,37 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		return nil, fail("identity_changed", "The podcast show identity changed.")
 	}
 	rep.Progress(jobs.Progress{Step: "fetching", Code: jobs.SayCheckingFeed})
-	resp, err := s.o.Fetcher.Fetch(ctx, netguard.Request{URL: feedURL, ETag: params.ETag, LastModified: params.LastModified, MaxBytes: s.o.MaxFeedBytes})
+	resp, err := s.o.Fetcher.Fetch(parent, netguard.Request{URL: feedURL, ETag: params.ETag, LastModified: params.LastModified, MaxBytes: s.o.MaxFeedBytes, Patient: true})
 	if err != nil {
 		return nil, err
 	}
+	// Asked once: a download published after this look has the server index the
+	// show itself, and this check then neither locks nor rescans it.
+	idle := resp.Status == 304 && s.isIndexed(lib.ID, show)
+	if !idle {
+		// The show as it is now, where it is now: what a download or a
+		// retention check saved in it meanwhile is never written over.
+		asked := f.FeedURLSHA256
+		again, stop := context.WithTimeout(parent, ceiling)
+		show, f, unlock, err = s.lockShowToWrite(again, root, lib, mount, show, f.ShowID, nil)
+		stop()
+		if err != nil {
+			return nil, err
+		}
+		defer unlock()
+		if f.FeedURLSHA256 != asked {
+			// A follow moved the feed to another address meanwhile and saved
+			// it: this answer, the old address's, would move it back.
+			return nil, fail("bridge_lost", "The feed's address changed while it was checked. Check the feed again.")
+		}
+		if resp.Status != 304 && s.mergesOf(lib.ID, f.ShowID) != merges {
+			// A follow saved its own, later answer meanwhile: this one may be
+			// older, and would mark that one's new episodes gone.
+			return nil, fail("bridge_lost", "The show was saved again while its feed was checked. Check the feed again.")
+		}
+	}
+	ctx, cancel := context.WithTimeout(parent, ceiling) // the save's own
+	defer cancel()
 	changed, moved := false, false
 	added, skipped := 0, 0
 	if resp.Status != 304 {
@@ -838,7 +889,7 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 			return nil, err
 		}
 	}
-	if !s.isIndexed(lib.ID, show) {
+	if !idle && !s.isIndexed(lib.ID, show) {
 		rep.Progress(jobs.Progress{Step: "indexing", Code: jobs.SayIndexingShow})
 		if err := s.rescan(ctx, lib.ID, show, true); err != nil {
 			return nil, err
@@ -921,6 +972,7 @@ func (s *service) persist(ctx context.Context, root *os.Root, lib link.Library, 
 	}
 	if changed {
 		s.setIndexed(lib.ID, show, false) // before anything else can fail
+		s.countMerge(lib.ID, f.ShowID)
 	}
 	if err := s.save(ctx, lib, show, f, feedURL); err != nil {
 		return 0, false, err
@@ -969,6 +1021,19 @@ func (s *service) setIndexed(id int64, show string, indexed bool) {
 		delete(s.indexed, s.indexKey(id, show))
 	}
 }
+
+// mergesOf is how many feeds persist has saved for the show (merges), read and
+// counted (countMerge) under the show's lock.
+func (s *service) mergesOf(id int64, showID string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.merges[s.indexKey(id, showID)]
+}
+func (s *service) countMerge(id int64, showID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.merges[s.indexKey(id, showID)]++
+}
 func (s *service) indexKey(id int64, show string) string {
 	return s.o.ServerID() + "|" + strconv.FormatInt(id, 10) + "|" + show
 }
@@ -1010,7 +1075,7 @@ func (s *service) cache(ctx context.Context, root *os.Root, lib link.Library, en
 		if !e.IsDir() || !podcast.ValidShow(e.Name()) {
 			continue
 		}
-		f, _, err := podcast.ReadMoved(root, e.Name())
+		f, _, err := readMoved(root, e.Name())
 		if err != nil {
 			continue
 		}
@@ -1055,8 +1120,7 @@ func (s *service) find(root *os.Root, entries []os.DirEntry, rows []store.Podcas
 		if !podcast.ValidShow(name) {
 			return "", nil
 		}
-		f, from, err := podcast.ReadMoved(root, name)
-		warnHeld(name, from, err)
+		f, from, err := readMoved(root, name)
 		if err == nil && from != "" {
 			renamed = append(renamed, from)
 		}
@@ -1074,18 +1138,28 @@ func (s *service) find(root *os.Root, entries []os.DirEntry, rows []store.Podcas
 		}
 		return "", nil, nil, missing
 	}
-	tried := map[string]bool{}
+	var read []string
+	// tried reports whether name's folder was read above, also under another
+	// spelling: a row may spell a folder in another normal form than the
+	// listing does (SameFolder, never by the name alone: on a filesystem that
+	// keeps names as given those are two folders).
+	tried := func(name string) bool {
+		return slices.ContainsFunc(read, func(at string) bool { return podcast.SameFolder(root, at, name) })
+	}
 	for _, r := range rows {
 		if r.FeedURLSHA256 == hash || p.ShowID != "" && r.ShowID == p.ShowID {
 			at, _ := podcast.RealName(root, r.ShowPath) // spelt as on disk, as entries are
-			tried[at] = true
+			if tried(at) {
+				continue
+			}
+			read = append(read, at)
 			if show, f := match(at); f != nil {
 				return show, f, nil, nil
 			}
 		}
 	}
 	for _, e := range entries {
-		if e.IsDir() && !tried[e.Name()] {
+		if e.IsDir() && !tried(e.Name()) {
 			if show, f := match(e.Name()); f != nil {
 				return show, f, nil, nil
 			}
@@ -1214,7 +1288,8 @@ func (s *service) lockShowToWrite(ctx context.Context, root *os.Root, lib link.L
 // unfoundFor is how long a show folder that could not be read, its show held
 // by no other folder, fails its jobs without a search of the library: a
 // feed.json the Bridge cannot read would otherwise cost every job of the
-// show (a fetch per episode) a read of every show's feed.json.
+// show (a fetch per episode) a listing of the library and a look at every
+// show's feed.json (a read of those new or changed since: owners).
 const unfoundFor = time.Minute
 
 // wasUnfound reports whether lockShow searched the library for show id within
@@ -1249,12 +1324,26 @@ func (s *service) unfoundKey(lib int64, show, id string) string {
 // spells in another normal form than show is read under that spelling
 // (lockShow relocates to it).
 func holds(root *os.Root, show, id string) string {
-	f, from, err := podcast.ReadMoved(root, show)
-	warnHeld(show, from, err)
+	f, _, err := readMoved(root, show)
 	if err != nil || f.ShowID != id {
 		return ""
 	}
 	return podcast.FeedFolder(root, f, show)
+}
+
+// readFolderHook, when a test sets it, is called once per show folder
+// readMoved reads.
+var readFolderHook func(show string)
+
+// readMoved is podcast.ReadMoved, a refusal because of the old folder's files
+// logged (warnHeld).
+func readMoved(root *os.Root, show string) (*podcast.Feed, string, error) {
+	if readFolderHook != nil {
+		readFolderHook(show)
+	}
+	f, from, err := podcast.ReadMoved(root, show)
+	warnHeld(show, from, err)
+	return f, from, err
 }
 
 // warnHeld logs a show folder podcast.ReadMoved refused because held, the
@@ -1276,6 +1365,14 @@ var searchHook func()
 // holds another show or cannot be read: one renamed by hand. The folder its
 // cache row names is read first, every show folder only when that one does
 // not hold it. "" when none does.
+//
+// A show folder deleted by hand is searched for at every poll of its show, so
+// a search remembers which show each feed.json named (owners) and the next one
+// reads only the files that are new or changed since (podcast.SameStat: the
+// same file, size and time under the same folder name). A folder renamed or
+// moved in by hand since is under a new name or holds another file, and is
+// read. Only a file that read as another show's is passed over: one that could
+// not be read, or was refused, is read again every time.
 func (s *service) relocate(ctx context.Context, root *os.Root, lib link.Library, id string) string {
 	tried := ""
 	if row, ok, err := s.o.DB.PodcastShowByID(ctx, s.o.ServerID(), id); err == nil && ok && row.LibraryID == lib.ID {
@@ -1294,14 +1391,35 @@ func (s *service) relocate(ctx context.Context, root *os.Root, lib link.Library,
 	if err != nil {
 		return ""
 	}
+	s.mu.Lock()
+	known := s.owners[root.Name()]
+	s.mu.Unlock()
+	now := map[string]owner{}
 	for _, e := range entries {
-		if !e.IsDir() || !podcast.ValidShow(e.Name()) || e.Name() == tried {
+		name := e.Name()
+		if !e.IsDir() || !podcast.ValidShow(name) || podcast.SameFolder(root, tried, name) {
 			continue
 		}
-		if held := holds(root, e.Name(), id); held != "" {
-			return held // as its feed spells it, which a normalising filesystem may list otherwise
+		st, err := root.Lstat(name + "/feed.json") // before the read: a file replaced meanwhile differs from it
+		if err != nil {
+			continue
 		}
+		if o, ok := known[name]; ok && o.show != id && podcast.SameStat(o.file, st) {
+			now[name] = o
+			continue
+		}
+		f, _, err := readMoved(root, name)
+		if err != nil {
+			continue
+		}
+		if f.ShowID == id {
+			return podcast.FeedFolder(root, f, name) // as its feed spells it, which a normalising filesystem may list otherwise
+		}
+		now[name] = owner{st, f.ShowID}
 	}
+	s.mu.Lock()
+	s.owners[root.Name()] = now
+	s.mu.Unlock()
 	return ""
 }
 
@@ -1343,8 +1461,7 @@ func (s *service) readShow(ctx context.Context, root *os.Root, lib link.Library,
 // folder. A folder that cannot say whether it may be written is undecided
 // (writeNow), never waited for here.
 func (s *service) adopt(ctx context.Context, root *os.Root, lib link.Library, mount, show string) (bool, error) {
-	f, from, err := podcast.ReadMoved(root, show)
-	warnHeld(show, from, err)
+	f, from, err := readMoved(root, show)
 	if err != nil || from == "" {
 		return false, nil
 	}
@@ -1474,6 +1591,10 @@ func outcome(result any, err error) (any, error) {
 		failure = fail("not_a_feed", "The response is not a feed.")
 	case errors.Is(err, podcast.ErrNotPodcast):
 		failure = fail("not_a_podcast", "The feed has no supported podcast episodes.")
+	case errors.Is(err, podcast.ErrSavedTooLarge):
+		// The show's own file, not the feed: a retention check reads no feed at
+		// all. The code stays the one the server knows.
+		failure = fail("too_large", "The show's saved feed.json is larger than the Bridge can read (32 MB).")
 	case errors.Is(err, podcast.ErrTooLarge):
 		failure = fail("too_large", "The podcast feed exceeds its size or episode limit.")
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

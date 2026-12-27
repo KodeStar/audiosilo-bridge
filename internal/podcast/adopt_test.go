@@ -570,6 +570,9 @@ func TestSameNameAndFeedFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
+	if err := os.WriteFile(filepath.Join(dir, nfdShow, "feed.json"), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	f := &Feed{Episodes: []Episode{{Path: nfcShow + "/a.mp3"}}}
 	want := nfdShow
 	if _, err := root.Lstat(nfcShow); err == nil {
@@ -798,6 +801,219 @@ func TestRecoverShowKeepsAFeedReadErrorPastAJournalOfAGoneFolder(t *testing.T) {
 			}
 			if _, err := root.Lstat(name); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("the journal was left", err)
+			}
+		})
+	}
+}
+
+// oneInode stands in, for the rest of the test, for a mount that gives every
+// file one inode number (some FUSE filesystems; CIFS without server inode
+// numbers reuses them).
+func oneInode(t *testing.T) {
+	t.Helper()
+	identical = func(os.FileInfo, os.FileInfo) bool { return true }
+	t.Cleanup(func() { identical = os.SameFile })
+}
+
+// twoFolders makes folders a and b in a new root, each with the same feed.json
+// (size and time too, as "cp -p" copies it), and reports whether they are two:
+// a filesystem that does not tell the names apart has made one.
+func twoFolders(t *testing.T, a, b string) (*os.Root, bool) {
+	t.Helper()
+	dir := t.TempDir()
+	at := time.Date(2026, 10, 21, 8, 0, 0, 0, time.UTC)
+	two := true
+	for _, name := range []string{a, b} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o755); errors.Is(err, os.ErrExist) {
+			two = false
+			continue
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		feed := filepath.Join(dir, name, "feed.json")
+		if err := os.WriteFile(feed, []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(feed, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { root.Close() })
+	return root, two
+}
+
+// One inode number does not make two folders one: SameFolder says so only for
+// two spellings that differ in case or normal form, opening one feed.json, of
+// which the library lists one. Where the filesystem keeps the two names apart
+// (Linux: both pairs below), an exact copy in the other spelling is a folder of
+// its own even on a mount whose inode numbers collide.
+func TestSameFolderNeedsMoreThanAnInode(t *testing.T) {
+	for _, pair := range [][2]string{{"Fixture Show", "fixture show"}, {nfcShow, nfdShow}} {
+		root, two := twoFolders(t, pair[0], pair[1])
+		if got := SameFolder(root, pair[0], pair[1]); got == two {
+			t.Fatalf("%+q: one folder %v, want %v", pair, got, !two)
+		}
+		oneInode(t)
+		if got := SameFolder(root, pair[0], pair[1]); got == two {
+			t.Fatalf("%+q with one inode number: one folder %v, want %v", pair, got, !two)
+		}
+		identical = os.SameFile
+	}
+	root, _ := twoFolders(t, "Fixture Show", "Another Show")
+	oneInode(t)
+	if SameFolder(root, "Fixture Show", "Another Show") {
+		t.Fatal("two shows sharing an inode number read as one folder")
+	}
+	// The same names and folder identity, but no feed.json to tell by.
+	if err := root.Remove("Fixture Show/feed.json"); err != nil {
+		t.Fatal(err)
+	}
+	if SameFolder(root, "Fixture Show", "fixture show") {
+		t.Fatal("a folder with no feed.json was proven the same")
+	}
+}
+
+// A feed.json another job replaced between the two looks SameFolder takes at it
+// does not make one folder two; one that never reads as one file does.
+func TestSameFolderAsksAgainAboutAReplacedFeed(t *testing.T) {
+	root, two := twoFolders(t, "Fixture Show", "fixture show")
+	if two {
+		t.Skip("the filesystem tells the names apart by case")
+	}
+	for misses, want := range map[int]bool{0: true, 1: true, 2: false} {
+		identical = func(a, b os.FileInfo) bool {
+			if !a.IsDir() && misses > 0 {
+				misses--
+				return false
+			}
+			return os.SameFile(a, b)
+		}
+		got := SameFolder(root, "Fixture Show", "fixture show")
+		identical = os.SameFile
+		if got != want {
+			t.Fatalf("one folder %v, want %v", got, want)
+		}
+	}
+}
+
+// A backup beside the show ("Backup", whose feed.json still names "Fixture
+// Show") on a mount giving both folders one inode number: a copy, refused, not
+// the show's folder renamed. RealName never answers another folder for it
+// either.
+func TestACopySharingAnInodeNumberIsNoRename(t *testing.T) {
+	root, _ := journalFixture(t)
+	b, err := root.ReadFile("Fixture Show/feed.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Mkdir("Backup", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("Backup/feed.json", b, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oneInode(t)
+	if _, from, err := ReadMoved(root, "Backup"); !errors.Is(err, ErrInvalidFile) {
+		t.Fatalf("the copy read as a rename from %q: %v", from, err)
+	}
+	if err := os.Rename(root.Name()+"/Fixture Show", root.Name()+"/fixture show"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Lstat("Fixture Show"); err != nil {
+		return // names are told apart by case: nothing opens the folder by its old spelling
+	}
+	if real, err := RealName(root, "Fixture Show"); err != nil || real != "fixture show" {
+		t.Fatal(real, err)
+	}
+}
+
+// RealName lists the library's folder only where the filesystem does not tell
+// names apart by case: elsewhere a name that opens is how the entry is spelt.
+func TestRealNameListsOnlyWhereCaseDoesNotMatter(t *testing.T) {
+	root, _ := journalFixture(t)
+	_, err := root.Lstat("fixture show")
+	sensitive := errors.Is(err, os.ErrNotExist)
+	lists := 0
+	listHook = func(string) { lists++ }
+	t.Cleanup(func() { listHook = nil })
+	for range 3 {
+		if real, err := RealName(root, "Fixture Show"); err != nil || real != "Fixture Show" {
+			t.Fatal(real, err)
+		}
+	}
+	if want := map[bool]int{true: 0, false: 3}[sensitive]; lists != want {
+		t.Fatalf("case-sensitive %v: %d listings, want %d", sensitive, lists, want)
+	}
+	// A name with no letter to try is looked for in the listing everywhere.
+	if err := root.Mkdir("1984", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lists = 0
+	if real, err := RealName(root, "1984"); err != nil || real != "1984" || lists != 1 {
+		t.Fatal(real, err, lists)
+	}
+}
+
+// A trash manifest left naming a gone middle folder is made this show's again
+// (its id, and its episode's id and file name) and its trash can be cleaned;
+// one whose folder is still there, or of another show or episode, stays.
+func TestRehomeTrash(t *testing.T) {
+	now := time.Date(2026, 10, 21, 8, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		name  string
+		edit  func(*Journal)
+		there bool
+		ok    bool
+	}{
+		{"gone", nil, false, true},
+		{"still there", nil, true, false},
+		{"another show", func(j *Journal) { j.ShowID = "0123456789abcdef" }, false, false},
+		{"another file", func(j *Journal) { j.Path = "Middle Name/another.mp3" }, false, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, j := journalFixture(t)
+			if err := Publish(root, nil, j, now, nil); err != nil {
+				t.Fatal(err)
+			}
+			j.Op, j.AudioTemp, j.Chapters = "delete", "", nil
+			j.Fetch.DeletedAt = now.Format(time.RFC3339)
+			j.TrashDir = ".audiosilo-trash/podcasts/" + j.EpisodeID + "-g2-owned"
+			if err := Publish(root, nil, j, now, nil); err != nil {
+				t.Fatal(err)
+			}
+			middle := j
+			middle.Path = "Middle Name/" + strings.TrimPrefix(j.Path, "Fixture Show/")
+			if c.edit != nil {
+				c.edit(&middle)
+			}
+			putJournal(t, root, "Fixture Show/"+j.TrashDir+"/transaction.json", middle)
+			if c.there {
+				if err := root.Mkdir("Middle Name", 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := RehomeTrash(root, "Fixture Show", middle)
+			if !c.ok {
+				if !errors.Is(err, ErrInvalidFile) {
+					t.Fatal("refusal:", err)
+				}
+				if saved, err := ReadJournal(root, "Fixture Show/"+j.TrashDir+"/transaction.json"); err != nil || !sameJournal(saved, middle) {
+					t.Fatal("the refused manifest was rewritten", err)
+				}
+				return
+			}
+			if err != nil || got.Path != j.Path {
+				t.Fatal(got.Path, err)
+			}
+			if err := CleanupTrash(root, got); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := root.Lstat("Fixture Show/" + j.TrashDir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("the trash was kept", err)
 			}
 		})
 	}

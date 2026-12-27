@@ -184,29 +184,38 @@ func TestLostIdentityAbandonRemovesOnlyOwnedPartial(t *testing.T) {
 	}
 }
 
+// trashed publishes the fixture show's episode and deletes it age ago: its
+// audio in the show's trash, under the committed manifest it answers.
+func trashed(t *testing.T, h *harness, root *os.Root, age time.Duration) podcast.Journal {
+	t.Helper()
+	now := h.handler.s.o.Now()
+	var j podcast.Journal
+	if err := json.Unmarshal(data(t, "publish-v1.json"), &j); err != nil {
+		t.Fatal(err)
+	}
+	j.Fetch.FetchedAt = now.Add(-48 * time.Hour).Format(time.RFC3339)
+	j.Chapters.GeneratedAt = j.Fetch.FetchedAt
+	if err := root.WriteFile("Fixture Show/"+j.AudioTemp, data(t, "chap-v24-reverse.mp3"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := podcast.Publish(root, nil, j, now, nil); err != nil {
+		t.Fatal(err)
+	}
+	j.Op, j.AudioTemp, j.Chapters = "delete", "", nil
+	j.Fetch.DeletedAt = now.Add(-age).Format(time.RFC3339)
+	j.TrashDir = ".audiosilo-trash/podcasts/" + j.EpisodeID + "-g2-owned"
+	if err := podcast.Publish(root, nil, j, now, nil); err != nil {
+		t.Fatal(err)
+	}
+	return j
+}
+
 func TestOldCommittedTrashCleanupPreservesTombstone(t *testing.T) {
 	h, _ := audioHarness(t)
 	s := h.handler.s
 	root, _ := os.OpenRoot(h.mount)
 	defer root.Close()
-	var j podcast.Journal
-	if err := json.Unmarshal(data(t, "publish-v1.json"), &j); err != nil {
-		t.Fatal(err)
-	}
-	j.Fetch.FetchedAt = s.o.Now().Add(-48 * time.Hour).Format(time.RFC3339)
-	j.Chapters.GeneratedAt = j.Fetch.FetchedAt
-	root.WriteFile("Fixture Show/"+j.AudioTemp, data(t, "chap-v24-reverse.mp3"), 0600)
-	if err := podcast.Publish(root, nil, j, s.o.Now(), nil); err != nil {
-		t.Fatal(err)
-	}
-	j.Op = "delete"
-	j.AudioTemp = ""
-	j.Chapters = nil
-	j.Fetch.DeletedAt = s.o.Now().Add(-25 * time.Hour).Format(time.RFC3339)
-	j.TrashDir = ".audiosilo-trash/podcasts/" + j.EpisodeID + "-g2-owned"
-	if err := podcast.Publish(root, nil, j, s.o.Now(), nil); err != nil {
-		t.Fatal(err)
-	}
+	j := trashed(t, h, root, 25*time.Hour)
 	show, lib := "Fixture Show", int64(3)
 	if err := h.db.RecordClaim(context.Background(), store.ServerJob{ID: 82, Kind: RetainKind, LibraryID: &lib, Path: &show, Attempt: 1, ServerID: "server-1"}); err != nil {
 		t.Fatal(err)
@@ -217,6 +226,48 @@ func TestOldCommittedTrashCleanupPreservesTombstone(t *testing.T) {
 	}
 	if f := h.read("Fixture Show"); f.Episodes[0].Fetch.DeletedAt != j.Fetch.DeletedAt {
 		t.Fatal("cleanup changed tombstone")
+	}
+}
+
+// A trash manifest naming a gone middle folder (a take-in that moved the
+// manifests and stopped before feed.json, then the folder renamed back by
+// hand) is cleaned with the show's others, at the same age and never earlier;
+// one naming a folder still there stays, whatever its age.
+func TestTrashOfAGoneMiddleNameIsCleanedAtItsAge(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		age   time.Duration
+		there bool
+		clean bool
+	}{
+		{"old", 25 * time.Hour, false, true},
+		{"fresh", 23 * time.Hour, false, false},
+		{"still there", 25 * time.Hour, true, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, _ := audioHarness(t)
+			s := h.handler.s
+			root, _ := os.OpenRoot(h.mount)
+			defer root.Close()
+			j := trashed(t, h, root, c.age)
+			j.Path = "Middle Name/" + path.Base(j.Path)
+			b, _ := json.Marshal(j)
+			if err := root.WriteFile("Fixture Show/"+j.TrashDir+"/transaction.json", b, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if c.there {
+				if err := root.Mkdir("Middle Name", 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.cleanOwned(context.Background(), root, link.Library{ID: 3, Kind: "podcasts", Root: h.mount}, h.mount, "Fixture Show", jobs.Job{ID: 82})
+			if _, err := root.Lstat("Fixture Show/" + j.TrashDir + "/audio"); errors.Is(err, os.ErrNotExist) != c.clean {
+				t.Fatal("the trashed audio:", err)
+			}
+			if f := h.read("Fixture Show"); f.Episodes[0].Fetch.DeletedAt != j.Fetch.DeletedAt {
+				t.Fatal("cleanup changed the tombstone")
+			}
+		})
 	}
 }
 

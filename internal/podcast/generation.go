@@ -122,36 +122,57 @@ func Matches(root *os.Root, name string, fetch *Fetch) bool {
 
 // Holds reports whether name is a regular file of size bytes whose hex
 // sha256 is sum. A file that could not be read to tell does not hold them
-// (Verify tells the two apart).
+// (Prove tells the two apart).
 func Holds(root *os.Root, name string, size int64, sum string) bool {
-	ok, err := Verify(root, name, size, sum)
-	return ok && err == nil
+	p, err := Prove(root, name, size, sum)
+	return p != nil && err == nil
 }
 
-// Verify is Holds for a caller that must tell a file proven to hold other
-// content (false, no error: another size, or read in full to another hash)
-// from one that could not be read to tell (the error: not there, not a
-// regular file, or a read that failed, as a network share's does for a
-// moment). Only the first says the content changed.
-func Verify(root *os.Root, name string, size int64, sum string) (bool, error) {
+// Proof is a file Prove read in full: its content's hash and the file as it
+// was before the read.
+type Proof struct {
+	sum  string
+	file os.FileInfo
+}
+
+// Prove is Holds answering a proof for a later check to stand on (stands), and
+// for a caller that must tell a file proven to hold other content (nil, no
+// error: another size, or read in full to another hash) from one that could
+// not be read to tell (the error: not there, not a regular file, or a read
+// that failed, as a network share's does for a moment). Only the first says
+// the content changed.
+func Prove(root *os.Root, name string, size int64, sum string) (*Proof, error) {
 	f, err := OpenRegular(root, name)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if st.Size() != size {
-		return false, nil
+		return nil, nil
 	}
 	h := sha256.New()
 	n, err := io.Copy(h, io.LimitReader(f, size+1))
 	if err != nil {
-		return false, err
+		return nil, err
 	}
-	return n == size && hex.EncodeToString(h.Sum(nil)) == sum, nil
+	if n != size || hex.EncodeToString(h.Sum(nil)) != sum {
+		return nil, nil
+	}
+	return &Proof{sum: sum, file: st}, nil
+}
+
+// stands reports whether name is still the very file p was read from, not
+// written since (SameStat), and p's content is fetch's. false for no proof.
+func (p *Proof) stands(root *os.Root, name string, fetch *Fetch) bool {
+	if p == nil || !fetch.Valid() || p.sum != fetch.SHA256 || p.file.Size() != fetch.Bytes {
+		return false
+	}
+	st, err := LstatRegular(root, name)
+	return err == nil && SameStat(p.file, st)
 }
 
 func AttachmentPath(episode, suffix string) string {

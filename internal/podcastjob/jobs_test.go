@@ -1031,3 +1031,149 @@ func TestOutcomeLogsTheCauseItDoesNotName(t *testing.T) {
 		t.Fatalf("a failure outcome names was logged: %q", got)
 	}
 }
+
+// A follow's and a poll's feed is asked for patiently, on the fetch's own bound
+// (netguard.PatientLimit) rather than on the time the job has to save it: a
+// feed that took minutes to come still has a whole ceiling for its save.
+func TestASlowFeedTakesNoTimeFromItsSave(t *testing.T) {
+	h := newHarness(t)
+	feeds := 0
+	h.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+		if strings.HasSuffix(r.URL, "/cover.png") {
+			// Artwork, during the save: the save's ceiling bounds it (a minute of
+			// it at most), and nothing waits longer for its host.
+			if left, ok := ctx.Deadline(); !ok || r.Patient || time.Until(left) < 50*time.Second {
+				t.Error("artwork", ok, r.Patient, time.Until(left))
+			}
+			return &netguard.Response{Status: 404}, nil
+		}
+		feeds++
+		if _, ok := ctx.Deadline(); ok || !r.Patient {
+			t.Error("the feed's fetch is bounded by its job", ok, r.Patient)
+		}
+		return h.client.Fetch(ctx, r)
+	})
+	show, id := followed(t, h)
+	params, _ := json.Marshal(map[string]string{"show_id": id})
+	lib := int64(3)
+	if res, err := h.handler.PollJob().Run(context.Background(), jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: params}, jobs.LocalReporter()); err != nil {
+		t.Fatal(res, err)
+	}
+	if feeds != 2 {
+		t.Fatal("feed fetches", feeds)
+	}
+}
+
+// A poll holds no lock of its show's while its feed comes, however slowly: a
+// download of the show is published meanwhile, and the poll's save keeps it.
+func TestASlowPollHoldsUpNoDownload(t *testing.T) {
+	requireProbe(t)
+	h, job := audioHarness(t)
+	s := h.handler.s
+	audio := data(t, "chap-v24-reverse.mp3")
+	setAudio(h, func(w http.ResponseWriter, _ *http.Request) { w.Write(audio) })
+	show := "Fixture Show"
+	e := h.read(show).Episodes[0]
+	s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+		if !r.Patient {
+			return &netguard.Response{Status: 404}, nil
+		}
+		wait, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		res, err := h.handler.FetchJob().Run(wait, job, jobs.LocalReporter())
+		if err != nil {
+			t.Error("the download waited for the poll", res, err)
+		}
+		body := fmt.Sprintf(`<rss version="2.0"><channel><title>Fixture Show</title><item><guid>%s</guid><title>%s</title><enclosure url="%s" type="audio/mpeg"/></item><item><guid>another</guid><title>Another</title><enclosure url="%s/another.mp3" type="audio/mpeg"/></item></channel></rss>`, e.GUID, e.Title, e.Enclosure.URL, h.http.URL)
+		return &netguard.Response{Status: 200, Body: []byte(body), URL: r.URL}, nil
+	})
+	params, _ := json.Marshal(map[string]string{"show_id": fixtureShowID})
+	res, err := h.handler.PollJob().Run(context.Background(), jobs.Job{ID: 20, Kind: PollKind, LibraryID: job.LibraryID, Path: &show, Params: params}, jobs.LocalReporter())
+	if err != nil || fields(t, res)["new_episodes"] != float64(1) {
+		t.Fatal(res, err)
+	}
+	for _, now := range h.read(show).Episodes {
+		if now.ID == e.ID {
+			if !now.Fetch.Valid() || now.Path != e.Path {
+				t.Fatalf("the poll wrote over the download's record: %+v", now)
+			}
+			return
+		}
+	}
+	t.Fatal("the downloaded episode is gone")
+}
+
+// A follow that moved the show's feed to another address while a poll waited on
+// the old one stands: the poll saves nothing over it.
+func TestAPollNeverMovesAFeedBack(t *testing.T) {
+	h := newHarness(t)
+	show, id := followed(t, h)
+	root, err := os.OpenRoot(h.mount)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	moved := h.http.URL + "/moved"
+	h.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+		f := h.read(show)
+		f.PreviousFeedURLSHA256 = []string{f.FeedURLSHA256}
+		f.FeedURL, f.FeedURLSHA256 = moved, podcast.FeedURLHash(moved)
+		if _, err := podcast.Write(root, show, f, h.handler.s.o.Now()); err != nil {
+			t.Error(err)
+		}
+		return h.client.Fetch(ctx, r)
+	})
+	params, _ := json.Marshal(map[string]string{"show_id": id})
+	lib := int64(3)
+	_, err = h.handler.PollJob().Run(context.Background(), jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: params}, jobs.LocalReporter())
+	if got := code(t, err); got != "bridge_lost" {
+		t.Fatal(got, err)
+	}
+	if f := h.read(show); f.FeedURL != moved {
+		t.Fatal("the poll moved the feed back", f.FeedURL)
+	}
+}
+
+// A follow of the show that saved a later answer of its feed while a poll waited
+// on an earlier one stands: the poll never marks the episode it added gone.
+func TestAPollNeverSavesOverALaterFollow(t *testing.T) {
+	h := newHarness(t)
+	show, id := followed(t, h)
+	before := h.read(show)
+	body := func(guids ...string) []byte {
+		items := ""
+		for _, g := range guids {
+			items += fmt.Sprintf(`<item><guid>%s</guid><title>%s</title><enclosure url="%s/%s.mp3" type="audio/mpeg"/></item>`, g, g, h.http.URL, g)
+		}
+		return []byte(`<rss version="2.0"><channel><title>Fixture Show</title>` + items + `</channel></rss>`)
+	}
+	lib := int64(3)
+	feeds := 0
+	h.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+		if !r.Patient {
+			return &netguard.Response{Status: 404}, nil
+		}
+		feeds++
+		if feeds > 1 {
+			return &netguard.Response{Status: 200, Body: body("new", "old"), URL: r.URL}, nil
+		}
+		if _, err := h.handler.Run(ctx, h.claim(before.FeedURL, false), jobs.LocalReporter()); err != nil {
+			t.Error("the follow", err)
+		}
+		return &netguard.Response{Status: 200, Body: body("old"), URL: r.URL}, nil
+	})
+	params, _ := json.Marshal(map[string]string{"show_id": id})
+	_, err := h.handler.PollJob().Run(context.Background(), jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: params}, jobs.LocalReporter())
+	if got := code(t, err); got != "bridge_lost" || feeds != 2 {
+		t.Fatal(got, err, feeds)
+	}
+	for _, e := range h.read(show).Episodes {
+		if e.GUID == "new" {
+			if e.RemovedAt != "" {
+				t.Fatal("the poll's earlier answer took the new episode out of the show")
+			}
+			return
+		}
+	}
+	t.Fatal("the follow's episode is not there")
+}

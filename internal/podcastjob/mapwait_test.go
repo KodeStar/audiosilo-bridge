@@ -434,8 +434,7 @@ func TestATakeInWaitsForASlowFolderWithoutTheShowLock(t *testing.T) {
 		polled <- err
 	}()
 	awaitTrue(t, "the poll looked at the folder under the show's lock", done, func() bool { return underLock.Load() >= 2 })
-	// Its feed's host is not the harness's (and a poll holds the show's lock
-	// through its feed's fetch): it has shown what it had to.
+	// Its feed's host is not the harness's: it has shown what it had to.
 	stopPoll()
 	<-polled
 	slow.Store(false)

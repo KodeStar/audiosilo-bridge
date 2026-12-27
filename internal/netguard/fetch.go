@@ -36,7 +36,27 @@ type Request struct {
 	// Allow is StreamRequest.Allow: asked about the first URL and every
 	// redirect's, a refusal fails the request as blocked_host.
 	Allow func(*url.URL) bool
+	// Patient is a feed's request: some hosts build a large feed on demand or
+	// send it slowly, so its first byte is waited for up to patientHeader, a
+	// gap in its body twice as long as another's, and all of it up to
+	// PatientLimit.
+	Patient bool
 }
+
+// fetchLimit bounds a Fetch, every try and wait in it. PatientLimit is a
+// Patient one's: at the default 32 MiB cap a feed sent at about 110 KB/s
+// still arrives.
+const (
+	fetchLimit   = 3 * time.Minute
+	PatientLimit = 5 * time.Minute
+)
+
+// headerWait and patientHeader bound the wait for an answer's headers.
+const (
+	headerWait    = 15 * time.Second
+	patientHeader = time.Minute
+)
+
 type Response struct {
 	Status       int
 	Body         []byte
@@ -58,15 +78,23 @@ func (c *Client) Fetch(ctx context.Context, in Request) (*Response, error) {
 	if !allowedBy(in.Allow, in.URL) {
 		return nil, blockedHost()
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	limit := fetchLimit
+	if in.Patient {
+		limit = PatientLimit
+	}
+	ctx, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
+	// A Patient fetch starts no try later than this: a host silent for the
+	// whole header wait gets one more (the feed it was building may be ready by
+	// then), not two.
+	start, lastTry := time.Now(), c.patient.ResponseHeaderTimeout*3/2
 	for attempt := 0; ; attempt++ {
 		out, err := c.once(ctx, in)
 		if err == nil {
 			return out, nil
 		}
 		failure := classify(ctx, err)
-		if attempt >= 2 || !retryable(failure) || failure.RetryAfterSeconds > 10 || ctx.Err() != nil {
+		if attempt >= 2 || !retryable(failure) || failure.RetryAfterSeconds > 10 || ctx.Err() != nil || in.Patient && time.Since(start) > lastTry {
 			return nil, failure
 		}
 		// A wait the deadline cuts short ends on what the feed last answered,
@@ -84,7 +112,11 @@ func (c *Client) once(ctx context.Context, in Request) (*Response, error) {
 	// followed none is no move, even when URL.String spells the URL another
 	// way (it re-encodes userinfo that NormalizeFeedURL keeps as given).
 	permanent, redirected := true, false
-	httpc := &http.Client{Transport: c.transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+	transport := c.transport
+	if in.Patient {
+		transport = c.patient
+	}
+	httpc := &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 		if len(via) > 10 {
 			return &Error{Code: "redirect_loop", Message: "The feed redirected too many times."}
 		}
@@ -128,10 +160,15 @@ func (c *Client) once(ctx context.Context, in Request) (*Response, error) {
 	if resp.ContentLength > in.MaxBytes {
 		return nil, &Error{Code: "too_large", Message: "The response exceeds the size limit."}
 	}
-	// Cancel a blocked network read after a gap with no body progress.
-	timer := time.AfterFunc(c.stall, cancel)
+	// Cancel a blocked network read after a gap with no body progress: longer
+	// for a Patient one, whose host may answer first and build the feed after.
+	stall := c.stall
+	if in.Patient {
+		stall *= 2
+	}
+	timer := time.AfterFunc(stall, cancel)
 	defer timer.Stop()
-	rd := io.Reader(&progressReader{r: resp.Body, timer: timer, stall: c.stall})
+	rd := io.Reader(&progressReader{r: resp.Body, timer: timer, stall: stall})
 	encoding := strings.TrimSpace(strings.ToLower(resp.Header.Get("Content-Encoding")))
 	if encoding == "gzip" {
 		gz, e := gzip.NewReader(rd)

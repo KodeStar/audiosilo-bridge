@@ -3176,7 +3176,13 @@ internal/
             one was followed and all were 301/308), connect/header/body-stall
             bounds and decoded size caps; two jittered retries for transient
             failures, respecting Retry-After (a wait the caller's deadline cuts
-            ends on the last failure, not a timeout). More than 10 redirects is
+            ends on the last failure, not a timeout). A Fetch waits 15 s for an
+            answer's headers, 30 s for a gap in its body, 3 min in all; a feed's
+            (Request.Patient, bridge#153: a follow's, a poll's and a private
+            feed's asked again for an enclosure) waits 60 s for each and 5 min
+            in all (PatientLimit), as some hosts build a large feed on demand or
+            send it slowly, and starts no try later than 90 s in, so a silent
+            host is asked twice. Nothing else is Patient. More than 10 redirects is
             redirect_loop (server#403; http_310 before). Bad gzip data (empty, header,
             checksum, stream) fails at once as not_a_feed; a read the connection
             broke is retried. Errors never contain remote text or URLs.
@@ -3204,8 +3210,26 @@ internal/
             Merge: every item first claims the kept episode of its own identity
             or id, then the items left try the weak matches (enclosure, title and
             date), so a weak match never takes an episode whose own item is still
-            listed. EnclosureBase drops the query only when the path names an
-            audio file (a download link's query tells episodes apart). Over the
+            listed. An enclosure's path does not make two items one episode when
+            both name a guid and the guids differ (sameListing, bridge#153:
+            "/play.mp3?id=1" and "?id=2", a "latest.mp3" replaced each day). At
+            one address the title or the date must agree too; when the query
+            differs both must (a missing date says nothing; the date alone never
+            says one episode). The surest match goes first over the whole feed
+            (Merge's match loop lists the order), so episodes of one date never
+            swap ids and files when every guid changes. A fetch refuses an episode
+            gone from the feed whose very address a listed one has
+            (enclosure_missing: it serves that one's audio now), but for a whole
+            download kept from before, which needs no GET. Items with no guid
+            keep the older rule: their id IS the enclosure's path, so telling
+            them apart would change ids that listeners' places hang on. A new
+            item with a guid is never such an item's alias for the missing guid
+            alone: the title or the date must say so, as between two guids.
+            Nor is any item one of an episode that moved from that address: with
+            no guid it gets an id of its own (EpisodeID's address is taken).
+            TestMergeHoldsForFeedsThatChangeAtRandom checks the whole.
+            EnclosureBase drops the query only when the path names an audio file
+            (a download link's query tells episodes apart). Over the
             20,000-episode cap the removed, never-fetched episodes gone longest
             are dropped first. Private feeds scrub URLs before each write. Golden
             fixtures and URL vectors are shared with the server.
@@ -3274,7 +3298,7 @@ internal/
             name (sizeLimit allows the name, as JSON spells it, once per
             episode path, never past the read cap), so a folder renamed by hand
             to a longer name never makes its show unadoptable or unwritable.
-            An old name that is the same folder (sameFolder) by a case-only
+            An old name that is the same folder (SameFolder) by a case-only
             rename on a case-insensitive filesystem (APFS or SMB) is a rename,
             taken in only under the spelling on disk (RealName, which the jobs
             resolve first: the old spelling still opens, and reads as, the
@@ -3286,6 +3310,13 @@ internal/
             (FeedFolder), only when that spelling opens the same folder: on a
             filesystem that keeps names as given (Linux) the two forms are two
             folders, and a rename by hand from one to the other is a rename.
+            SameFolder never trusts the folders' inode alone (some FUSE and CIFS
+            mounts give two folders one, bridge#153); any doubt says two
+            folders, so a like-named copy is refused, never taken in. RealName
+            answers only a spelling differing in case or normal form, and does
+            not list the parent where one ASCII letter in the other case opens
+            nothing (caseMatters: Linux's own filesystems; a name with no such
+            letter is listed everywhere).
             RecoverShow
             resolves a journal naming a folder that is gone (or this one spelt
             otherwise) to the show's folder when it is the show's by its show
@@ -3295,8 +3326,12 @@ internal/
             refuses, while a feed.json that cannot be read for it (over the
             read cap, a read the library failed) fails with the read's error,
             never ErrInvalidFile. Holds is Matches' size and hash check without
-            a pin; Verify tells a file proven to hold other content from one
-            that could not be read to tell (its error).
+            a pin; Prove tells a file proven to hold other content from one
+            that could not be read to tell (its error), and answers a Proof on
+            which PublishProven stands while the staged audio is the same file,
+            size and time: a fetch hashes its download once more, not twice,
+            unless something wrote to it since. RehomeTrash does
+            for a committed trash manifest what rehome does for a journal.
             EnsureDir never makes the show folder itself, so a job
             running on after a rename by hand never brings the old name back.
   podcastjob/ podcast.fetch opts into the interactive reserve (2c-2b), with
@@ -3353,7 +3388,10 @@ internal/
             poll, retain or fetch whose folder is gone, or cannot be read (an
             unreadable feed.json, a refused copy of another show; a copy of its
             own show still fails), finds the show by its id
-            (lockShow, relocate: the cache row, then every folder); one whose
+            (lockShow, relocate: the cache row, then every folder; a search in
+            vain, as each poll of a show deleted by hand makes, remembers which
+            show each feed.json named (owners), and the next one reads only
+            those new or changed since, or refused then); one whose
             folder holds another show (names swapped by hand) releases that
             show lock and takes the other folder's (lockShow; never two show
             locks, and a fetch does this before its own locks); a follow joins
@@ -3434,7 +3472,7 @@ internal/
             at its path is followed every 10 s, the wait doubling up to 5 min
             while a follow finds no new place (a show folder deleted outright
             costs each one a search of the library). After the download the
-            partial is hashed again (written, podcast.Verify) before the probe:
+            partial is hashed again (written, podcast.Prove) before the probe:
             a copy of
             the folder made over it in place (cp into the same folder) rewrites
             the open file, the same inode, so no check by path sees it, and a
@@ -3513,7 +3551,7 @@ internal/
             once old. A show folder that cannot be read and whose show no
             other folder holds is searched for once a minute (lockShow's
             unfound, on the monotonic clock): the jobs meanwhile fail as the
-            first did without reading every show's feed.json again. One the Bridge stops
+            first did without another look at every show folder. One the Bridge stops
             meanwhile keeps its record (read, not loaded, at the stop), and
             the resumed job goes on from the partial there. An episode path the
             server answers not_indexable (its show folder renamed since the
@@ -3532,7 +3570,9 @@ internal/
             answers 304. A subscribe
             needs its first index and passes a lasting limit to the runner.
             A saved feed.json over
-            the read cap fails as too_large, not write_failed. A new show never
+            the read cap fails as too_large, not write_failed, in words of its
+            own (podcast.ErrSavedTooLarge: the show's saved feed.json, not the
+            feed, which a retain never reads). A new show never
             takes the old name of a renamed folder not taken in yet (find
             answers those names): the server indexes that name as the renamed
             show until its rescan.
@@ -3556,7 +3596,9 @@ internal/
             of the Bridge's clock (replyWindow, bridge#13): a reply held or
             replayed on its way grants nothing, and a Bridge whose clock is
             further off deletes nothing (a warning in the log, on the page's Logs tab). Old cleanup
-            uses only owned checkpoint/trash records, checked mappings and no live matching job;
+            uses only owned checkpoint/trash records, checked mappings and no live matching job
+            (a trash manifest naming a gone middle folder of the show's is its own and
+            goes at the same age, podcast.RehomeTrash);
             then sweepPartials (bridge#87; also after a mapping check, SweepPartials, at most
             once an hour, sweepEvery) removes a show's unrecorded partials: regular files
             directly in a folder holding a feed.json named .audiosilo-tmp-<24 hex>
@@ -3586,10 +3628,18 @@ internal/
             the Bridge's, then the ended pairing's records folder once empty;
             the pairing now's records of the episode are another folder's and
             stay. A subscribe's 3-minute ceiling starts once it holds the
-            library lock, a poll's once it holds the show lock (the mapping wait and
-            the lock wait get one more); artwork gets at most a minute and half the time left; a
-            follow that fails before feed.json takes back the folder it made. A
-            poll asks for a rescan of any show the server hasn't indexed since
+            library lock and again once it has the feed, a poll's once it has the
+            feed and its show's lock again (the mapping wait with the first lock
+            wait, and the second lock wait, get one more each; the feed's own
+            fetch has netguard's PatientLimit, so a slow feed takes nothing from
+            its save). A poll lets its show's lock go while it fetches the feed
+            and reads the show again under it for the save, so a slow feed never
+            holds up a download's publication or a retention check, and what they
+            save meanwhile is kept; a feed address or a later answer of the feed
+            a follow saved meanwhile stands (bridge_lost). Artwork gets at most
+            a minute and half the time left; a follow that fails before
+            feed.json takes back the folder it made. A poll asks for a rescan of
+            any show the server hasn't indexed since
             this start (one a failed job left owed), 304 or not. An
             itunes:new-feed-url never names a URL the show moved away from nor
             takes https to http. A cover deleted by hand is fetched again, subject to durable artwork backoff.
