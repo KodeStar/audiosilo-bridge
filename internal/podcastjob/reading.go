@@ -56,8 +56,8 @@ func (s *service) readFeed(ctx context.Context, raw string, last reading) (readi
 }
 
 // askFeed is public show f's feed as it is now, or as it was read within
-// readingShared, no poll has saved another since, and it was asked for after
-// after. A failure is shared as long.
+// readingShared, if it was asked for later than after and no poll has saved
+// another since. A failure is shared as long.
 func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after time.Time) (*podcast.Parsed, error) {
 	raw, err := s.feedURL(f.FeedURL, false, "", "The saved feed URL is invalid.")
 	if err != nil {
@@ -76,7 +76,7 @@ func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after
 	if last.url != raw {
 		last = reading{url: raw}
 	}
-	if since := s.o.Now().Sub(last.at); !last.at.IsZero() && since >= 0 && since < readingShared && last.asked.After(after) && last.merges == merges {
+	if since := s.o.Now().Sub(last.at); since >= 0 && since < readingShared && last.asked.After(after) && last.merges == merges {
 		return last.items, last.err
 	}
 	asked := s.o.Now()
@@ -97,27 +97,27 @@ func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after
 	return next.items, err
 }
 
-// noteUnsaved notes that a download of show showID's episode id ended without
-// its audio after a GET: the next one's first GET needs a reading asked for
-// after now (unsavedAt), as the address may have gone to the next episode since
-// the shared one. The other episodes' downloads go on sharing that.
-func (s *service) noteUnsaved(lib int64, showID, id string) {
+// noteGet notes that a GET of show showID's episode id ended without its file:
+// its next one needs a reading asked for after now (lastGet), as the address may
+// have gone to the next episode since the shared one. The other episodes'
+// downloads go on sharing that.
+func (s *service) noteGet(lib int64, showID, id string) {
 	now := s.o.Now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for k, at := range s.unsaved {
+	for k, at := range s.gets {
 		if now.Sub(at) > time.Hour {
-			delete(s.unsaved, k) // no reading is shared that long
+			delete(s.gets, k) // no reading is shared that long
 		}
 	}
-	s.unsaved[s.indexKey(lib, showID)+"|"+id] = now
+	s.gets[s.indexKey(lib, showID)+"|"+id] = now
 }
 
-// unsavedAt is when noteUnsaved last noted the episode (zero: never).
-func (s *service) unsavedAt(lib int64, showID, id string) time.Time {
+// lastGet is when noteGet last noted the episode (zero: never).
+func (s *service) lastGet(lib int64, showID, id string) time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.unsaved[s.indexKey(lib, showID)+"|"+id]
+	return s.gets[s.indexKey(lib, showID)+"|"+id]
 }
 
 // heard notes whether a show's feed answered a request (err: how it failed):
@@ -155,9 +155,9 @@ func mayPass(err error) bool {
 // for the next poll to say which of the two feeds is the newer. A feed that does
 // not answer fails the job, to be tried again, as another episode's audio would
 // be this one's for good; one that is gone (a 404, no longer a feed), or silent
-// for feedSilent, leaves e as it is. after is askFeed's.
-func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode, after time.Time) (podcast.Episode, error) {
-	items, err := s.askFeed(ctx, lib, f, after)
+// for feedSilent, leaves e as it is.
+func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
+	items, err := s.askFeed(ctx, lib, f, s.lastGet(lib, f.ShowID, e.ID))
 	if err != nil {
 		if ctx.Err() != nil || mayPass(err) && !s.silentForGood(lib, f.ShowID) {
 			return podcast.Episode{}, err

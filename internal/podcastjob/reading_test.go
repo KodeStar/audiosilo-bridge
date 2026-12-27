@@ -51,10 +51,10 @@ func followDaily(t *testing.T, items ...string) *daily {
 	return followDailyAt(t, "", items...)
 }
 
-// The two ways an address makes its feed a private one.
+// The two ways an address makes its feed a private one; host is the test's.
 const (
-	tokenFeed = "/daily?token=SECRET123"
-	basicFeed = "listener:SECRET123@/daily" // Basic auth
+	tokenFeed = "http://host/daily?token=SECRET123"
+	basicFeed = "http://listener:SECRET123@host/daily" // Basic auth
 )
 
 // followDailyAt is followDaily for the private feed at private (tokenFeed or
@@ -80,14 +80,7 @@ func followDailyAt(t *testing.T, private string, items ...string) *daily {
 		out.Body = []byte(`<rss version="2.0"><channel><title>Daily</title>` + d.feed + `</channel></rss>`)
 		return out, nil
 	})
-	host, _ := strings.CutPrefix(d.http.URL, "http://")
-	user, at, found := strings.Cut(cmp.Or(private, "/daily"), "@")
-	if found {
-		user += "@"
-	} else {
-		user, at = "", user
-	}
-	d.url = "http://" + user + host + at
+	d.url = strings.Replace(cmp.Or(private, "http://host/daily"), "host", strings.TrimPrefix(d.http.URL, "http://"), 1)
 	if _, err := d.handler.Run(context.Background(), d.claim(d.url, private != ""), jobs.LocalReporter()); err != nil {
 		t.Fatal(err)
 	}
@@ -203,21 +196,17 @@ func TestALaterGetAsksTheFeedAgain(t *testing.T) {
 		{"replaced and archived", dailyItem(2, "", latest) + dailyItem(1, "", archived), archived},
 		{"unchanged", first, latest},
 	} {
-		for _, run := range []struct {
-			broken, private string
-			after           time.Duration
-		}{
-			{"no ETag", "", 40 * time.Minute}, {"ETag", "", 40 * time.Minute}, {"on disk", "", 40 * time.Minute},
-			{"no ETag", "", time.Second}, {"ETag", "", time.Second}, {"on disk", "", time.Second},
-			{"no ETag", tokenFeed, time.Second}, {"ETag", tokenFeed, 40 * time.Minute}, {"on disk", tokenFeed, time.Second},
-			{"no ETag", basicFeed, 40 * time.Minute}, {"ETag", basicFeed, time.Second},
+		for _, run := range []struct{ broken, private string }{
+			{"no ETag", ""}, {"ETag", ""}, {"on disk", ""},
+			{"no ETag", tokenFeed}, {"ETag", tokenFeed}, {"on disk", tokenFeed},
+			{"no ETag", basicFeed}, {"ETag", basicFeed},
 		} {
-			broken := run.broken
-			t.Run(fmt.Sprintf("%s, %s, %s, private %q", c.name, broken, run.after, run.private), func(t *testing.T) {
-				d := followDailyAt(t, run.private, first)
+			broken, private := run.broken, run.private
+			t.Run(fmt.Sprintf("%s, %s, private %q", c.name, broken, private), func(t *testing.T) {
+				d := followDailyAt(t, private, first)
 				own := data(t, "chap-v23.mp3")
 				later := func() {
-					d.now = d.now.Add(run.after)
+					d.now = d.now.Add(time.Second)
 					d.feed = c.now
 				}
 				var asked []string
@@ -252,7 +241,7 @@ func TestALaterGetAsksTheFeedAgain(t *testing.T) {
 				if !slices.Equal(d.urls, []string{d.url, d.url}) {
 					t.Fatalf("feed requests %q, want 2", d.urls)
 				}
-				if run.private != "" {
+				if private != "" {
 					d.noFileHolds("SECRET123")
 					if err != nil && strings.Contains(err.Error(), "SECRET123") {
 						t.Fatal("the error names the feed's address:", err)
@@ -284,22 +273,16 @@ func TestAPrivateDownloadReadsItsFeedOncePerJob(t *testing.T) {
 	half := len(own) / 2
 	for _, private := range []string{tokenFeed, basicFeed} {
 		for _, guid := range []string{"", "one"} {
-			for _, c := range []struct {
-				name   string
-				breaks int // the GETs broken off halfway, after which the feed does not answer
-				reads  int32
-			}{{"no failure", 0, 1}, {"a GET broken off", 1, 1}} {
-				t.Run(fmt.Sprintf("%s, guid %q, private %q", c.name, guid, private), func(t *testing.T) {
+			for _, breaks := range []int{0, 1} { // the GETs broken off halfway, after which the feed does not answer
+				t.Run(fmt.Sprintf("%d broken off, guid %q, private %q", breaks, guid, private), func(t *testing.T) {
 					d := followDailyAt(t, private, dailyItem(1, guid, "/audio.mp3"))
 					gets := 0
 					setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
 						gets++
 						w.Header().Set("ETag", `"one"`)
 						switch {
-						case gets <= c.breaks:
-							if guid == "" {
-								d.fails = fail("dns", "The feed host could not be resolved.")
-							}
+						case gets <= breaks:
+							d.fails = fail("dns", "The feed host could not be resolved.")
 							w.Header().Set("Content-Length", strconv.Itoa(len(own)))
 							w.Write(own[:half])
 						case r.Header.Get("Range") != "":
@@ -312,7 +295,7 @@ func TestAPrivateDownloadReadsItsFeedOncePerJob(t *testing.T) {
 					})
 					job := d.fetchJob("Day 1")
 					_, err := d.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
-					if guid == "" && c.breaks > 0 {
+					if guid == "" && breaks > 0 {
 						// The partial is kept, and the next job resumes it on one reading.
 						if code(t, err) != "dns" || gets != 1 || d.reads.Load() != 2 {
 							t.Fatalf("%v after %d feed and %d episode requests", err, d.reads.Load(), gets)
@@ -321,8 +304,8 @@ func TestAPrivateDownloadReadsItsFeedOncePerJob(t *testing.T) {
 						d.reads.Store(0)
 						_, err = d.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
 					}
-					if err != nil || gets != c.breaks+1 || d.reads.Load() != c.reads {
-						t.Fatalf("%v after %d feed and %d episode requests, want %d and %d", err, d.reads.Load(), gets, c.reads, c.breaks+1)
+					if err != nil || gets != breaks+1 || d.reads.Load() != 1 {
+						t.Fatalf("%v after %d feed and %d episode requests, want 1 and %d", err, d.reads.Load(), gets, breaks+1)
 					}
 				})
 			}

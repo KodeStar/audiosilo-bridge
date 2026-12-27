@@ -3396,7 +3396,7 @@ internal/
             before every GET of the job, not only the first: a retry may go out
             long after, and find the next episode at the address. After a GET of
             the episode's that did not end in its file, only a reading asked for
-            since then counts, in the same job (sent) or the next (noteUnsaved,
+            since then counts, in the same job (sent) or the next (noteGet,
             memory only); the show's other downloads go on sharing. A whole
             download kept from before asks nothing. As the feed may have another address
             than feed.json, or tag its addresses anew at every request, the record

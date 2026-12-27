@@ -434,29 +434,34 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 	}()
 	rep.Progress(jobs.Progress{Step: "resolving", Code: jobs.SayResolvingEpisode})
 	// The episode's enclosure: resolved before the loop for a kept partial its
-	// record names the source of, and before every GET (download). It is
-	// resolved once per job, a private feed fetched for it, but for an episode
-	// with no guid: a GET after another one (sent) may go out long after it and
-	// find the next episode at the address, so its feed is read again first. A
-	// public one is asked before the first GET too (askFeed, which shares a
-	// reading for readingShared, but not one from before the episode's last
-	// download failed). A whole download kept needs no GET, so it is held to
-	// feed.json's enclosure, and the feed is asked only when it turns out to
-	// have changed on disk. A failure that may pass (the feed's fetch: DNS, the
-	// network, a timeout, a 429 or 5xx) says nothing of the partial held, which
-	// the exit keeps for the next attempt to resume (unresolved); any other (the
-	// feed gone, no enclosure for the episode in it) leaves nothing to resume it
-	// from.
+	// record names the source of, and before every GET (download). With a guid it
+	// is resolved once per job, a private feed fetched for it. With none its
+	// address may serve the next episode by the time of a later GET, so the feed
+	// is read again before a GET that follows another (sent), and a public one is
+	// asked before the first too (askFeed, noteGet). A whole download kept needs
+	// no GET, so it is held to feed.json's enclosure, and the feed is asked only
+	// when it turns out to have changed on disk. A failure that may pass (the
+	// feed's fetch: DNS, the network, a timeout, a 429 or 5xx) says nothing of the
+	// partial held, which the exit keeps for the next attempt to resume
+	// (unresolved); any other (the feed gone, no enclosure for the episode in it)
+	// leaves nothing to resume it from.
 	var enc podcast.Enclosure
 	// The episode's <podcast:chapters> URL: feed.json's, or for a private
 	// feed (whose feed.json keeps none) the one its feed names, once the
 	// enclosure is resolved from it.
 	chaptersURL := e.ChaptersURL
 	sent := false // a GET went out since the enclosure was resolved
-	after := s.unsavedAt(lib.ID, f.ShowID, e.ID)
+	// A GET that did not end in the episode's file: the next one, of this job or
+	// a later one, needs a reading of the public feed asked for after now.
+	note := func() {
+		if sent && !f.Private && e.GUID == "" {
+			s.noteGet(lib.ID, f.ShowID, e.ID)
+		}
+		sent = false
+	}
 	defer func() {
-		if err != nil && sent && !f.Private && e.GUID == "" {
-			s.noteUnsaved(lib.ID, f.ShowID, e.ID)
+		if err != nil {
+			note()
 		}
 	}()
 	resolve := func() (podcast.Enclosure, error) {
@@ -464,11 +469,8 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		if enc.URL != "" && (!download || e.GUID != "" || f.Private && !sent) {
 			return enc, nil
 		}
-		if sent {
-			after = s.o.Now()
-		}
-		got, err := s.currentItem(ctx, lib.ID, f, e, download, after)
-		sent = sent && ctx.Err() != nil // the job's own end: the feed was not read
+		note()
+		got, err := s.currentItem(ctx, lib.ID, f, e, download)
 		enc, chaptersURL = got.Enclosure, got.ChaptersURL
 		unresolved = mayPass(err)
 		return enc, err
@@ -936,15 +938,14 @@ func servesAnother(f *podcast.Feed, e podcast.Episode) bool {
 // currentItem is episode e as its feed lists it now, for its enclosure (and
 // its chapters URL): e from feed.json, or for a private feed (whose
 // feed.json keeps no URL) the item of the feed itself, fetched again. So it is
-// for a public feed's episode with no guid that is to be downloaded (itemNow,
-// after being askFeed's).
-func (s *service) currentItem(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode, download bool, after time.Time) (podcast.Episode, error) {
+// for a public feed's episode with no guid that is to be downloaded (itemNow).
+func (s *service) currentItem(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode, download bool) (podcast.Episode, error) {
 	if !f.Private {
 		if e.Enclosure.URL == "" {
 			return podcast.Episode{}, fail("enclosure_missing", "The episode has no available enclosure.")
 		}
 		if e.GUID == "" && download {
-			return s.itemNow(ctx, lib, f, e, after)
+			return s.itemNow(ctx, lib, f, e)
 		}
 		return e, nil
 	}
