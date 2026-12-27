@@ -110,9 +110,11 @@ type shared struct {
 	// changes once set.
 	owners map[string]map[string]owner
 	// readings holds, per show, its public feed as last read for a download
-	// (askFeed), and silent since when a show's feed has not answered (heard).
+	// (askFeed), silent since when a show's feed has not answered (heard), and
+	// unsaved when an episode's last download failed after a GET (noteUnsaved).
 	readings map[string]reading
 	silent   map[string]time.Time
+	unsaved  map[string]time.Time
 }
 
 // owner is a feed.json as it was right before it was read, and the show it
@@ -229,7 +231,7 @@ func New(o Options) *Subscribe {
 	if o.WriteProbe == nil {
 		o.WriteProbe = mapping.ProbeWritable
 	}
-	return &Subscribe{s: &service{o: o, shared: &shared{locks: map[string]*lock{}, indexed: map[string]bool{}, merges: map[string]int{}, migrated: map[string]bool{}, unfound: map[string]time.Time{}, owners: map[string]map[string]owner{}, readings: map[string]reading{}, silent: map[string]time.Time{}}}}
+	return &Subscribe{s: &service{o: o, shared: &shared{locks: map[string]*lock{}, indexed: map[string]bool{}, merges: map[string]int{}, migrated: map[string]bool{}, unfound: map[string]time.Time{}, owners: map[string]map[string]owner{}, readings: map[string]reading{}, silent: map[string]time.Time{}, unsaved: map[string]time.Time{}}}}
 }
 func (h *Subscribe) PollJob() *Poll { return &Poll{s: h.s} }
 func (h *Subscribe) Kind() string   { return SubscribeKind }

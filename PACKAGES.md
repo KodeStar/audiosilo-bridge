@@ -3383,17 +3383,22 @@ internal/
             private feed's JSON titles are redacted as its show notes' are
             (podcast.RedactStamps).
             The enclosure (currentItem) is feed.json's for a public feed's
-            episode with a guid, with no request. A private feed is fetched for
-            each. So is a public one for an episode with no guid (bridge#221,
-            reading.go), as its address may serve the next episode before a poll
-            sees that; an episode the feed dropped keeps its address unless the
-            next poll would give it to another (itemNow, enclosure_missing).
+            episode with a guid, with no request. A private feed is fetched once
+            per job, and for an episode with no guid again before every GET after
+            the job's first (nothing of it is kept past the job). A public one is
+            asked for an episode with no guid too (bridge#221, reading.go), as
+            its address may serve the next episode before a poll sees that; an
+            episode the feed dropped keeps its address unless the next poll would
+            give it to another (itemNow, enclosure_missing).
             askFeed shares one reading, or its failure, for two minutes among the
             show's downloads (memory only; a poll or follow that saved changes
             ends it), then asks with its ETag and Last-Modified. It is asked
             before every GET of the job, not only the first: a retry may go out
-            long after, and find the next episode at the address. A whole download
-            kept from before asks nothing. As the feed may have another address
+            long after, and find the next episode at the address. After a GET of
+            the episode's that did not end in its file, only a reading asked for
+            since then counts, in the same job (sent) or the next (noteUnsaved,
+            memory only); the show's other downloads go on sharing. A whole
+            download kept from before asks nothing. As the feed may have another address
             than feed.json, or tag its addresses anew at every request, the record
             holds what feed.json had too (checkpoint.Listed): while that is the
             same, a whole download is published and a partial from the same path
@@ -3401,8 +3406,9 @@ internal/
             (netguard.Retryable) fails the fetch with the feed's code, a resumable
             partial kept, until the feed has not answered polls or downloads for
             12 hours (heard, feedSilent; counted from the Bridge's start at the
-            earliest, so under a day for one restarted every night); then, and at once for a feed that is gone (404, 410, not a
-            feed), the episode is downloaded from feed.json's address.
+            earliest, so under a day for one restarted every night); then, and at
+            once for a feed that is gone (404, 410, not a feed), the episode is
+            downloaded from feed.json's address.
             The list of chapters is made once per generation: a poll
             (show notes changed or not) and a fetch that reuses the audio
             never rewrite it.

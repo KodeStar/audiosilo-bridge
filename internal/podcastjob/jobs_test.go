@@ -246,6 +246,31 @@ func (h *harness) claim(url string, private bool) jobs.Job {
 	}
 	return job
 }
+
+// noFileHolds fails the test when a file of the library or the data directory
+// holds secret.
+func (h *harness) noFileHolds(secret string) {
+	h.t.Helper()
+	for _, dir := range []string{h.mount, h.data} {
+		if err := filepath.WalkDir(dir, func(name string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.Type().IsRegular() {
+				b, err := os.ReadFile(name)
+				if err != nil {
+					return err
+				}
+				if bytes.Contains(b, []byte(secret)) {
+					h.t.Errorf("plaintext private URL in %s", name)
+				}
+			}
+			return nil
+		}); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+}
 func (h *harness) finish(job jobs.Job, result any, err error) {
 	h.t.Helper()
 	raw, e := json.Marshal(result)
@@ -383,25 +408,7 @@ func TestPrivateSealingNoLeakResumeAndMissingSecret(t *testing.T) {
 	if bytes.Contains(raw, []byte("SECRET123")) {
 		t.Fatal("URL leaked into server_jobs")
 	}
-	for _, dir := range []string{h.mount, h.data} {
-		if err := filepath.WalkDir(dir, func(name string, entry os.DirEntry, err error) error {
-			if err != nil {
-				return err
-			}
-			if entry.Type().IsRegular() {
-				b, err := os.ReadFile(name)
-				if err != nil {
-					return err
-				}
-				if bytes.Contains(b, []byte("SECRET123")) {
-					t.Errorf("plaintext private URL in %s", name)
-				}
-			}
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
+	h.noFileHolds("SECRET123")
 	show := "Example Show"
 	poll := jobs.Job{Kind: PollKind, LibraryID: job.LibraryID, Path: &show, Params: json.RawMessage(`{}`)}
 	res, err = resumed.PollJob().Run(context.Background(), poll, jobs.LocalReporter())

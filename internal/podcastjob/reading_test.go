@@ -1,6 +1,7 @@
 package podcastjob
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -20,14 +21,16 @@ import (
 	"github.com/kodestar/audiosilo-bridge/internal/podcast"
 )
 
-// daily is a public show whose feed and clock a test sets.
+// daily is a show whose feed and clock a test sets.
 type daily struct {
 	*harness
 	t     *testing.T
+	url   string // the feed's address
 	feed  string // the feed's items
 	fails error  // how the feed's requests fail
 	reads atomic.Int32
 	since []string // each request's If-None-Match
+	urls  []string // each request's URL
 	now   time.Time
 	job   int64
 }
@@ -41,9 +44,22 @@ func dailyItem(n int, guid, url string) string {
 	return fmt.Sprintf(`<item>%s<title>Day %d</title><pubDate>%02d Oct 2026 06:00:00 +0000</pubDate><enclosure url="%s" type="audio/mpeg"/></item>`, guid, n, n, url)
 }
 
-// followDaily follows a show listing items; its feed answers 304 to the ETag of
-// what it lists.
+// followDaily follows a public show listing items; its feed answers 304 to the
+// ETag of what it lists.
 func followDaily(t *testing.T, items ...string) *daily {
+	t.Helper()
+	return followDailyAt(t, "", items...)
+}
+
+// The two ways an address makes its feed a private one.
+const (
+	tokenFeed = "/daily?token=SECRET123"
+	basicFeed = "listener:SECRET123@/daily" // Basic auth
+)
+
+// followDailyAt is followDaily for the private feed at private (tokenFeed or
+// basicFeed; "": the public one).
+func followDailyAt(t *testing.T, private string, items ...string) *daily {
 	t.Helper()
 	d := &daily{harness: newHarness(t), t: t, feed: strings.Join(items, ""), now: time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)}
 	s := d.handler.s
@@ -52,7 +68,7 @@ func followDaily(t *testing.T, items ...string) *daily {
 	s.o.Wait = func(context.Context, time.Duration) error { return nil }
 	s.o.Fetcher = feedFetcher(func(_ context.Context, r netguard.Request) (*netguard.Response, error) {
 		d.reads.Add(1)
-		d.since = append(d.since, r.ETag)
+		d.since, d.urls = append(d.since, r.ETag), append(d.urls, r.URL)
 		if d.fails != nil {
 			return nil, d.fails
 		}
@@ -64,11 +80,22 @@ func followDaily(t *testing.T, items ...string) *daily {
 		out.Body = []byte(`<rss version="2.0"><channel><title>Daily</title>` + d.feed + `</channel></rss>`)
 		return out, nil
 	})
-	if _, err := d.handler.Run(context.Background(), d.claim(d.http.URL+"/daily", false), jobs.LocalReporter()); err != nil {
+	host, _ := strings.CutPrefix(d.http.URL, "http://")
+	user, at, found := strings.Cut(cmp.Or(private, "/daily"), "@")
+	if found {
+		user += "@"
+	} else {
+		user, at = "", user
+	}
+	d.url = "http://" + user + host + at
+	if _, err := d.handler.Run(context.Background(), d.claim(d.url, private != ""), jobs.LocalReporter()); err != nil {
 		t.Fatal(err)
 	}
+	if d.read(dailyShow).Private != (private != "") {
+		t.Fatal("not the feed asked for")
+	}
 	d.reads.Store(0)
-	d.since = nil
+	d.since, d.urls = nil, nil
 	return d
 }
 
@@ -160,8 +187,9 @@ func TestAnEpisodeIsDownloadedFromWhereItsFeedHasItNow(t *testing.T) {
 
 // A later GET of the same job (the host broke the first one off, or the partial
 // changed on disk) may go out long after the feed was read: the feed is asked
-// again, as the address may serve the next episode by then. A strong ETag alone
-// does not tell: the host answers a resume of another file with all of it.
+// again, as the address may serve the next episode by then, however short a time
+// ago it was read. A strong ETag alone does not tell: the host answers a resume
+// of another file with all of it. So it is for a private feed.
 func TestALaterGetAsksTheFeedAgain(t *testing.T) {
 	requireProbe(t)
 	const latest, archived = "/audio.mp3", "/audio?archive=1"
@@ -175,12 +203,21 @@ func TestALaterGetAsksTheFeedAgain(t *testing.T) {
 		{"replaced and archived", dailyItem(2, "", latest) + dailyItem(1, "", archived), archived},
 		{"unchanged", first, latest},
 	} {
-		for _, broken := range []string{"no ETag", "ETag", "on disk"} {
-			t.Run(c.name+", "+broken, func(t *testing.T) {
-				d := followDaily(t, first)
+		for _, run := range []struct {
+			broken, private string
+			after           time.Duration
+		}{
+			{"no ETag", "", 40 * time.Minute}, {"ETag", "", 40 * time.Minute}, {"on disk", "", 40 * time.Minute},
+			{"no ETag", "", time.Second}, {"ETag", "", time.Second}, {"on disk", "", time.Second},
+			{"no ETag", tokenFeed, time.Second}, {"ETag", tokenFeed, 40 * time.Minute}, {"on disk", tokenFeed, time.Second},
+			{"no ETag", basicFeed, 40 * time.Minute}, {"ETag", basicFeed, time.Second},
+		} {
+			broken := run.broken
+			t.Run(fmt.Sprintf("%s, %s, %s, private %q", c.name, broken, run.after, run.private), func(t *testing.T) {
+				d := followDailyAt(t, run.private, first)
 				own := data(t, "chap-v23.mp3")
 				later := func() {
-					d.now = d.now.Add(40 * time.Minute)
+					d.now = d.now.Add(run.after)
 					d.feed = c.now
 				}
 				var asked []string
@@ -212,8 +249,14 @@ func TestALaterGetAsksTheFeedAgain(t *testing.T) {
 					return nil
 				}
 				err := d.fetch("Day 1")
-				if d.reads.Load() != 2 {
-					t.Fatalf("%d feed requests, want 2", d.reads.Load())
+				if !slices.Equal(d.urls, []string{d.url, d.url}) {
+					t.Fatalf("feed requests %q, want 2", d.urls)
+				}
+				if run.private != "" {
+					d.noFileHolds("SECRET123")
+					if err != nil && strings.Contains(err.Error(), "SECRET123") {
+						t.Fatal("the error names the feed's address:", err)
+					}
 				}
 				if c.from == "" {
 					if code(t, err) != "enclosure_missing" || len(asked) != 1 || d.episode("Day 1").Fetch != nil {
@@ -230,6 +273,124 @@ func TestALaterGetAsksTheFeedAgain(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A private feed is read once per job while its GETs do not fail, whether the
+// episode has a guid or not, and a partial kept or not; with a guid, however many
+// GETs the job makes.
+func TestAPrivateDownloadReadsItsFeedOncePerJob(t *testing.T) {
+	requireProbe(t)
+	own := data(t, "chap-v23.mp3")
+	half := len(own) / 2
+	for _, private := range []string{tokenFeed, basicFeed} {
+		for _, guid := range []string{"", "one"} {
+			for _, c := range []struct {
+				name   string
+				breaks int // the GETs broken off halfway, after which the feed does not answer
+				reads  int32
+			}{{"no failure", 0, 1}, {"a GET broken off", 1, 1}} {
+				t.Run(fmt.Sprintf("%s, guid %q, private %q", c.name, guid, private), func(t *testing.T) {
+					d := followDailyAt(t, private, dailyItem(1, guid, "/audio.mp3"))
+					gets := 0
+					setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+						gets++
+						w.Header().Set("ETag", `"one"`)
+						switch {
+						case gets <= c.breaks:
+							if guid == "" {
+								d.fails = fail("dns", "The feed host could not be resolved.")
+							}
+							w.Header().Set("Content-Length", strconv.Itoa(len(own)))
+							w.Write(own[:half])
+						case r.Header.Get("Range") != "":
+							w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", half, len(own)-1, len(own)))
+							w.WriteHeader(206)
+							w.Write(own[half:])
+						default:
+							w.Write(own)
+						}
+					})
+					job := d.fetchJob("Day 1")
+					_, err := d.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
+					if guid == "" && c.breaks > 0 {
+						// The partial is kept, and the next job resumes it on one reading.
+						if code(t, err) != "dns" || gets != 1 || d.reads.Load() != 2 {
+							t.Fatalf("%v after %d feed and %d episode requests", err, d.reads.Load(), gets)
+						}
+						d.fails = nil
+						d.reads.Store(0)
+						_, err = d.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
+					}
+					if err != nil || gets != c.breaks+1 || d.reads.Load() != c.reads {
+						t.Fatalf("%v after %d feed and %d episode requests, want %d and %d", err, d.reads.Load(), gets, c.reads, c.breaks+1)
+					}
+				})
+			}
+		}
+	}
+}
+
+// A download that failed after a GET is not tried again on a reading of the feed
+// from before that: the publisher may have replaced the file since. The show's
+// other downloads go on sharing it, and the retry's own is shared again.
+func TestAFailedDownloadIsNotTriedAgainOnAnOldReading(t *testing.T) {
+	requireProbe(t)
+	const latest = "/audio.mp3"
+	others := dailyItem(2, "", "/audio?n=2") + dailyItem(3, "", "/audio?n=3") + dailyItem(4, "", "/audio?n=4")
+	d := followDaily(t, dailyItem(1, "", latest), others)
+	var asked int // the GETs of the one address
+	audio := func(w http.ResponseWriter, r *http.Request) {
+		d.now = d.now.Add(time.Second)
+		if r.URL.String() == latest {
+			asked++
+			w.Header().Set("Content-Length", "100000")
+			w.Write(make([]byte, 1000))
+			return
+		}
+		w.Write(data(t, "plain.mp3"))
+	}
+	setAudio(d.harness, audio)
+	fetch := func(title, want string, reads int32, gets int) {
+		t.Helper()
+		got := ""
+		if err := d.fetch(title); err != nil {
+			got = code(t, err)
+		}
+		if got != want || d.reads.Load() != reads || asked != gets {
+			t.Fatalf("%s: %q after %d feed requests and %d GETs, want %q after %d and %d", title, got, d.reads.Load(), asked, want, reads, gets)
+		}
+	}
+	fetch("Day 2", "", 1, 0)
+	fetch("Day 1", "network", 3, 3) // three GETs, the first on the shared reading
+	fetch("Day 3", "", 3, 3)
+	d.now = d.now.Add(time.Second)
+	d.feed = dailyItem(5, "", latest) + others
+	fetch("Day 1", "enclosure_missing", 4, 3)
+	d.now = d.now.Add(time.Second)
+	fetch("Day 4", "", 4, 3)
+	fetch("Day 1", "enclosure_missing", 4, 3)
+
+	// Nor is one that ended (the Bridge's stop, a cancel) while it read the feed
+	// again.
+	d = followDaily(t, dailyItem(1, "", latest), others)
+	asked = 0
+	ctx, stop := context.WithCancel(context.Background())
+	answers := d.handler.s.o.Fetcher
+	d.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+		if asked > 0 {
+			stop()
+			return nil, netguard.Classify(ctx, ctx.Err())
+		}
+		return answers.Fetch(ctx, r)
+	})
+	setAudio(d.harness, audio)
+	if _, err := d.handler.FetchJob().Run(ctx, d.fetchJob("Day 1"), jobs.LocalReporter()); err == nil || asked != 1 {
+		t.Fatal(err, asked)
+	}
+	d.handler.s.o.Fetcher = answers
+	d.now = d.now.Add(time.Second)
+	d.feed = dailyItem(5, "", latest) + others
+	fetch("Day 1", "enclosure_missing", 2, 1)
 }
 
 // A cache may answer with an earlier copy of the feed than the one the last poll
@@ -353,7 +514,7 @@ func TestAWholeDownloadKeptAsksNoFeed(t *testing.T) {
 			}
 			s.o.Fault = nil
 			d.feed = dailyItem(2, "", "/audio.mp3")
-			d.now = d.now.Add(time.Hour)
+			d.now = d.now.Add(time.Second)
 			d.reads.Store(0)
 			if changed {
 				left := partials(filepath.Join(d.mount, dailyShow))
