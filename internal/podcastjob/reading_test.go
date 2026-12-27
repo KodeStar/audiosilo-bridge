@@ -376,6 +376,37 @@ func TestAFailedDownloadIsNotTriedAgainOnAnOldReading(t *testing.T) {
 	fetch("Day 1", "enclosure_missing", 2, 1)
 }
 
+// A retry that asks the feed again and gets no answer fails alone: the show's
+// other downloads go on from the reading they share, as long as it stands.
+func TestARetrysUnansweredFeedKeepsTheSharedReading(t *testing.T) {
+	requireProbe(t)
+	d := followDaily(t, dailyItem(1, "", "/audio?n=1"), dailyItem(2, "", "/audio?n=2"), dailyItem(3, "", "/audio?n=3"), dailyItem(4, "", "/audio?n=4"))
+	setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+		d.now = d.now.Add(time.Second)
+		if r.URL.RawQuery == "n=1" {
+			d.fails = fail("dns", "The feed host could not be resolved.")
+			w.Header().Set("Content-Length", "100000")
+			w.Write(make([]byte, 1000))
+			return
+		}
+		w.Write(data(t, "plain.mp3"))
+	})
+	if err := d.fetch("Day 2"); err != nil || d.reads.Load() != 1 {
+		t.Fatal(err, d.reads.Load())
+	}
+	if err := d.fetch("Day 1"); code(t, err) != "dns" || d.reads.Load() != 2 {
+		t.Fatal(err, d.reads.Load())
+	}
+	if err := d.fetch("Day 3"); err != nil || d.reads.Load() != 2 {
+		t.Fatalf("%v after %d feed requests, want the shared reading", err, d.reads.Load())
+	}
+	// Past its two minutes the feed is asked, and has not answered.
+	d.now = d.now.Add(readingShared)
+	if err := d.fetch("Day 4"); code(t, err) != "dns" || d.reads.Load() != 3 {
+		t.Fatal(err, d.reads.Load())
+	}
+}
+
 // A cache may answer with an earlier copy of the feed than the one the last poll
 // saved, and has the archived episode at the address the next one has by now:
 // nothing is downloaded until the two agree. So it is when that copy lists an

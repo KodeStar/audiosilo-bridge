@@ -57,7 +57,8 @@ func (s *service) readFeed(ctx context.Context, raw string, last reading) (readi
 
 // askFeed is public show f's feed as it is now, or as it was read within
 // readingShared, if it was asked for later than after and no poll has saved
-// another since. A failure is shared as long.
+// another since. A failure is shared as long, but for one of a request made only
+// for after: the reading before it still serves the show's other downloads.
 func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after time.Time) (*podcast.Parsed, error) {
 	raw, err := s.feedURL(f.FeedURL, false, "", "The saved feed URL is invalid.")
 	if err != nil {
@@ -76,7 +77,9 @@ func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after
 	if last.url != raw {
 		last = reading{url: raw}
 	}
-	if since := s.o.Now().Sub(last.at); since >= 0 && since < readingShared && last.asked.After(after) && last.merges == merges {
+	since := s.o.Now().Sub(last.at)
+	shared := since >= 0 && since < readingShared && last.merges == merges
+	if shared && last.asked.After(after) {
 		return last.items, last.err
 	}
 	asked := s.o.Now()
@@ -85,6 +88,9 @@ func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after
 		return nil, err // the job's own end, which says nothing of the feed
 	}
 	s.heard(ctx, lib, f.ShowID, err)
+	if err != nil && shared && last.err == nil {
+		return nil, err
+	}
 	next.merges, next.asked, next.at, next.err = merges, asked, s.o.Now(), err
 	s.mu.Lock()
 	defer s.mu.Unlock()
