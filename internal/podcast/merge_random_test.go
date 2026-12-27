@@ -1,6 +1,7 @@
 package podcast
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -17,7 +18,7 @@ func surely(e, kept *Episode) int {
 	both := e.Title == kept.Title && e.Published == kept.Published
 	near := EnclosureBase(e.Enclosure.URL) == EnclosureBase(kept.Enclosure.URL)
 	switch like := sameListing(e, kept); {
-	case Identity(*e) == Identity(*kept):
+	case e.GUID != "" && e.GUID == kept.GUID:
 		return 7
 	case near && like == alikeExactly:
 		return 6
@@ -137,7 +138,20 @@ func TestMergeHoldsForFeedsThatChangeAtRandom(t *testing.T) {
 					for n := range items {
 						sure := surely(&items[n], k)
 						best[sure]++
-						if id, in := listed[Identity(items[n])]; in && fresh(id) && sure > by {
+						// Once another one had its address, only its title and date
+						// together bring back an episode with no guid. And an item
+						// without one is, for want of it, only the one there without,
+						// also by its title or its date alone when that one was there
+						// as late. One with a guid is the one without only by both, while
+						// an item without is at the address.
+						e := &items[n]
+						left := sure < 4 && AddressReused(&Feed{Episodes: before}, k) ||
+							sure < 4 && e.GUID == "" && k.GUID != "" && slices.ContainsFunc(before, func(o Episode) bool {
+								return Identity(o) == Identity(*e) && (sure == 2 || lastThere(&o) >= lastThere(k)) ||
+									sure == 2 && o.GUID == "" && o.ID == EpisodeID(*e) // it moved on
+							}) ||
+							sure < 4 && e.GUID != "" && k.GUID == "" && own[urlIdentity(EnclosureBase(e.Enclosure.URL))] != nil
+						if id, in := listed[Identity(items[n])]; in && fresh(id) && sure > by && !left {
 							fail(fmt.Sprintf("%q is new though more surely %q", items[n].Title, k.ID))
 						}
 						for m := range before {
@@ -204,5 +218,87 @@ func TestMergeHoldsForFeedsThatChangeAtRandom(t *testing.T) {
 	}
 	if untied < 1000 || taken < 1000 {
 		t.Fatalf("the feeds made say too little: %d without a tie, %d kept", untied, taken)
+	}
+}
+
+// Whatever a feed with no guids that puts each new episode at one address does
+// (days missed, earlier ones archived or dropped, a
+// title or a date corrected, an earlier copy of the feed served once more, or an
+// empty one), each episode is the audio it was first saved with.
+func TestMergeKnowsTheAudioOfAReusedAddressAtRandom(t *testing.T) {
+	t.Parallel()
+	for seed := range int64(1000) {
+		r := rand.New(rand.NewSource(seed))
+		s := newReusedShow(r.Intn(2) == 0)
+		// How many days the feed lists. With one title for all of them only a
+		// feed that lists them all tells a new one from a moved date.
+		window, news := 1+r.Intn(4), r.Intn(4) == 0
+		if news {
+			window = 1000
+		}
+		latest := []string{latestURL, tokenURL, getURL}[r.Intn(3)]
+		var days []day
+		next := func() {
+			n := len(days) + 1
+			if n > 1 {
+				days[n-2].url = archiveURL(n - 1)
+			}
+			d := day{fmt.Sprint(n), fmt.Sprint("Day ", n), time.Date(2026, 9, n, 6, 0, 0, 0, time.UTC).Format(time.RFC3339), latest}
+			if news {
+				d.title = "News"
+			}
+			days = append(days, d)
+		}
+		next()
+		var said, before []day
+		saved := map[string]day{} // each episode as the show has it
+		history := ""
+		for poll := range 12 {
+			var items []day
+			switch what := r.Intn(8); {
+			case poll > 0 && what == 0:
+				// an empty feed
+			case poll > 0 && what == 1:
+				items = before // an earlier copy
+			default:
+				// One change at a time to an episode the show has as it is now:
+				// nothing tells one that was given two apart from another.
+				newest := &days[len(days)-1]
+				listed := slices.Contains(said, *newest)
+				switch was := saved[newest.audio]; {
+				case poll == 0 || was.title != newest.title || was.date != newest.date:
+				case what == 2 && listed && !news:
+					newest.title += ", again"
+				case what == 3 && listed:
+					at, _ := time.Parse(time.RFC3339, newest.date)
+					newest.date = at.Add(time.Minute).Format(time.RFC3339)
+				default:
+					for range r.Intn(3) {
+						next()
+					}
+				}
+				if latest == tokenURL {
+					days[len(days)-1].url = tokenURL + fmt.Sprint(r.Intn(1000))
+				}
+				items = slices.Clone(days[max(0, len(days)-window):])
+			}
+			for _, d := range items {
+				saved[d.audio] = d
+			}
+			before, said = said, items
+			fed := slices.Clone(items)
+			r.Shuffle(len(fed), func(i, j int) { fed[i], fed[j] = fed[j], fed[i] })
+			history += fmt.Sprintf("%v\n", fed)
+			if wrong := s.poll(fed); wrong != "" {
+				t.Fatalf("seed %d, private %v, poll %d: %s\n%s", seed, s.f.Private, poll, wrong, history)
+			}
+			was, _ := json.Marshal(s.f)
+			if wrong := s.poll(fed); wrong != "" {
+				t.Fatalf("seed %d, private %v, poll %d again: %s\n%s", seed, s.f.Private, poll, wrong, history)
+			}
+			if is, _ := json.Marshal(s.f); !bytes.Equal(was, is) {
+				t.Fatalf("seed %d, private %v, poll %d: the same feed again changed the show\n%s", seed, s.f.Private, poll, history)
+			}
+		}
 	}
 }

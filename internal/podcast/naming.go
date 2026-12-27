@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -79,11 +80,25 @@ func Identity(e Episode) string {
 		return "guid:" + e.GUID
 	}
 	if e.Enclosure.URL != "" {
-		return "url:" + EnclosureBase(e.Enclosure.URL)
+		return urlIdentity(EnclosureBase(e.Enclosure.URL))
 	}
 	return "title:" + e.Title + "|" + e.Published
 }
-func EpisodeID(e Episode) string { return FeedURLHash(Identity(e))[:16] }
+
+// urlIdentity is the identity of an episode with no guid at the address base
+// (EnclosureBase).
+func urlIdentity(base string) string { return "url:" + base }
+
+func EpisodeID(e Episode) string { return numberedID(Identity(e), 1) }
+
+// numberedID is the id of the nth episode of one identity: EpisodeID for the
+// first, and one of its own for each that came to the address of an earlier one.
+func numberedID(identity string, n int) string {
+	if n > 1 {
+		identity += "#" + strconv.Itoa(n)
+	}
+	return FeedURLHash(identity)[:16]
+}
 
 // EpisodePath is assigned once. used includes retained episodes and disk entries.
 func EpisodePath(show string, e Episode, ext string, used map[string]bool) string {

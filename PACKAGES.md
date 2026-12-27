@@ -3178,8 +3178,8 @@ internal/
             failures, respecting Retry-After (a wait the caller's deadline cuts
             ends on the last failure, not a timeout). A Fetch waits 15 s for an
             answer's headers, 30 s for a gap in its body, 3 min in all; a feed's
-            (Request.Patient, bridge#153: a follow's, a poll's and a private
-            feed's asked again for an enclosure) waits 60 s for each and 5 min
+            (Request.Patient, bridge#153: a follow's, a poll's and one asked
+            again for an enclosure) waits 60 s for each and 5 min
             in all (PatientLimit), as some hosts build a large feed on demand or
             send it slowly, and starts no try later than 90 s in, so a silent
             host is asked twice. Nothing else is Patient. More than 10 redirects is
@@ -3207,27 +3207,62 @@ internal/
             produces plain text, keeping what only looks like a tag (a name that
             is no HTML element, "Vec<T>", or a tag left open at the end, "x<y").
             itunes:duration is S, M:S or H:M:S, a fraction of its seconds dropped.
-            Merge: every item first claims the kept episode of its own identity
-            or id, then the items left try the weak matches (enclosure, title and
-            date), so a weak match never takes an episode whose own item is still
-            listed. An enclosure's path does not make two items one episode when
-            both name a guid and the guids differ (sameListing, bridge#153:
-            "/play.mp3?id=1" and "?id=2", a "latest.mp3" replaced each day). At
-            one address the title or the date must agree too; when the query
-            differs both must (a missing date says nothing; the date alone never
-            says one episode). The surest match goes first over the whole feed
-            (Merge's match loop lists the order), so episodes of one date never
-            swap ids and files when every guid changes. A fetch refuses an episode
-            gone from the feed whose very address a listed one has
-            (enclosure_missing: it serves that one's audio now), but for a whole
-            download kept from before, which needs no GET. Items with no guid
-            keep the older rule: their id IS the enclosure's path, so telling
-            them apart would change ids that listeners' places hang on. A new
-            item with a guid is never such an item's alias for the missing guid
-            alone: the title or the date must say so, as between two guids.
-            Nor is any item one of an episode that moved from that address: with
-            no guid it gets an id of its own (EpisodeID's address is taken).
-            TestMergeHoldsForFeedsThatChangeAtRandom checks the whole.
+            Merge (match): every item first claims the kept episode of its own
+            guid or id, then the items left try the weak matches (enclosure,
+            title and date), so a weak match never takes an episode whose own
+            item is still listed. An enclosure's path does not make two items one
+            episode when both name a guid and the guids differ (sameListing,
+            bridge#153: "/play.mp3?id=1" and "?id=2", a "latest.mp3" replaced
+            each day). At one address the title or the date must agree too; when
+            the query differs both must (a missing date says nothing; the date
+            alone never says one episode). The surest match goes first over the
+            whole feed (match's loop lists the order), so episodes of one date
+            never swap ids and files when every guid changes.
+            Items with no guid (bridge#221): an address is no identity, so they
+            go through the same order, and one at a kept episode's address
+            (EnclosureBase, neither with a guid) is another episode when both
+            have a date and the title AND the date differ. One of them the same,
+            or a date missing, is still that episode (a corrected title, a moved
+            date): a feed that keeps one title for every episode, one address
+            and only the newest item still reads as one episode. The first
+            episode of an address has EpisodeID's id, each later one a numbered
+            id of its own (numberedID), so ids kept from before never change and
+            the ids tell who came to an address in which order (numbered,
+            addressAt; by first_seen, as a dropped one's number is given again).
+            Only the last to have the address (its holder: the last to come, or
+            one named after another address that moved there and left later, as
+            in a feed whose "slot2.mp3" is always the second newest) goes on
+            under an item there on less than its title and date together. Two
+            such items at one address in ONE feed stay one, the first. A private
+            feed.json keeps no address, so there the numbered ids alone say which
+            episodes were at an item's; the titles of items with no guid are
+            compared as redacted.
+            A new item with a guid is never a guidless item's alias for the
+            missing guid alone: the title or the date must say so, as between two
+            guids; nor does it go on, on less than its title and date together,
+            as a guidless episode whose address a guidless item of the feed has.
+            Once an episode with no guid was at the address, a guidless item there
+            is not one with a guid (its alias, or that kept episode going on) for
+            the missing guid alone, nor for the title or the date alone when the
+            one with none was there as late. Nor is any item one of an episode
+            that moved from that address.
+            A fetch refuses an episode gone from the feed whose very address a
+            listed one has, or, with no guid, whose address a later one had since
+            (AddressReused, listed or not): enclosure_missing, as it serves that
+            one's audio now, but for a whole download kept from before, which
+            needs no GET. One whose address a poll gave to another episode while
+            it downloaded, with a guid or not, is not saved (AddressTaken,
+            identity_changed). An
+            episode with no guid is downloaded from the item a poll would save as
+            it (ItemOf), never by its id's address nor by feed.json's: the feed is
+            asked again first, a public one through podcastjob's askFeed. An
+            address goes from an episode to a later one, so a feed that has it
+            where feed.json has a later one, or one of no known date, may be an
+            earlier copy (a cache's): nothing is downloaded before the next poll
+            (MovedBack, identity_changed).
+            TestMergeHoldsForFeedsThatChangeAtRandom checks the whole,
+            TestMergeKnowsTheAudioOfAReusedAddressAtRandom the items with no guid,
+            against the audio each episode is.
             EnclosureBase drops the query only when the path names an audio file
             (a download link's query tells episodes apart). Over the
             20,000-episode cap the removed, never-fetched episodes gone longest
@@ -3346,7 +3381,37 @@ internal/
             fetch's failure; it is not made at all with less than twice its
             timeout left of the fetch's ceiling (the publication's time). A
             private feed's JSON titles are redacted as its show notes' are
-            (podcast.RedactStamps). The list is made once per generation: a poll
+            (podcast.RedactStamps).
+            The enclosure (currentItem) is feed.json's for a public feed's
+            episode with a guid, with no request. A private feed is fetched once
+            per job, and for an episode with no guid again before every GET after
+            the job's first (nothing of it is kept past the job). A public one is
+            asked for an episode with no guid too (bridge#221, reading.go), as
+            its address may serve the next episode before a poll sees that; an
+            episode the feed dropped keeps its address unless the next poll would
+            give it to another (itemNow, enclosure_missing).
+            askFeed shares one reading, or its failure, for two minutes among the
+            show's downloads (memory only; a poll or follow that saved changes
+            ends it), then asks with its ETag and Last-Modified. It is asked
+            before every GET of the job, not only the first: a retry may go out
+            long after, and find the next episode at the address. After a GET of
+            the episode's that did not end in its file, only a reading asked for
+            since then counts, in the same job (sent) or the next (noteGet,
+            memory only); the show's other downloads go on sharing the one before,
+            also when that request fails. A whole download kept from before asks
+            nothing. As the feed may have another address than feed.json, or
+            tag its addresses anew at every request, the record
+            holds what feed.json had too (checkpoint.Listed): while that is the
+            same, a whole download is published and a partial from the same path
+            goes on. A failure that may pass
+            (netguard.Retryable) fails the fetch with the feed's code, a resumable
+            partial kept, until the feed has not answered polls or downloads for
+            12 hours (heard, feedSilent; counted from the Bridge's start at the
+            earliest, so under a day for one restarted every night); then, and at
+            once for a feed that is gone (404, 410, not a feed), the episode is
+            downloaded from where the feed was last read to have it, or from
+            feed.json's address when that is newer or nothing was read.
+            The list of chapters is made once per generation: a poll
             (show notes changed or not) and a fetch that reuses the audio
             never rewrite it.
             podcast.subscribe and podcast.poll (light lane): require the
