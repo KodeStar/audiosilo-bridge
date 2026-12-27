@@ -235,6 +235,97 @@ func TestMergeKeepsTheNextEpisodeFromOneWithAGuidBesideIt(t *testing.T) {
 	}
 }
 
+// Between items with a guid and items with none at one address, the address
+// alone makes no item the last episode there once the feed has the next one, and
+// one shared date or title makes no item with none the episode with a guid
+// beside it: neither left out of the show as its alias, nor given its file.
+func TestMergeKeepsEpisodesWithAndWithoutAGuidAtOneAddressApart(t *testing.T) {
+	t.Parallel()
+	const day0, day1, day2, day3 = "2026-09-01T06:00:00Z", "2026-10-01T06:00:00Z", "2026-10-02T06:00:00Z", "2026-10-03T06:00:00Z"
+	one, two := listedItem("", "Day 1", day1, latestURL), listedItem("", "Day 2", day2, latestURL)
+	guid := func(title, date, url string) Episode { return listedItem("guid "+title, title, date, url) }
+	for _, c := range []struct {
+		name  string
+		polls [][]Episode
+		added int // by the last poll
+	}{
+		{"both new", [][]Episode{{one}, {two, guid("Bonus", day3, latestURL)}}, 2},
+		{"both new, another query each", [][]Episode{{listedItem("", "Day 1", day1, tokenURL+"1")}, {listedItem("", "Day 2", day2, tokenURL+"2"), guid("Bonus", day3, tokenURL+"3")}}, 2},
+		{"both new, of the last one's date", [][]Episode{{one}, {two, guid("Bonus", day1, latestURL)}}, 2},
+		{"a guid at last, beside the next one", [][]Episode{{one}, {two, guid("Day 1", day1, latestURL)}}, 1},
+		{"the last one moved before", [][]Episode{{one, guid("Bonus", day3, latestURL)}, {listedItem("", "Day 1", day1, archiveURL(1)), guid("Bonus", day3, latestURL)}, {two, guid("Bonus", day3, latestURL)}}, 1},
+		{"of its date, listed", [][]Episode{{one, guid("Bonus", day2, latestURL)}, {two, guid("Bonus", day2, latestURL)}}, 1},
+		{"of its date, gone", [][]Episode{{one, guid("Bonus", day2, latestURL)}, {two}}, 1},
+		{"of its title, gone before", [][]Episode{{guid("Special", day0, latestURL)}, {guid("Special", day0, latestURL), listedItem("", "Day 1", day1, archiveURL(1))}, {one}, {listedItem("", "Special", day3, latestURL)}}, 1},
+		{"a guid at last", [][]Episode{{one}, {guid("The first", day2, latestURL)}}, 0},
+		{"no guid any more", [][]Episode{{one}, {two}, {guid("Bonus", day3, latestURL)}, {listedItem("", "Bonus", "2026-10-03T09:00:00Z", latestURL)}}, 0},
+	} {
+		for _, reversed := range []bool{false, true} {
+			f, now := &Feed{Episodes: []Episode{}}, time.Date(2026, 10, 4, 0, 0, 0, 0, time.UTC)
+			poll := func(items []Episode) int {
+				t.Helper()
+				if items = slices.Clone(items); reversed {
+					slices.Reverse(items)
+				}
+				now = now.Add(time.Hour)
+				added, err := Merge(f, &Parsed{Episodes: items}, "Show", now)
+				if err != nil {
+					t.Fatal(c.name, err)
+				}
+				return added
+			}
+			last := len(c.polls) - 1
+			for _, items := range c.polls[:last] {
+				poll(items)
+				for i := range f.Episodes {
+					if e := &f.Episodes[i]; e.Fetch == nil {
+						e.Fetch = &Fetch{Generation: 1, SHA256: e.Title}
+					}
+				}
+			}
+			for n, want := range []int{c.added, 0} { // the second changes nothing
+				if added := poll(c.polls[last]); added != want {
+					t.Fatalf("%s, reversed %v, poll %d: %d added, want %d: %+v", c.name, reversed, n, added, want, f.Episodes)
+				}
+			}
+			for _, item := range c.polls[last] {
+				n := slices.IndexFunc(f.Episodes, func(e Episode) bool {
+					return e.RemovedAt == "" && e.Title == item.Title && e.Published == item.Published
+				})
+				if n < 0 {
+					t.Fatalf("%s, reversed %v: %q is not in the show", c.name, reversed, item.Title)
+				}
+				if e := f.Episodes[n]; c.added > 0 && e.Fetch != nil && e.Fetch.SHA256 != e.Title {
+					t.Fatalf("%s, reversed %v: %q has the file of %q", c.name, reversed, e.Title, e.Fetch.SHA256)
+				}
+			}
+		}
+	}
+}
+
+// Two titles of a private feed that differ in an address alone are one in its
+// feed.json. Items with a guid, all given a new one, are never told by them:
+// each would be as likely to get the other's file.
+func TestMergeNeverTellsGuidsApartByARedactedTitle(t *testing.T) {
+	t.Parallel()
+	const day1 = "2026-10-01T06:00:00Z"
+	feed := func(guid string, order ...int) *Parsed {
+		p := &Parsed{}
+		for _, n := range order {
+			p.Episodes = append(p.Episodes, listedItem(fmt.Sprint(guid, n), fmt.Sprintf("At https://e.example.com/a/%d", n), day1, archiveURL(n)))
+		}
+		return p
+	}
+	for _, order := range [][]int{{1, 2}, {2, 1}} {
+		f := &Feed{Private: true, Episodes: []Episode{}}
+		for n, p := range []*Parsed{feed("a", 1, 2), feed("b", order...)} {
+			if added, err := Merge(f, p, "Show", time.Date(2026, 10, 2, n, 0, 0, 0, time.UTC)); err != nil || added != 2 {
+				t.Fatalf("%v, poll %d: %d added, want 2: %v", order, n, added, err)
+			}
+		}
+	}
+}
+
 // The number of a dropped episode (dropRemoved) is given again, so the last to
 // come to an address is the one first seen last, not the one with the highest
 // number: a private feed.json has nothing else to tell by.

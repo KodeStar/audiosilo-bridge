@@ -140,10 +140,17 @@ func TestMergeHoldsForFeedsThatChangeAtRandom(t *testing.T) {
 						best[sure]++
 						// Once another one had its address, only its title and date
 						// together bring back an episode with no guid. And an item
-						// without one is, for want of it, only the one there without.
+						// without one is, for want of it, only the one there without,
+						// also by its title or its date alone when that one was there
+						// as late. One with a guid is the one without only by both, while
+						// an item without is at the address.
 						e := &items[n]
 						left := sure < 4 && AddressReused(&Feed{Episodes: before}, k) ||
-							sure == 2 && e.GUID == "" && k.GUID != "" && slices.ContainsFunc(before, func(o Episode) bool { return Identity(o) == Identity(*e) })
+							sure < 4 && e.GUID == "" && k.GUID != "" && slices.ContainsFunc(before, func(o Episode) bool {
+								return Identity(o) == Identity(*e) && (sure == 2 || lastThere(&o) >= lastThere(k)) ||
+									sure == 2 && o.GUID == "" && o.ID == EpisodeID(*e) // it moved on
+							}) ||
+							sure < 4 && e.GUID != "" && k.GUID == "" && own[urlIdentity(EnclosureBase(e.Enclosure.URL))] != nil
 						if id, in := listed[Identity(items[n])]; in && fresh(id) && sure > by && !left {
 							fail(fmt.Sprintf("%q is new though more surely %q", items[n].Title, k.ID))
 						}

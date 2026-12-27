@@ -3235,12 +3235,17 @@ internal/
             under an item there on less than its title and date together. Two
             such items at one address in ONE feed stay one, the first. A private
             feed.json keeps no address, so there the numbered ids alone say which
-            episodes were at an item's; titles are compared as redacted.
+            episodes were at an item's; the titles of items with no guid are
+            compared as redacted.
             A new item with a guid is never a guidless item's alias for the
             missing guid alone: the title or the date must say so, as between two
-            guids; nor is a guidless one an alias of an item with a guid once an
-            episode with none was at the address. Nor is any item one of an
-            episode that moved from that address.
+            guids; nor does it go on, on less than its title and date together,
+            as a guidless episode whose address a guidless item of the feed has.
+            Once an episode with no guid was at the address, a guidless item there
+            is not one with a guid (its alias, or that kept episode going on) for
+            the missing guid alone, nor for the title or the date alone when the
+            one with none was there as late. Nor is any item one of an episode
+            that moved from that address.
             A fetch refuses an episode gone from the feed whose very address a
             listed one has, or, with no guid, whose address a later one had since
             (AddressReused, listed or not): enclosure_missing, as it serves that

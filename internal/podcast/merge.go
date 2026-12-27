@@ -169,9 +169,13 @@ func match(f *Feed, items []Episode) (claims []int, dup []bool) {
 		}
 	}
 	bases := make([]string, len(items)) // each item's enclosure path
+	bareNow := map[string]bool{}        // whether an item there has no guid
 	places := map[string]address{}      // the kept episodes at each of those still to match
 	for n, e := range items {
 		bases[n] = EnclosureBase(e.Enclosure.URL)
+		if addressOnly(&e) {
+			bareNow[bases[n]] = true
+		}
 		if claims[n] >= 0 || dup[n] {
 			continue
 		}
@@ -230,8 +234,17 @@ func match(f *Feed, items []Episode) (claims []int, dup []bool) {
 					continue
 				}
 				// The address's own episode has no guid either, so the item is
-				// that one or a new one: one with a guid beside it is neither.
-				if like == alike && e.GUID == "" && kept.GUID != "" && place.bare {
+				// that one or a new one, not one with a guid beside it: not for
+				// want of a guid, nor for the title or the date alone, unless the
+				// one with a guid was there later.
+				if e.GUID == "" && kept.GUID != "" && (like == alike && place.bare ||
+					like == alikeInPart && place.holder >= 0 && lastThere(&old[place.holder]) >= lastThere(&old[i])) {
+					continue
+				}
+				// The feed still names no guid there, so an item with one is not the
+				// episode with none for its address, nor for the title or the date
+				// alone: only for both.
+				if !claimed && like < alikeInAll && e.GUID != "" && old[i].GUID == "" && bareNow[bases[n]] {
 					continue
 				}
 				if claimed {
@@ -261,10 +274,14 @@ func match(f *Feed, items []Episode) (claims []int, dup []bool) {
 
 // redactTitles is a private feed's episodes with their titles as feed.json has
 // them, to compare: a saved title is redacted again at each write, and from the
-// second time on that changes nothing.
+// second time on that changes nothing. Only of those with no guid: two titles
+// may differ in an address alone, and one with a guid is known without them.
 func redactTitles(episodes []Episode) []Episode {
 	episodes = slices.Clone(episodes)
 	for i := range episodes {
+		if episodes[i].GUID != "" {
+			continue
+		}
 		episodes[i].Title = RedactText(RedactText(episodes[i].Title))
 	}
 	return episodes
@@ -310,7 +327,7 @@ type address struct {
 	// address it has (so many are saved), then those only their ids say were there.
 	kept  []int
 	saved int
-	bare  bool // one of them has no guid
+	bare  bool // one of them, or of those that came there, has no guid
 	// holder is the one with no guid that had the address last (-1: none, or
 	// it moved): the only one an item there can be on less than its title and
 	// its date. The ones before it left the address to the next.
@@ -329,6 +346,7 @@ func addressAt(old []Episode, ids map[string]int, urls map[string][]int, base st
 		if old[i].Enclosure.URL == "" {
 			at.kept = append(at.kept, i)
 		}
+		at.bare = at.bare || old[i].GUID == "" // also once it moved on
 		// A number is free again once its episode was dropped (dropRemoved).
 		if last < 0 || old[i].FirstSeen >= old[last].FirstSeen {
 			last = i
