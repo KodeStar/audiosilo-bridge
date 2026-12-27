@@ -122,7 +122,7 @@ func TestEpisodesOfAReusedAddressGetTheirOwnAudio(t *testing.T) {
 			if err := fetch("Day 2"); err != nil || gets.Load() != before {
 				t.Fatal("day 2 was downloaded again", err)
 			}
-			if e := episode("Day 2"); e.ID != two.ID || e.Path != two.Path || e.FirstSeen != two.FirstSeen || e.Fetch == nil || *e.Fetch != *two.Fetch {
+			if e := episode("Day 2"); e.ID != two.ID || e.Path != two.Path || e.FirstSeen != two.FirstSeen || !sameFetch(e.Fetch, two.Fetch) {
 				t.Fatalf("day 2 changed: %+v, was %+v", e, two)
 			}
 			has("Day 2")

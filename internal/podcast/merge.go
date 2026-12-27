@@ -26,12 +26,7 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 	ids := idIndex(old)
 	items := distinct(p.Episodes)
 	claims, dup := match(f, items)
-	owned := make([]bool, len(old))
-	for _, i := range claims {
-		if i >= 0 {
-			owned[i] = true
-		}
-	}
+	owned := make([]bool, len(old)) // the kept episodes an item continues
 	out := make([]Episode, 0, len(old)+len(items))
 	added := 0
 	for n, e := range items {
@@ -39,6 +34,7 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 			continue
 		}
 		if i := claims[n]; i >= 0 {
+			owned[i] = true
 			kept := old[i]
 			e.ID, e.Path, e.FirstSeen, e.Fetch = kept.ID, kept.Path, kept.FirstSeen, kept.Fetch
 		} else {
@@ -133,13 +129,19 @@ func match(f *Feed, items []Episode) (claims []int, dup []bool) {
 	addressOnly := func(e *Episode) bool { return e.GUID == "" && e.Enclosure.URL != "" }
 	for n, e := range items {
 		claims[n] = -1
-		if i, ok := identities[Identity(e)]; ok && !addressOnly(&e) {
+		if addressOnly(&e) {
+			continue
+		}
+		if i, ok := identities[Identity(e)]; ok {
 			owner[i], claims[n] = n, i
 		}
 	}
 	for n, e := range items {
+		if claims[n] >= 0 || addressOnly(&e) {
+			continue
+		}
 		i, ok := ids[EpisodeID(e)]
-		if !ok || claims[n] >= 0 || addressOnly(&e) {
+		if !ok {
 			continue
 		}
 		if owner[i] >= 0 {
@@ -167,9 +169,12 @@ func match(f *Feed, items []Episode) (claims []int, dup []bool) {
 		}
 	}
 	bases := make([]string, len(items)) // each item's enclosure path
-	places := map[string]address{}      // the kept episodes at each
+	places := map[string]address{}      // the kept episodes at each of those still to match
 	for n, e := range items {
 		bases[n] = EnclosureBase(e.Enclosure.URL)
+		if claims[n] >= 0 || dup[n] {
+			continue
+		}
 		if _, ok := places[bases[n]]; !ok {
 			places[bases[n]] = addressAt(old, ids, urls, bases[n])
 		}
@@ -201,8 +206,12 @@ func match(f *Feed, items []Episode) (claims []int, dup []bool) {
 			// item that claimed the episode has none: another title and another
 			// date say it is an episode of its own, never left out of the show.
 			take, place := -1, places[bases[n]]
-			for _, i := range slices.Backward(place.kept) {
-				if bare && old[i].GUID != "" || e.GUID != "" && old[i].Enclosure.URL == "" {
+			at := place.kept
+			if e.GUID != "" {
+				at = at[:place.saved]
+			}
+			for _, i := range slices.Backward(at) {
+				if bare && old[i].GUID != "" {
 					continue
 				}
 				kept, claimed := &old[i], owner[i] >= 0
@@ -283,15 +292,6 @@ func urlIndex(old []Episode) map[string][]int {
 	return urls
 }
 
-// numberedID is the id of the nth episode of one identity: EpisodeID for the
-// first, and one of its own for each that came to the address of an earlier one.
-func numberedID(identity string, n int) string {
-	if n > 1 {
-		identity += "#" + strconv.Itoa(n)
-	}
-	return FeedURLHash(identity)[:16]
-}
-
 // numbered is the kept episodes named after one identity, in the order they came.
 func numbered(ids map[string]int, identity string) []int {
 	var out []int
@@ -306,8 +306,11 @@ func numbered(ids map[string]int, identity string) []int {
 
 // address is what feed.json knows of one enclosure path.
 type address struct {
-	kept []int // the kept episodes there, in feed.json's order
-	bare bool  // one of them has no guid
+	// kept is the kept episodes there, in feed.json's order: first the ones whose
+	// address it has (so many are saved), then those only their ids say were there.
+	kept  []int
+	saved int
+	bare  bool // one of them has no guid
 	// holder is the one with no guid that had the address last (-1: none, or
 	// it moved): the only one an item there can be on less than its title and
 	// its date. The ones before it left the address to the next.
@@ -318,14 +321,14 @@ type address struct {
 // else the last to come, as their ids tell (numbered). A private feed.json keeps
 // no address, so there the ids alone say which episodes were at it.
 func addressAt(old []Episode, ids map[string]int, urls map[string][]int, base string) address {
-	at := address{kept: slices.Clone(urls[base]), holder: -1}
-	came := numbered(ids, "url:"+base)
-	for _, i := range came {
-		if old[i].Enclosure.URL == "" {
+	at := address{kept: urls[base], saved: len(urls[base]), holder: -1}
+	last := -1 // to come there, as the ids tell (-1: they tell nothing)
+	for _, i := range numbered(ids, urlIdentity(base)) {
+		if last = i; old[i].Enclosure.URL == "" {
 			at.kept = append(at.kept, i)
 		}
 	}
-	listed, latest := -1, -1
+	listed := -1
 	for _, i := range at.kept {
 		e := &old[i]
 		if e.GUID != "" {
@@ -335,19 +338,12 @@ func addressAt(old []Episode, ids map[string]int, urls map[string][]int, base st
 		if e.RemovedAt == "" && e.Enclosure.URL != "" {
 			listed = i
 		}
-		if latest < 0 || e.RemovedAt > old[latest].RemovedAt {
-			latest = i
+		if i == last || last < 0 && (at.holder < 0 || e.RemovedAt > old[at.holder].RemovedAt) {
+			at.holder = i
 		}
 	}
-	switch {
-	case listed >= 0:
+	if listed >= 0 {
 		at.holder = listed
-	case len(came) == 0:
-		at.holder = latest
-	default:
-		if last := came[len(came)-1]; old[last].GUID == "" && slices.Contains(at.kept, last) {
-			at.holder = last
-		}
 	}
 	return at
 }

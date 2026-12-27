@@ -89,8 +89,8 @@ func TestMergeTellsEpisodesOfAReusedAddressApart(t *testing.T) {
 	one := day{"1", "Day 1", "2026-10-01T06:00:00Z", latestURL}
 	two := day{"2", "Day 2", "2026-10-02T06:00:00Z", latestURL}
 	three := day{"3", "Day 3", "2026-10-03T06:00:00Z", latestURL}
-	with := func(d day, change func(*day)) day { change(&d); return d }
-	at := func(d day, n int) day { d.url = archiveURL(n); return d }
+	from := func(d day, url string) day { d.url = url; return d }
+	at := func(d day, n int) day { return from(d, archiveURL(n)) }
 	titled := func(d day, title string) day { d.title = title; return d }
 	dated := func(d day, date string) day { d.date = date; return d }
 	for _, c := range []struct {
@@ -101,8 +101,8 @@ func TestMergeTellsEpisodesOfAReusedAddressApart(t *testing.T) {
 		{"only the newest listed", [][]day{{one}, {two}, {three}}},
 		{"listed later at the archive", [][]day{{one}, {two}, {three, at(two, 2), at(one, 1)}}},
 		{"the earlier feed once more", [][]day{{one}, {two}, {one}, {two}, {three}}},
-		{"another query each time", [][]day{{with(one, func(d *day) { d.url = tokenURL + "1" })}, {with(two, func(d *day) { d.url = tokenURL + "2" })}, {with(three, func(d *day) { d.url = tokenURL + "3" })}}},
-		{"an address that names no file", [][]day{{with(one, func(d *day) { d.url = getURL })}, {with(two, func(d *day) { d.url = getURL })}}},
+		{"another query each time", [][]day{{from(one, tokenURL+"1")}, {from(two, tokenURL+"2")}, {from(three, tokenURL+"3")}}},
+		{"an address that names no file", [][]day{{from(one, getURL)}, {from(two, getURL)}}},
 		{"swapped addresses", [][]day{{at(one, 1), at(two, 2)}, {at(one, 2), at(two, 1)}}},
 		{"one title, the last one archived", [][]day{{titled(one, "News")}, {titled(two, "News"), at(titled(one, "News"), 1)}}},
 		{"the title of an episode two before", [][]day{{titled(one, "News")}, {two}, {titled(three, "News")}}},
