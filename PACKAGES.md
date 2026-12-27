@@ -3390,7 +3390,9 @@ internal/
             next poll would give it to another (itemNow, enclosure_missing).
             askFeed shares one reading, or its failure, for two minutes among the
             show's downloads (memory only; a poll or follow that saved changes
-            ends it), then asks with its ETag and Last-Modified. A whole download
+            ends it), then asks with its ETag and Last-Modified. It is asked
+            before every GET of the job, not only the first: a retry may go out
+            long after, and find the next episode at the address. A whole download
             kept from before asks nothing. A failure that may pass
             (netguard.Retryable) fails the fetch with the feed's code, a resumable
             partial kept, until the feed has not answered polls or downloads for a

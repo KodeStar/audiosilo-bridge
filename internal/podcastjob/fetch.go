@@ -369,8 +369,8 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 	}
 	committed := false
 	// unresolved: the episode's enclosure could not be resolved for a failure
-	// that may pass (resolve), before any GET of this attempt touched the
-	// partial it loaded.
+	// that may pass (resolve), before a GET: the partial is as its record says,
+	// or is not kept (keepsPartial).
 	unresolved := false
 	defer func() {
 		live, known := s.livePair()
@@ -433,34 +433,35 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		s.adoptOwn(job, root, claimedAt, params, c.Temp)
 	}()
 	rep.Progress(jobs.Progress{Step: "resolving", Code: jobs.SayResolvingEpisode})
-	// The episode's enclosure, resolved once per job: before the loop for a
-	// kept partial its record names the source of, else when a download needs
-	// it. A private feed is fetched for it, and a public one before an episode
-	// with no guid is downloaded; a whole download kept needs no GET, so it is
-	// held to feed.json's enclosure, and the feed is asked only when it turns
-	// out to have changed on disk. A failure that may pass (the feed's fetch:
-	// DNS, the network, a timeout, a 429 or 5xx) says nothing of the partial
-	// the attempt loaded, which the exit keeps for the next attempt to resume
-	// (unresolved); any other (the feed gone, no enclosure for the episode in
-	// it) leaves nothing to resume it from.
+	// The episode's enclosure: resolved before the loop for a kept partial its
+	// record names the source of, and before every GET (download). It is
+	// resolved once per job, a private feed fetched for it, but for a public
+	// feed's episode with no guid: that feed is asked again (askFeed, which
+	// shares a reading for readingShared), as a later GET may go out long after
+	// the first and find the next episode at the address. A whole download kept
+	// needs no GET, so it is held to feed.json's enclosure, and the feed is
+	// asked only when it turns out to have changed on disk. A failure that may
+	// pass (the feed's fetch: DNS, the network, a timeout, a 429 or 5xx) says
+	// nothing of the partial held, which the exit keeps for the next attempt to
+	// resume (unresolved); any other (the feed gone, no enclosure for the
+	// episode in it) leaves nothing to resume it from.
 	var enc podcast.Enclosure
 	// The episode's <podcast:chapters> URL: feed.json's, or for a private
 	// feed (whose feed.json keeps none) the one its feed names, once the
 	// enclosure is resolved from it.
 	chaptersURL := e.ChaptersURL
-	asked := false // enc is good for a download
-	resolve := func() error {
+	resolve := func() (podcast.Enclosure, error) {
 		download := !c.complete()
-		if enc.URL != "" && (asked || !download) {
-			return nil
+		if enc.URL != "" && (!download || f.Private || e.GUID != "") {
+			return enc, nil
 		}
 		got, err := s.currentItem(ctx, lib.ID, f, e, download)
-		enc, chaptersURL, asked = got.Enclosure, got.ChaptersURL, download || f.Private
+		enc, chaptersURL = got.Enclosure, got.ChaptersURL
 		unresolved = mayPass(err)
-		return err
+		return enc, err
 	}
 	if c.Temp != "" && c.Source != "" {
-		if err := resolve(); err != nil {
+		if _, err := resolve(); err != nil {
 			return nil, err // a whole download is kept (the exit) for the next attempt, and a partial when the failure may pass
 		}
 		// The feed changed the episode's audio under the same episode id
@@ -488,9 +489,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 			received = podcast.Fetch{Bytes: c.Offset, SHA256: c.SHA256}
 		} else if servesAnother(f, e) {
 			return nil, errAddressReused()
-		} else if err = resolve(); err != nil {
-			return nil, err
-		} else if received, err = s.download(ctx, b, &job, root, enc, &c, tag, settle, follow, rep); err != nil {
+		} else if received, err = s.download(ctx, b, &job, root, resolve, &c, tag, settle, follow, rep); err != nil {
 			return nil, err
 		} else {
 			downloaded = true
@@ -973,21 +972,16 @@ func (s *service) currentItem(ctx context.Context, lib int64, f *podcast.Feed, e
 	return podcast.Episode{}, fail("enclosure_missing", "The episode enclosure could not be identified.")
 }
 
-// download fetches the episode's enclosure enc (run's, resolved once per job
-// and held in memory only) into its partial (c), retrying the host. settle
+// download fetches the episode's enclosure (resolve, run's, asked before each
+// GET; held in memory only) into its partial (c), retrying the host. settle
 // (run's) follows the fetch, job and c, to a show folder renamed by hand that
 // took the partial: checked before each attempt and before a retry's clear.
 // follow (run's) is consume's, for a partial no longer at its path while it
 // is written (keepHome).
-func (s *service) download(ctx context.Context, b *budget, job *jobs.Job, root *os.Root, enc podcast.Enclosure, c *checkpoint, tag string, settle, follow func(context.Context) error, rep *jobs.Reporter) (podcast.Fetch, error) {
+func (s *service) download(ctx context.Context, b *budget, job *jobs.Job, root *os.Root, resolve func() (podcast.Enclosure, error), c *checkpoint, tag string, settle, follow func(context.Context) error, rep *jobs.Reporter) (podcast.Fetch, error) {
 	if s.o.Streamer == nil {
 		return podcast.Fetch{}, fail("write_failed", "The episode download is unavailable.")
 	}
-	// Every attempt GETs the same enclosure, and the record names it, so a
-	// whole download kept for the next attempt is published only while the
-	// feed still has it (sameSource).
-	raw := enc.URL
-	c.setSource(enc)
 	var last error
 	// A partial proven changed (gone, not a regular file, another size) is
 	// started again from zero, once per job: the episode may well be fine,
@@ -1022,9 +1016,23 @@ func (s *service) download(ctx context.Context, b *budget, job *jobs.Job, root *
 		if ctx.Err() != nil {
 			return podcast.Fetch{}, ctx.Err()
 		}
+		enc, err := resolve()
+		if err != nil {
+			return podcast.Fetch{}, err
+		}
 		if err := settle(ctx); err != nil {
 			return podcast.Fetch{}, err
 		}
+		if c.Temp != "" && c.SourceBase != "" && c.SourceBase != sourceBase(enc.URL) {
+			// The feed moved the episode since the partial's last GET.
+			if err := s.restartPartial(*job, root, c, errors.New("the episode's enclosure changed")); err != nil {
+				return podcast.Fetch{}, err
+			}
+			tag = ""
+		}
+		// The record names the enclosure, so a whole download kept for the next
+		// attempt is published only while the feed still has it (sameSource).
+		c.setSource(enc)
 		// Checked before the ranged GET, so an unreadable partial costs no request:
 		// the attempt goes out from zero instead, or waits for one that could
 		// not be read to tell.
@@ -1038,7 +1046,7 @@ func (s *service) download(ctx context.Context, b *budget, job *jobs.Job, root *
 				}
 			}
 		}
-		response, err := s.o.Streamer.Stream(ctx, netguard.StreamRequest{URL: raw, Offset: c.Offset, ETag: tag})
+		response, err := s.o.Streamer.Stream(ctx, netguard.StreamRequest{URL: enc.URL, Offset: c.Offset, ETag: tag})
 		if err == nil {
 			action := "restart_with_200_body"
 			if c.Offset > 0 {

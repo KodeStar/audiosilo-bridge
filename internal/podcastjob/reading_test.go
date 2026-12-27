@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -154,6 +155,80 @@ func TestAnEpisodeIsDownloadedFromWhereItsFeedHasItNow(t *testing.T) {
 				t.Fatal("not the episode's audio", err)
 			}
 		})
+	}
+}
+
+// A later GET of the same job (the host broke the first one off, or the partial
+// changed on disk) may go out long after the feed was read: the feed is asked
+// again, as the address may serve the next episode by then. A strong ETag alone
+// does not tell: the host answers a resume of another file with all of it.
+func TestALaterGetAsksTheFeedAgain(t *testing.T) {
+	requireProbe(t)
+	const latest, archived = "/audio.mp3", "/audio?archive=1"
+	first := dailyItem(1, "", latest)
+	for _, c := range []struct {
+		name string
+		now  string
+		from string // the second GET's address ("": refused)
+	}{
+		{"replaced", dailyItem(2, "", latest), ""},
+		{"replaced and archived", dailyItem(2, "", latest) + dailyItem(1, "", archived), archived},
+		{"unchanged", first, latest},
+	} {
+		for _, broken := range []string{"no ETag", "ETag", "on disk"} {
+			t.Run(c.name+", "+broken, func(t *testing.T) {
+				d := followDaily(t, first)
+				own := data(t, "chap-v23.mp3")
+				later := func() {
+					d.now = d.now.Add(40 * time.Minute)
+					d.feed = c.now
+				}
+				var asked []string
+				setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+					asked = append(asked, r.URL.String())
+					if broken == "ETag" {
+						w.Header().Set("ETag", `"`+r.URL.String()+d.feed+`"`)
+					}
+					switch {
+					case len(asked) == 1 && broken != "on disk":
+						later() // before the job goes on with what is written
+						w.Header().Set("Content-Length", strconv.Itoa(len(own)))
+						w.Write(own[:len(own)/2])
+					case r.URL.String() == latest && c.name != "unchanged" && len(asked) > 1:
+						w.Write(data(t, "plain.mp3")) // the next one's
+					default:
+						w.Write(own)
+					}
+				})
+				d.handler.s.o.Fault = func(at string) error {
+					if at == "rehash" && broken == "on disk" && len(asked) == 1 {
+						b, _ := os.ReadFile(partials(filepath.Join(d.mount, dailyShow))[0])
+						b[len(b)/2] ^= 0xff
+						if err := os.WriteFile(partials(filepath.Join(d.mount, dailyShow))[0], b, 0o600); err != nil {
+							t.Error(err)
+						}
+						later()
+					}
+					return nil
+				}
+				err := d.fetch("Day 1")
+				if d.reads.Load() != 2 {
+					t.Fatalf("%d feed requests, want 2", d.reads.Load())
+				}
+				if c.from == "" {
+					if code(t, err) != "enclosure_missing" || len(asked) != 1 || d.episode("Day 1").Fetch != nil {
+						t.Fatalf("%v after %v", err, asked)
+					}
+					return
+				}
+				if err != nil || !slices.Equal(asked, []string{latest, c.from}) {
+					t.Fatalf("%v after %v, want %s", err, asked, c.from)
+				}
+				if got, err := os.ReadFile(filepath.Join(d.mount, d.episode("Day 1").Path)); err != nil || string(got) != string(own) {
+					t.Fatal("not the episode's audio", err)
+				}
+			})
+		}
 	}
 }
 
