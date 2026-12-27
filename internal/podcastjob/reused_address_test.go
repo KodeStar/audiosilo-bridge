@@ -144,16 +144,21 @@ func TestAnEpisodeIsNotSavedOnceItsAddressWasTakenMeanwhile(t *testing.T) {
 	}
 	const latest = "/audio.mp3"
 	for _, c := range []struct {
-		name  string
-		then  string // the feed the poll finds
-		saved bool
+		name   string
+		then   string // the feed the poll finds
+		saved  bool
+		public bool // a private feed.json cannot tell: it has no address of one with a guid
 	}{
-		{"gone from the feed", item(2, latest), false},
-		{"moved to an archive", item(2, latest) + item(1, "/audio?archive=1"), false},
-		{"the next one elsewhere", item(2, "/audio?archive=2") + item(1, latest), true},
-		{"moved, its address free", item(1, "/audio?archive=1"), true},
+		{"gone from the feed", item(2, latest), false, false},
+		{"moved to an archive", item(2, latest) + item(1, "/audio?archive=1"), false, false},
+		{"the next one elsewhere", item(2, "/audio?archive=2") + item(1, latest), true, false},
+		{"moved, its address free", item(1, "/audio?archive=1"), true, false},
+		{"taken by one with a guid", strings.Replace(item(2, latest), "<item>", "<item><guid>two</guid>", 1) + item(1, "/audio?archive=1"), false, true},
 	} {
 		for _, private := range []bool{false, true} {
+			if private && c.public {
+				continue
+			}
 			t.Run(fmt.Sprintf("%s, private %v", c.name, private), func(t *testing.T) {
 				h := newHarness(t)
 				s := h.handler.s

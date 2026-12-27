@@ -3251,7 +3251,8 @@ internal/
             (AddressReused, listed or not): enclosure_missing, as it serves that
             one's audio now, but for a whole download kept from before, which
             needs no GET. One whose address a poll gave to another episode while
-            it downloaded is not saved (AddressTaken, identity_changed). An
+            it downloaded, with a guid or not, is not saved (AddressTaken,
+            identity_changed). An
             episode with no guid is downloaded from the item a poll would save as
             it (ItemOf), never by its id's address nor by feed.json's: the feed is
             asked again first, a public one through podcastjob's askFeed.

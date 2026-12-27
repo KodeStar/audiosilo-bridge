@@ -386,6 +386,12 @@ func AddressReused(f *Feed, e *Episode) bool {
 	return holder < 0 || f.Episodes[holder].ID != e.ID
 }
 
+// listedAt reports whether the feed still lists o at the address base
+// (EnclosureBase).
+func listedAt(o *Episode, base string) bool {
+	return o.RemovedAt == "" && o.Enclosure.URL != "" && EnclosureBase(o.Enclosure.URL) == base
+}
+
 // AddressTaken reports whether another episode came to raw, the enclosure
 // address e (one with no guid) was downloaded from, between was and now, its
 // feed.json read before the download and after it: then nothing tells whose
@@ -395,19 +401,16 @@ func AddressTaken(was, now *Feed, e *Episode, raw string) bool {
 	if e.GUID != "" {
 		return false
 	}
-	base := EnclosureBase(raw)
-	there := func(o *Episode) bool {
-		return o.RemovedAt == "" && o.Enclosure.URL != "" && EnclosureBase(o.Enclosure.URL) == base
-	}
-	known := idIndex(was.Episodes)
+	base, known := EnclosureBase(raw), idIndex(was.Episodes)
 	// One listed there before the download did not come to it since: e was
 	// downloaded from there as the feed, newer than feed.json, has moved it to
 	// that one's address (a "slot2.mp3" that is always the second newest).
 	if slices.ContainsFunc(now.Episodes, func(o Episode) bool {
-		if i, ok := known[o.ID]; ok && there(&was.Episodes[i]) {
+		if o.ID == e.ID || !listedAt(&o, base) {
 			return false
 		}
-		return o.ID != e.ID && o.GUID == "" && there(&o)
+		i, ok := known[o.ID]
+		return !ok || !listedAt(&was.Episodes[i], base)
 	}) {
 		return true
 	}
