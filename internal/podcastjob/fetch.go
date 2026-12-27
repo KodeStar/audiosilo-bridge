@@ -895,10 +895,15 @@ func (s *service) episodeRescan(ctx context.Context, id int64, p string) error {
 
 // servesAnother reports whether e left the feed and another episode, still
 // listed, has its very address (a "latest.mp3" replaced for each episode,
-// podcast.Merge): what the address serves now is that one's audio. A private
-// feed's feed.json keeps no address to tell by (currentItem reads the feed).
+// podcast.Merge): what the address serves now is that one's audio. So it does
+// when neither names a guid and a later one had the address since, whatever its
+// query and listed or not (podcast.AddressReused). A private feed's feed.json
+// keeps no address to tell by (currentItem reads the feed).
 func servesAnother(f *podcast.Feed, e podcast.Episode) bool {
-	return !f.Private && e.RemovedAt != "" && e.Enclosure.URL != "" && slices.ContainsFunc(f.Episodes, func(o podcast.Episode) bool {
+	if f.Private || e.RemovedAt == "" || e.Enclosure.URL == "" {
+		return false
+	}
+	return podcast.AddressReused(f, &e) || slices.ContainsFunc(f.Episodes, func(o podcast.Episode) bool {
 		return o.RemovedAt == "" && o.Enclosure.URL == e.Enclosure.URL
 	})
 }
@@ -925,13 +930,21 @@ func (s *service) currentItem(ctx context.Context, f *podcast.Feed, e podcast.Ep
 	if err != nil {
 		return podcast.Episode{}, err
 	}
+	// With no guid its id is only an address's, which may serve another episode
+	// by now: its item is the one a poll of this feed would save as it.
+	if e.GUID == "" {
+		if item, ok := podcast.ItemOf(f, parsed, e.ID); ok {
+			return item, nil
+		}
+		return podcast.Episode{}, fail("enclosure_missing", "The episode enclosure could not be identified.")
+	}
 	var exact, weak []podcast.Episode
 	for _, candidate := range parsed.Episodes {
 		guid := candidate.GUID
 		if guid != "" && e.GUID == "sha256:"+podcast.FeedURLHash(guid) {
 			guid = e.GUID
 		}
-		if podcast.EpisodeID(candidate) == e.ID || e.GUID != "" && e.GUID == guid {
+		if podcast.EpisodeID(candidate) == e.ID || e.GUID == guid {
 			exact = append(exact, candidate)
 		}
 		if podcast.RedactText(candidate.Title) == e.Title && candidate.Published == e.Published {
