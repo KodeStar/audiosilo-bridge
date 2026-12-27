@@ -1,0 +1,362 @@
+package podcastjob
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/kodestar/audiosilo-bridge/internal/jobs"
+	"github.com/kodestar/audiosilo-bridge/internal/netguard"
+	"github.com/kodestar/audiosilo-bridge/internal/podcast"
+)
+
+// daily is a public show whose feed and clock a test sets.
+type daily struct {
+	*harness
+	t     *testing.T
+	feed  string // the feed's items
+	fails error  // how the feed's requests fail
+	reads atomic.Int32
+	since []string // each request's If-None-Match
+	now   time.Time
+	job   int64
+}
+
+const dailyShow = "Daily"
+
+func dailyItem(n int, guid, url string) string {
+	if guid != "" {
+		guid = "<guid>" + guid + "</guid>"
+	}
+	return fmt.Sprintf(`<item>%s<title>Day %d</title><pubDate>%02d Oct 2026 06:00:00 +0000</pubDate><enclosure url="%s" type="audio/mpeg"/></item>`, guid, n, n, url)
+}
+
+// followDaily follows a show listing items; its feed answers 304 to the ETag of
+// what it lists.
+func followDaily(t *testing.T, items ...string) *daily {
+	t.Helper()
+	d := &daily{harness: newHarness(t), t: t, feed: strings.Join(items, ""), now: time.Date(2026, 10, 20, 10, 0, 0, 0, time.UTC)}
+	s := d.handler.s
+	s.o.DataDir = d.data
+	s.o.Now = func() time.Time { return d.now }
+	s.o.Wait = func(context.Context, time.Duration) error { return nil }
+	s.o.Fetcher = feedFetcher(func(_ context.Context, r netguard.Request) (*netguard.Response, error) {
+		d.reads.Add(1)
+		d.since = append(d.since, r.ETag)
+		if d.fails != nil {
+			return nil, d.fails
+		}
+		out := &netguard.Response{Status: 200, URL: r.URL, ETag: `"` + podcast.FeedURLHash(d.feed) + `"`}
+		if r.ETag == out.ETag {
+			out.Status = 304
+			return out, nil
+		}
+		out.Body = []byte(`<rss version="2.0"><channel><title>Daily</title>` + d.feed + `</channel></rss>`)
+		return out, nil
+	})
+	if _, err := d.handler.Run(context.Background(), d.claim(d.http.URL+"/daily", false), jobs.LocalReporter()); err != nil {
+		t.Fatal(err)
+	}
+	d.reads.Store(0)
+	d.since = nil
+	return d
+}
+
+func (d *daily) poll() error {
+	lib, show := int64(3), dailyShow
+	_, err := d.handler.PollJob().Run(context.Background(), jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: json.RawMessage(`{}`)}, jobs.LocalReporter())
+	return err
+}
+
+func (d *daily) episode(title string) podcast.Episode {
+	d.t.Helper()
+	f := d.read(dailyShow)
+	n := slices.IndexFunc(f.Episodes, func(e podcast.Episode) bool { return e.Title == title })
+	if n < 0 {
+		d.t.Fatalf("%s is not in the show", title)
+	}
+	return f.Episodes[n]
+}
+
+func (d *daily) fetchJob(title string) jobs.Job {
+	d.t.Helper()
+	d.job++
+	e, lib := d.episode(title), int64(3)
+	params, _ := json.Marshal(fetchParams{d.read(dailyShow).ShowID, e.ID})
+	return jobs.Job{ID: 100 + d.job, Kind: FetchKind, LibraryID: &lib, Path: &e.Path, Params: params, Attempt: 1}
+}
+
+func (d *daily) fetch(title string) error {
+	d.t.Helper()
+	_, err := d.handler.FetchJob().Run(context.Background(), d.fetchJob(title), jobs.LocalReporter())
+	return err
+}
+
+// The publisher replaced the file at its one address, and no poll has seen it
+// yet: an episode with no guid is downloaded from where the feed has it now, or
+// not at all, never from the address the next one took.
+func TestAnEpisodeIsDownloadedFromWhereItsFeedHasItNow(t *testing.T) {
+	requireProbe(t)
+	const latest, second = "/audio.mp3", "/audio?slot=2"
+	const archived = "/audio?archive=1"
+	own, other := data(t, "chap-v23.mp3"), data(t, "plain.mp3")
+	first := dailyItem(1, "", latest)
+	for _, c := range []struct {
+		name       string
+		then, now  string
+		from, code string // the address asked, or the failure
+		reads      int32
+	}{
+		{"replaced", first, dailyItem(2, "", latest), "", "enclosure_missing", 1},
+		{"replaced and archived", first, dailyItem(2, "", latest) + dailyItem(1, "", archived), archived, "", 1},
+		{"moved to the second newest's address", first + dailyItem(9, "", second), dailyItem(2, "", latest) + dailyItem(1, "", second), second, "", 1},
+		{"unchanged", first, first, latest, "", 1},
+		{"only its title corrected", first, strings.Replace(first, "Day 1", "Day one", 1), latest, "", 1},
+		{"gone, its address no other's", first, dailyItem(2, "", archived), latest, "", 1},
+		{"a feed with guids", dailyItem(1, "one", latest), dailyItem(2, "two", latest), latest, "", 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := followDaily(t, c.then)
+			d.feed = c.now
+			var asked []string
+			setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.URL.String())
+				if r.URL.String() == c.from {
+					w.Write(own)
+				} else {
+					w.Write(other)
+				}
+			})
+			err := d.fetch("Day 1")
+			if d.reads.Load() != c.reads {
+				t.Fatalf("%d feed requests, want %d", d.reads.Load(), c.reads)
+			}
+			e := d.episode("Day 1")
+			if c.code != "" {
+				if code(t, err) != c.code || len(asked) != 0 || e.Fetch != nil {
+					t.Fatalf("%v after %v, saved %+v", err, asked, e.Fetch)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(asked, []string{c.from}) {
+				t.Fatalf("%v after %v, want %s", err, asked, c.from)
+			}
+			if got, err := os.ReadFile(filepath.Join(d.mount, e.Path)); err != nil || string(got) != string(own) {
+				t.Fatal("not the episode's audio", err)
+			}
+		})
+	}
+}
+
+// A whole download kept from before (its read-back failed) is its episode's own
+// audio: it is published with no request at all, whatever the feed lists now.
+// Changed on disk since, it is needed again, and then the feed is asked.
+func TestAWholeDownloadKeptAsksNoFeed(t *testing.T) {
+	requireProbe(t)
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed %v", changed), func(t *testing.T) {
+			d := followDaily(t, dailyItem(1, "", "/audio.mp3"))
+			s := d.handler.s
+			var gets atomic.Int32
+			setAudio(d.harness, func(w http.ResponseWriter, _ *http.Request) { gets.Add(1); w.Write(data(t, "plain.mp3")) })
+			s.o.Fault = func(at string) error {
+				if at == "rehash" {
+					return syscall.EIO
+				}
+				return nil
+			}
+			job := d.fetchJob("Day 1")
+			if _, err := d.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter()); code(t, err) != "write_failed" {
+				t.Fatal(err)
+			}
+			s.o.Fault = nil
+			d.feed = dailyItem(2, "", "/audio.mp3")
+			d.now = d.now.Add(time.Hour)
+			d.reads.Store(0)
+			if changed {
+				left := partials(filepath.Join(d.mount, dailyShow))
+				if len(left) != 1 {
+					t.Fatal(left)
+				}
+				b, _ := os.ReadFile(left[0])
+				b[len(b)/2] ^= 0xff
+				if err := os.WriteFile(left[0], b, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			_, err := d.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
+			if changed {
+				if code(t, err) != "enclosure_missing" || d.reads.Load() != 1 || gets.Load() != 1 {
+					t.Fatal(err, d.reads.Load(), gets.Load())
+				}
+				return
+			}
+			if err != nil || d.reads.Load() != 0 || gets.Load() != 1 {
+				t.Fatal(err, d.reads.Load(), gets.Load())
+			}
+		})
+	}
+}
+
+// A backlog asks its feed once every two minutes, not once per episode, and
+// after the first time only whether it changed. A poll that saved another feed
+// meanwhile makes the reading old at once.
+func TestABacklogSharesItsFeedReadings(t *testing.T) {
+	requireProbe(t)
+	const episodes, each = 13, 30 * time.Second
+	var items []string
+	for n := 1; n <= episodes; n++ {
+		items = append(items, dailyItem(n, "", fmt.Sprintf("/audio?n=%d", n)))
+	}
+	d := followDaily(t, items...)
+	setAudio(d.harness, func(w http.ResponseWriter, _ *http.Request) {
+		d.now = d.now.Add(each)
+		w.Write(data(t, "plain.mp3"))
+	})
+	for n := 1; n <= episodes; n++ {
+		if err := d.fetch(fmt.Sprintf("Day %d", n)); err != nil {
+			t.Fatal(n, err)
+		}
+	}
+	etag := `"` + podcast.FeedURLHash(d.feed) + `"`
+	if !slices.Equal(d.since, []string{"", etag, etag, etag}) { // at 0, 2, 4 and 6 minutes
+		t.Fatalf("the feed was asked %d times for %d episodes: %q", len(d.since), episodes, d.since)
+	}
+
+	old := d.feed
+	d.feed = dailyItem(15, "", "/audio.mp3") + dailyItem(14, "", "/audio?n=14") + old
+	if err := d.poll(); err != nil {
+		t.Fatal(err)
+	}
+	// Within the two minutes of the last reading, which knows neither.
+	d.feed = dailyItem(16, "", "/audio.mp3") + dailyItem(14, "", "/audio?n=14") + old
+	d.reads.Store(0)
+	if err := d.fetch("Day 14"); err != nil {
+		t.Fatal(err)
+	}
+	if got := code(t, d.fetch("Day 15")); got != "enclosure_missing" || d.reads.Load() != 1 {
+		t.Fatalf("%q after %d feed requests", got, d.reads.Load())
+	}
+}
+
+// A feed that does not answer fails the download, to be tried again: what its
+// address serves is not known. The failure is shared as a reading is. A feed
+// that is gone, or has not answered for a day, does not keep its episodes back.
+func TestAnUnreadableFeedHoldsADownloadForADayAtMost(t *testing.T) {
+	requireProbe(t)
+	setup := func(t *testing.T) (*daily, *atomic.Int32) {
+		d := followDaily(t, dailyItem(1, "", "/audio?n=1"), dailyItem(2, "", "/audio?n=2"), dailyItem(3, "", "/audio?n=3"))
+		var gets atomic.Int32
+		setAudio(d.harness, func(w http.ResponseWriter, _ *http.Request) { gets.Add(1); w.Write(data(t, "plain.mp3")) })
+		return d, &gets
+	}
+	for _, fault := range []string{"dns", "network", "timeout", "http_429", "http_503"} {
+		t.Run(fault, func(t *testing.T) {
+			d, gets := setup(t)
+			d.fails = fail(fault, "The feed could not be read.")
+			for _, title := range []string{"Day 1", "Day 2"} {
+				if got := code(t, d.fetch(title)); got != fault || gets.Load() != 0 || d.reads.Load() != 1 {
+					t.Fatalf("%s: %q after %d feed and %d episode requests", title, got, d.reads.Load(), gets.Load())
+				}
+			}
+			d.now = d.now.Add(feedSilent - time.Second)
+			if got := code(t, d.fetch("Day 1")); got != fault || gets.Load() != 0 {
+				t.Fatalf("%q after %d episode requests", got, gets.Load())
+			}
+			d.now = d.now.Add(time.Second)
+			if err := d.fetch("Day 1"); err != nil {
+				t.Fatal("a feed silent for a day still keeps its episodes back:", err)
+			}
+			// An answer ends the silence, and a failure later starts a new one.
+			d.fails = nil
+			if err := d.poll(); err != nil {
+				t.Fatal(err)
+			}
+			d.fails = fail(fault, "The feed could not be read.")
+			d.now = d.now.Add(time.Hour)
+			if got := code(t, d.fetch("Day 2")); got != fault {
+				t.Fatal(got)
+			}
+			d.fails = nil
+			d.now = d.now.Add(readingShared)
+			if err := d.fetch("Day 2"); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+	t.Run("polls count", func(t *testing.T) {
+		d, _ := setup(t)
+		d.fails = fail("dns", "The feed host could not be resolved.")
+		if got := code(t, d.poll()); got != "dns" {
+			t.Fatal(got)
+		}
+		d.now = d.now.Add(feedSilent)
+		if err := d.fetch("Day 1"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, gone := range []error{netguard.StatusError("feed", 404, 0), netguard.StatusError("feed", 410, 0), podcast.ErrNotFeed} {
+		t.Run(gone.Error(), func(t *testing.T) {
+			d, gets := setup(t)
+			d.fails = gone
+			for _, title := range []string{"Day 1", "Day 2"} {
+				if err := d.fetch(title); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if d.reads.Load() != 1 || gets.Load() != 2 {
+				t.Fatal(d.reads.Load(), gets.Load())
+			}
+		})
+	}
+	t.Run("a feed with guids", func(t *testing.T) {
+		d := followDaily(t, dailyItem(1, "one", "/audio?n=1"))
+		setAudio(d.harness, func(w http.ResponseWriter, _ *http.Request) { w.Write(data(t, "plain.mp3")) })
+		d.fails = fail("dns", "The feed host could not be resolved.")
+		if err := d.fetch("Day 1"); err != nil || d.reads.Load() != 0 {
+			t.Fatal(err, d.reads.Load())
+		}
+	})
+	t.Run("the job's own end", func(t *testing.T) {
+		d, _ := setup(t)
+		s := d.handler.s
+		ctx, cancel := context.WithCancel(context.Background())
+		answers := s.o.Fetcher
+		s.o.Fetcher = feedFetcher(func(ctx context.Context, _ netguard.Request) (*netguard.Response, error) {
+			cancel()
+			return nil, netguard.Classify(ctx, ctx.Err())
+		})
+		if _, err := d.handler.FetchJob().Run(ctx, d.fetchJob("Day 1"), jobs.LocalReporter()); err == nil {
+			t.Fatal("a stopped job went on")
+		}
+		s.o.Fetcher = answers
+		if err := d.fetch("Day 1"); err != nil {
+			t.Fatal("a stop was taken for the feed's failure:", err)
+		}
+		// Nor does a stopped poll start the feed's silence.
+		stopped, stop := context.WithCancel(context.Background())
+		s.o.Fetcher = feedFetcher(func(ctx context.Context, _ netguard.Request) (*netguard.Response, error) {
+			stop()
+			return nil, netguard.Classify(ctx, ctx.Err())
+		})
+		lib, show := int64(3), dailyShow
+		if _, err := d.handler.PollJob().Run(stopped, jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: json.RawMessage(`{}`)}, jobs.LocalReporter()); err == nil {
+			t.Fatal("a stopped poll went on")
+		}
+		s.o.Fetcher = answers
+		d.fails = fail("dns", "The feed host could not be resolved.")
+		d.now = d.now.Add(feedSilent)
+		if got := code(t, d.fetch("Day 2")); got != "dns" {
+			t.Fatal(got)
+		}
+	})
+}

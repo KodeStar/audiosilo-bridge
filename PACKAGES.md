@@ -3178,8 +3178,8 @@ internal/
             failures, respecting Retry-After (a wait the caller's deadline cuts
             ends on the last failure, not a timeout). A Fetch waits 15 s for an
             answer's headers, 30 s for a gap in its body, 3 min in all; a feed's
-            (Request.Patient, bridge#153: a follow's, a poll's and a private
-            feed's asked again for an enclosure) waits 60 s for each and 5 min
+            (Request.Patient, bridge#153: a follow's, a poll's and one asked
+            again for an enclosure) waits 60 s for each and 5 min
             in all (PatientLimit), as some hosts build a large feed on demand or
             send it slowly, and starts no try later than 90 s in, so a silent
             host is asked twice. Nothing else is Patient. More than 10 redirects is
@@ -3251,9 +3251,10 @@ internal/
             (AddressReused, listed or not): enclosure_missing, as it serves that
             one's audio now, but for a whole download kept from before, which
             needs no GET. One whose address a poll gave to another episode while
-            it downloaded is not saved (AddressTaken, identity_changed). A
-            private episode with no guid is downloaded from the
-            item a poll would save as it (ItemOf), never by its id's address.
+            it downloaded is not saved (AddressTaken, identity_changed). An
+            episode with no guid is downloaded from the item a poll would save as
+            it (ItemOf), never by its id's address nor by feed.json's: the feed is
+            asked again first, a public one through podcastjob's askFeed.
             TestMergeHoldsForFeedsThatChangeAtRandom checks the whole,
             TestMergeKnowsTheAudioOfAReusedAddressAtRandom the items with no guid,
             against the audio each episode is.
@@ -3375,7 +3376,23 @@ internal/
             fetch's failure; it is not made at all with less than twice its
             timeout left of the fetch's ceiling (the publication's time). A
             private feed's JSON titles are redacted as its show notes' are
-            (podcast.RedactStamps). The list is made once per generation: a poll
+            (podcast.RedactStamps).
+            The enclosure (currentItem) is feed.json's for a public feed's
+            episode with a guid, with no request. A private feed is fetched for
+            each. So is a public one for an episode with no guid (bridge#221,
+            reading.go), as its address may serve the next episode before a poll
+            sees that; an episode the feed dropped keeps its address unless the
+            next poll would give it to another (itemNow, enclosure_missing).
+            askFeed shares one reading, or its failure, for two minutes among the
+            show's downloads (memory only; a poll or follow that saved changes
+            ends it), then asks with its ETag and Last-Modified. A whole download
+            kept from before asks nothing. A failure that may pass
+            (netguard.Retryable) fails the fetch with the feed's code, a resumable
+            partial kept, until the feed has not answered polls or downloads for a
+            day (heard, feedSilent; counted from the Bridge's start at the
+            earliest); then, and at once for a feed that is gone (404, 410, not a
+            feed), the episode is downloaded from feed.json's address.
+            The list of chapters is made once per generation: a poll
             (show notes changed or not) and a fetch that reuses the audio
             never rewrite it.
             podcast.subscribe and podcast.poll (light lane): require the

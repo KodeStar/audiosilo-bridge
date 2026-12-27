@@ -1,0 +1,156 @@
+package podcastjob
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"path"
+	"time"
+
+	"github.com/kodestar/audiosilo-bridge/internal/netguard"
+	"github.com/kodestar/audiosilo-bridge/internal/podcast"
+)
+
+// readingShared is how long one reading of a public feed (or its failure)
+// serves the downloads of its episodes with no guid: a backlog asks its
+// publisher once in that time, not once per episode.
+const readingShared = 2 * time.Minute
+
+// feedSilent is how long a public feed must have gone without an answer before
+// its episodes with no guid are downloaded from the addresses feed.json has: a
+// feed gone for good must not keep back files that are still there.
+const feedSilent = 24 * time.Hour
+
+// reading is a feed's items as last read for a download (askFeed), with what a
+// conditional request for them needs.
+type reading struct {
+	url            string
+	items          *podcast.Parsed // without the show notes; nil when never read
+	etag, modified string
+	merges         int       // mergesOf before it was asked for: feed.json is newer once that moved on
+	at             time.Time // when the last request ended
+	err            error     // that request's failure
+}
+
+// readFeed reads the feed at raw for its items. last, when it has any, makes
+// the request a conditional one, and is the answer to a 304.
+func (s *service) readFeed(ctx context.Context, raw string, last reading) (reading, error) {
+	resp, err := s.o.Fetcher.Fetch(ctx, netguard.Request{URL: raw, ETag: last.etag, LastModified: last.modified, MaxBytes: s.o.MaxFeedBytes, Patient: true})
+	if err != nil {
+		return last, err
+	}
+	if resp.Status == 304 && last.items != nil {
+		return last, nil
+	}
+	items, err := podcast.ParseItems(resp.Body, resp.URL)
+	if err != nil {
+		return last, err
+	}
+	for i := range items.Episodes {
+		items.Episodes[i].Description = "" // most of a feed's size, and a reading is kept
+	}
+	return reading{url: raw, items: items, etag: resp.ETag, modified: resp.LastModified}, nil
+}
+
+// askFeed is public show f's feed as it is now, or as it was read within
+// readingShared and no poll has saved another since. A failure is shared as
+// long.
+func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed) (*podcast.Parsed, error) {
+	raw, err := s.feedURL(f.FeedURL, false, "", "The saved feed URL is invalid.")
+	if err != nil {
+		return nil, err
+	}
+	key := s.indexKey(lib, f.ShowID)
+	unlock, err := s.acquire(ctx, key+"|reading")
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	merges := s.mergesOf(lib, f.ShowID)
+	s.mu.Lock()
+	last := s.readings[key]
+	s.mu.Unlock()
+	if last.url != raw {
+		last = reading{url: raw}
+	}
+	if since := s.o.Now().Sub(last.at); !last.at.IsZero() && since >= 0 && since < readingShared && last.merges == merges {
+		return last.items, last.err
+	}
+	next, err := s.readFeed(ctx, raw, last)
+	if err != nil && ctx.Err() != nil {
+		return nil, err // the job's own end, which says nothing of the feed
+	}
+	s.heard(ctx, lib, f.ShowID, err)
+	next.merges, next.at, next.err = merges, s.o.Now(), err
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, r := range s.readings {
+		if next.at.Sub(r.at) > time.Hour {
+			delete(s.readings, k) // its downloads are over: a big feed's items are not kept for good
+		}
+	}
+	s.readings[key] = next
+	return next.items, err
+}
+
+// heard notes whether a show's feed answered a request (err: how it failed):
+// silent holds since when it has not.
+func (s *service) heard(ctx context.Context, lib int64, showID string, err error) {
+	key, now := s.indexKey(lib, showID), s.o.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !mayPass(err) {
+		delete(s.silent, key)
+	} else if _, ok := s.silent[key]; !ok && ctx.Err() == nil {
+		s.silent[key] = now
+	}
+}
+
+// silentForGood reports whether a show's feed has not answered for feedSilent.
+func (s *service) silentForGood(lib int64, showID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	since, ok := s.silent[s.indexKey(lib, showID)]
+	return ok && s.o.Now().Sub(since) >= feedSilent
+}
+
+// mayPass reports whether err is a request's failure that another attempt may
+// not meet (netguard.Retryable).
+func mayPass(err error) bool {
+	var failure *netguard.Error
+	return errors.As(err, &failure) && netguard.Retryable(failure)
+}
+
+// itemNow is episode e, which has no guid, as the next poll of public show f
+// would save it: its feed.json address may serve the next episode by now. An
+// episode the feed no longer lists keeps the address it had while no other one
+// took it. A feed that does not answer fails the job, to be tried again, as
+// another episode's audio would be this one's for good; one that is gone (a
+// 404, no longer a feed), or silent for a day (feedSilent), leaves e as it is.
+func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
+	items, err := s.askFeed(ctx, lib, f)
+	if err != nil {
+		if ctx.Err() != nil || mayPass(err) && !s.silentForGood(lib, f.ShowID) {
+			return podcast.Episode{}, err
+		}
+		slog.Info("podcasts: an episode's feed can no longer be read; the episode is downloaded from the address it was saved with", "show", path.Dir(e.Path), "err", err)
+		return e, nil
+	}
+	if item, ok := podcast.ItemOf(f, items, e.ID); ok {
+		return item, nil
+	}
+	next := *f
+	if _, err := podcast.Merge(&next, items, path.Dir(e.Path), s.o.Now()); err != nil {
+		return podcast.Episode{}, err
+	}
+	e.RemovedAt = cmp.Or(e.RemovedAt, s.o.Now().UTC().Format(time.RFC3339))
+	if servesAnother(&next, e) {
+		return podcast.Episode{}, errAddressReused()
+	}
+	return e, nil
+}
+
+func errAddressReused() error {
+	return fail("enclosure_missing", "The episode left the feed, and its address now serves another episode.")
+}

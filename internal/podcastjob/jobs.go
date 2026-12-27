@@ -109,6 +109,10 @@ type shared struct {
 	// named when relocate last searched there in vain. An inner map never
 	// changes once set.
 	owners map[string]map[string]owner
+	// readings holds, per show, its public feed as last read for a download
+	// (askFeed), and silent since when a show's feed has not answered (heard).
+	readings map[string]reading
+	silent   map[string]time.Time
 }
 
 // owner is a feed.json as it was right before it was read, and the show it
@@ -225,7 +229,7 @@ func New(o Options) *Subscribe {
 	if o.WriteProbe == nil {
 		o.WriteProbe = mapping.ProbeWritable
 	}
-	return &Subscribe{s: &service{o: o, shared: &shared{locks: map[string]*lock{}, indexed: map[string]bool{}, merges: map[string]int{}, migrated: map[string]bool{}, unfound: map[string]time.Time{}, owners: map[string]map[string]owner{}}}}
+	return &Subscribe{s: &service{o: o, shared: &shared{locks: map[string]*lock{}, indexed: map[string]bool{}, merges: map[string]int{}, migrated: map[string]bool{}, unfound: map[string]time.Time{}, owners: map[string]map[string]owner{}, readings: map[string]reading{}, silent: map[string]time.Time{}}}}
 }
 func (h *Subscribe) PollJob() *Poll { return &Poll{s: h.s} }
 func (h *Subscribe) Kind() string   { return SubscribeKind }
@@ -836,6 +840,7 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	}
 	rep.Progress(jobs.Progress{Step: "fetching", Code: jobs.SayCheckingFeed})
 	resp, err := s.o.Fetcher.Fetch(parent, netguard.Request{URL: feedURL, ETag: params.ETag, LastModified: params.LastModified, MaxBytes: s.o.MaxFeedBytes, Patient: true})
+	s.heard(parent, lib.ID, f.ShowID, err)
 	if err != nil {
 		return nil, err
 	}

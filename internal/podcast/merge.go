@@ -396,12 +396,21 @@ func AddressTaken(was, now *Feed, e *Episode, raw string) bool {
 		return false
 	}
 	base := EnclosureBase(raw)
+	there := func(o *Episode) bool {
+		return o.RemovedAt == "" && o.Enclosure.URL != "" && EnclosureBase(o.Enclosure.URL) == base
+	}
+	known := idIndex(was.Episodes)
+	// One listed there before the download did not come to it since: e was
+	// downloaded from there as the feed, newer than feed.json, has moved it to
+	// that one's address (a "slot2.mp3" that is always the second newest).
 	if slices.ContainsFunc(now.Episodes, func(o Episode) bool {
-		return o.ID != e.ID && o.GUID == "" && o.RemovedAt == "" && o.Enclosure.URL != "" && EnclosureBase(o.Enclosure.URL) == base
+		if i, ok := known[o.ID]; ok && there(&was.Episodes[i]) {
+			return false
+		}
+		return o.ID != e.ID && o.GUID == "" && there(&o)
 	}) {
 		return true
 	}
-	known := idIndex(was.Episodes)
 	return slices.ContainsFunc(numbered(idIndex(now.Episodes), urlIdentity(base)), func(i int) bool {
 		_, ok := known[now.Episodes[i].ID]
 		return !ok

@@ -396,10 +396,10 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		case c.complete(), errors.Is(err, errPartialUnreadable), unresolved:
 			// A whole download whose read-back failed (resume-at-total), a
 			// partial that could not be read to tell whether it changed, or
-			// one whose enclosure a private feed that did not answer just now
-			// could not give (unresolved): kept for the next attempt, which
-			// verifies it (or resumes it) where its record is now. One proven
-			// gone or another size goes.
+			// one whose enclosure a feed that did not answer just now could
+			// not give (unresolved): kept for the next attempt, which verifies
+			// it (or resumes it) where its record is now. One proven gone or
+			// another size goes.
 			keep = s.keepsPartial(job, root, &c)
 		case parent.Err() != nil:
 			// Read, not loaded: loadCheckpoint drops a record whose partial is
@@ -433,26 +433,30 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		s.adoptOwn(job, root, claimedAt, params, c.Temp)
 	}()
 	rep.Progress(jobs.Progress{Step: "resolving", Code: jobs.SayResolvingEpisode})
-	// The episode's enclosure, resolved once per job (a private feed's is
-	// fetched): before the loop for a kept partial its record names the
-	// source of, else when a download needs it. A failure that may pass (the
-	// private feed's fetch: DNS, the network, a timeout, a 429 or 5xx) says
-	// nothing of the partial the attempt loaded, which the exit keeps for the
-	// next attempt to resume (unresolved); any other (the feed gone, no
-	// enclosure for the episode in it) leaves nothing to resume it from.
+	// The episode's enclosure, resolved once per job: before the loop for a
+	// kept partial its record names the source of, else when a download needs
+	// it. A private feed is fetched for it, and a public one before an episode
+	// with no guid is downloaded; a whole download kept needs no GET, so it is
+	// held to feed.json's enclosure, and the feed is asked only when it turns
+	// out to have changed on disk. A failure that may pass (the feed's fetch:
+	// DNS, the network, a timeout, a 429 or 5xx) says nothing of the partial
+	// the attempt loaded, which the exit keeps for the next attempt to resume
+	// (unresolved); any other (the feed gone, no enclosure for the episode in
+	// it) leaves nothing to resume it from.
 	var enc podcast.Enclosure
 	// The episode's <podcast:chapters> URL: feed.json's, or for a private
 	// feed (whose feed.json keeps none) the one its feed names, once the
 	// enclosure is resolved from it.
 	chaptersURL := e.ChaptersURL
+	asked := false // enc is good for a download
 	resolve := func() error {
-		if enc.URL != "" {
+		download := !c.complete()
+		if enc.URL != "" && (asked || !download) {
 			return nil
 		}
-		got, err := s.currentItem(ctx, f, e)
-		enc, chaptersURL = got.Enclosure, got.ChaptersURL
-		var failure *netguard.Error
-		unresolved = errors.As(err, &failure) && netguard.Retryable(failure)
+		got, err := s.currentItem(ctx, lib.ID, f, e, download)
+		enc, chaptersURL, asked = got.Enclosure, got.ChaptersURL, download || f.Private
+		unresolved = mayPass(err)
 		return err
 	}
 	if c.Temp != "" && c.Source != "" {
@@ -466,7 +470,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		// from byte 0 (the loop's one GET).
 		if !c.resumes(enc) {
 			slog.Info("podcasts: an episode's enclosure changed since its partial was kept; it is downloaded again", "partial", c.partialName())
-			_ = settle(ctx) // the clear finds the partial where it is now (a private feed's fetch may take a while)
+			_ = settle(ctx) // the clear finds the partial where it is now (a feed's fetch may take a while)
 			if err := s.restartPartial(job, root, &c, errors.New("the episode's enclosure changed")); err != nil {
 				return nil, err
 			}
@@ -483,7 +487,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 			// One proven changed is downloaded again from byte 0, once.
 			received = podcast.Fetch{Bytes: c.Offset, SHA256: c.SHA256}
 		} else if servesAnother(f, e) {
-			return nil, fail("enclosure_missing", "The episode left the feed, and its address now serves another episode.")
+			return nil, errAddressReused()
 		} else if err = resolve(); err != nil {
 			return nil, err
 		} else if received, err = s.download(ctx, b, &job, root, enc, &c, tag, settle, follow, rep); err != nil {
@@ -918,11 +922,15 @@ func servesAnother(f *podcast.Feed, e podcast.Episode) bool {
 
 // currentItem is episode e as its feed lists it now, for its enclosure (and
 // its chapters URL): e from feed.json, or for a private feed (whose
-// feed.json keeps no URL) the item of the feed itself, fetched again.
-func (s *service) currentItem(ctx context.Context, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
+// feed.json keeps no URL) the item of the feed itself, fetched again. So it is
+// for a public feed's episode with no guid that is to be downloaded (itemNow).
+func (s *service) currentItem(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode, download bool) (podcast.Episode, error) {
 	if !f.Private {
 		if e.Enclosure.URL == "" {
 			return podcast.Episode{}, fail("enclosure_missing", "The episode has no available enclosure.")
+		}
+		if e.GUID == "" && download {
+			return s.itemNow(ctx, lib, f, e)
 		}
 		return e, nil
 	}
@@ -930,14 +938,11 @@ func (s *service) currentItem(ctx context.Context, f *podcast.Feed, e podcast.Ep
 	if err != nil {
 		return podcast.Episode{}, err
 	}
-	resp, err := s.o.Fetcher.Fetch(ctx, netguard.Request{URL: raw, MaxBytes: s.o.MaxFeedBytes, Patient: true})
+	got, err := s.readFeed(ctx, raw, reading{})
 	if err != nil {
 		return podcast.Episode{}, err
 	}
-	parsed, err := podcast.ParseItems(resp.Body, resp.URL)
-	if err != nil {
-		return podcast.Episode{}, err
-	}
+	parsed := got.items
 	// With no guid its id is only an address's, which may serve another episode
 	// by now: its item is the one a poll of this feed would save as it.
 	if e.GUID == "" {
