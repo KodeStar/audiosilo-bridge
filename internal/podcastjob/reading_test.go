@@ -407,6 +407,55 @@ func TestARetrysUnansweredFeedKeepsTheSharedReading(t *testing.T) {
 	}
 }
 
+// A feed that is gone (or answers with a page) by a later GET leaves the episode
+// where it was last read to be, not at the address feed.json has: that reading may
+// have the next episode there. Once a poll has saved another feed since, feed.json
+// is the newer.
+func TestAGoneFeedLeavesAnEpisodeWhereItWasLastRead(t *testing.T) {
+	requireProbe(t)
+	const latest, archived = "/audio.mp3", "/audio?archive=1"
+	for _, gone := range []error{netguard.StatusError("feed", 404, 0), podcast.ErrNotFeed} {
+		t.Run(gone.Error(), func(t *testing.T) {
+			d := followDaily(t, dailyItem(1, "", latest))
+			d.feed = dailyItem(2, "", latest) + dailyItem(1, "", archived)
+			var asked []string
+			setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.URL.String())
+				d.now = d.now.Add(time.Second)
+				if len(asked) == 1 {
+					d.fails = gone
+					w.Header().Set("Content-Length", "100000")
+					w.Write(make([]byte, 1000))
+					return
+				}
+				w.Write(data(t, "plain.mp3"))
+			})
+			if err := d.fetch("Day 1"); err != nil || !slices.Equal(asked, []string{archived, archived}) {
+				t.Fatalf("%v, downloaded from %q", err, asked)
+			}
+		})
+	}
+	t.Run("a poll since", func(t *testing.T) {
+		d := followDaily(t, dailyItem(1, "", "/audio?n=1"), dailyItem(2, "", "/audio?n=2"))
+		var asked []string
+		setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+			asked = append(asked, r.URL.String())
+			w.Write(data(t, "plain.mp3"))
+		})
+		if err := d.fetch("Day 2"); err != nil {
+			t.Fatal(err)
+		}
+		d.feed = dailyItem(1, "", "/audio?moved=1") + dailyItem(2, "", "/audio?n=2")
+		if err := d.poll(); err != nil {
+			t.Fatal(err)
+		}
+		d.fails = netguard.StatusError("feed", 404, 0)
+		if err := d.fetch("Day 1"); err != nil || asked[len(asked)-1] != "/audio?moved=1" {
+			t.Fatalf("%v, downloaded from %q", err, asked)
+		}
+	})
+}
+
 // A cache may answer with an earlier copy of the feed than the one the last poll
 // saved, and has the archived episode at the address the next one has by now:
 // nothing is downloaded until the two agree. So it is when that copy lists an

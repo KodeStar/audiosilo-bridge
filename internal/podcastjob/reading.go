@@ -58,7 +58,8 @@ func (s *service) readFeed(ctx context.Context, raw string, last reading) (readi
 // askFeed is public show f's feed as it is now, or as it was read within
 // readingShared, if it was asked for later than after and no poll has saved
 // another since. A failure is shared as long, but for one of a request made only
-// for after: the reading before it still serves the show's other downloads.
+// for after: the reading before it still serves the show's other downloads. With
+// a failure come the items last read, when feed.json is not newer (else nil).
 func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after time.Time) (*podcast.Parsed, error) {
 	raw, err := s.feedURL(f.FeedURL, false, "", "The saved feed URL is invalid.")
 	if err != nil {
@@ -89,7 +90,10 @@ func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after
 	}
 	s.heard(ctx, lib, f.ShowID, err)
 	if err != nil && shared && last.err == nil {
-		return nil, err
+		return last.items, err
+	}
+	if err != nil && last.merges != merges {
+		next = reading{url: raw}
 	}
 	next.merges, next.asked, next.at, next.err = merges, asked, s.o.Now(), err
 	s.mu.Lock()
@@ -161,18 +165,24 @@ func mayPass(err error) bool {
 // for the next poll to say which of the two feeds is the newer. A feed that does
 // not answer fails the job, to be tried again, as another episode's audio would
 // be this one's for good; one that is gone (a 404, no longer a feed), or silent
-// for feedSilent, leaves e as it is.
+// for feedSilent, leaves e where it was last read to be, or as it is when
+// feed.json is the newer.
 func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
 	items, err := s.askFeed(ctx, lib, f, s.lastGet(lib, f.ShowID, e.ID))
 	if err != nil {
 		if ctx.Err() != nil || mayPass(err) && !s.silentForGood(lib, f.ShowID) {
 			return podcast.Episode{}, err
 		}
-		slog.Info("podcasts: an episode's feed can no longer be read; the episode is downloaded from the address it was saved with", "show", path.Dir(e.Path), "err", err)
-		return e, nil
+		slog.Info("podcasts: an episode's feed can no longer be read; the episode is downloaded from its last known address", "show", path.Dir(e.Path), "err", err)
+		if items == nil {
+			return e, nil
+		}
 	}
 	if item, ok := podcast.ItemOf(f, items, e.ID); ok {
 		if podcast.MovedBack(f, &e, &item) {
+			if err != nil {
+				return e, nil // no poll will say
+			}
 			return podcast.Episode{}, fail("identity_changed", "The feed read has the episode at an address the saved feed gives to another one.")
 		}
 		return item, nil

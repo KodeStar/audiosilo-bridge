@@ -3409,7 +3409,8 @@ internal/
             12 hours (heard, feedSilent; counted from the Bridge's start at the
             earliest, so under a day for one restarted every night); then, and at
             once for a feed that is gone (404, 410, not a feed), the episode is
-            downloaded from feed.json's address.
+            downloaded from where the feed was last read to have it, or from
+            feed.json's address when that is newer or nothing was read.
             The list of chapters is made once per generation: a poll
             (show notes changed or not) and a fetch that reuses the audio
             never rewrite it.
