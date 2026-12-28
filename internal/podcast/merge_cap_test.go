@@ -106,11 +106,21 @@ func TestMergeFindsWhatComparingAllFinds(t *testing.T) {
 }
 
 func BenchmarkMergeAtTheCap(b *testing.B) {
-	f, items := atCap()
-	for b.Loop() {
-		show := *f
-		if _, err := Merge(&show, &Parsed{Episodes: items}, "Show", time.Now()); err != nil {
-			b.Fatal(err)
-		}
+	run := func(name string, f *Feed, items []Episode) {
+		b.Run(name, func(b *testing.B) {
+			for b.Loop() {
+				show := *f
+				if _, err := Merge(&show, &Parsed{Episodes: items}, "Show", time.Now()); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
+	f, items := atCap()
+	run("mixed", f, items)
+	for n := range items {
+		f.Episodes[n].Title, f.Episodes[n].Published = "News", ""
+		items[n].Title, items[n].Published, items[n].Enclosure.URL = "News", "", f.Episodes[n].Enclosure.URL
+	}
+	run("one title and no dates", f, items)
 }
