@@ -757,3 +757,98 @@ func TestAnUnreadableFeedHoldsADownloadForTwelveHoursAtMost(t *testing.T) {
 		}
 	})
 }
+
+// clockTimer fires as the test's clock passes it.
+type clockTimer struct {
+	now, due time.Time
+	running  bool
+	fn       func()
+}
+
+func (c *clockTimer) Reset(d time.Duration) bool {
+	was := c.running
+	c.running, c.due = true, c.now.Add(d)
+	return was
+}
+func (c *clockTimer) Stop() bool {
+	was := c.running
+	c.running = false
+	return was
+}
+func (c *clockTimer) pass(d time.Duration) {
+	c.now = c.now.Add(d)
+	if c.running && !c.now.Before(c.due) {
+		c.running = false
+		c.fn()
+	}
+}
+
+// Reading the feed takes nothing from the episode's own time: a slow feed and a
+// slow file, each within its bound, end in the episode. The file alone past its
+// time is still a timeout.
+func TestReadingTheFeedTakesNoTimeFromTheEpisode(t *testing.T) {
+	requireProbe(t)
+	for _, private := range []string{"", tokenFeed} {
+		for _, slow := range []time.Duration{4 * time.Minute, 6 * time.Minute} {
+			t.Run(fmt.Sprintf("a file of %v, private %q", slow, private), func(t *testing.T) {
+				d := followDailyAt(t, private, dailyItem(1, "", "/audio.mp3"))
+				s := d.handler.s
+				clock := &clockTimer{now: d.now}
+				s.o.MaxEpisodeBytes = 1 << 20 // 5 min 18 s
+				s.o.BudgetNow = func() time.Time { return clock.now }
+				s.o.AfterFunc = func(d time.Duration, fn func()) Timer { clock.fn = fn; clock.Reset(d); return clock }
+				answers := s.o.Fetcher
+				s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+					clock.pass(4 * time.Minute)
+					if ctx.Err() != nil {
+						return nil, netguard.Classify(ctx, ctx.Err())
+					}
+					return answers.Fetch(ctx, r)
+				})
+				setAudio(d.harness, func(w http.ResponseWriter, _ *http.Request) {
+					clock.pass(slow)
+					w.Write(data(t, "plain.mp3"))
+				})
+				err := d.fetch("Day 1")
+				if slow > 5*time.Minute {
+					if got := code(t, err); got != "timeout" {
+						t.Fatal(got)
+					}
+				} else if err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
+	}
+}
+
+// Nor may it take for ever: past a bound of its own the attempt ends as the
+// feed's timeout, the partial kept.
+func TestReadingTheFeedHasABoundOfItsOwn(t *testing.T) {
+	requireProbe(t)
+	defer func(was time.Duration) { feedWait = was }(feedWait)
+	feedWait = 20 * time.Millisecond
+	d := followDaily(t, dailyItem(1, "", "/audio.mp3"))
+	own := data(t, "plain.mp3")
+	var silent atomic.Bool
+	answers := d.handler.s.o.Fetcher
+	d.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+		if silent.Load() {
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
+		return answers.Fetch(ctx, r)
+	})
+	setAudio(d.harness, func(w http.ResponseWriter, _ *http.Request) {
+		silent.Store(true)
+		w.Header().Set("ETag", `"one"`)
+		w.Header().Set("Content-Length", strconv.Itoa(len(own)))
+		w.Write(own[:len(own)/2])
+	})
+	if got := code(t, d.fetch("Day 1")); got != "timeout" {
+		t.Fatal(got)
+	}
+	if left := partials(filepath.Join(d.mount, dailyShow)); len(left) != 1 {
+		t.Fatal("the partial was not kept:", left)
+	}
+}

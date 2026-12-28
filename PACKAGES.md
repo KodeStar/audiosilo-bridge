@@ -3403,7 +3403,10 @@ internal/
             since then counts, in the same job (sent) or the next (noteGet,
             memory only); the show's other downloads go on sharing the one before,
             also when that request fails. A whole download kept from before asks
-            nothing. As the feed may have another address than feed.json, or
+            nothing. A look at the feed runs outside the episode's ceiling, on a
+            bound of its own (budget.readingFeed, feedWait: 10 min, past which it
+            is the feed's timeout; bridge#224), so a slow feed takes no time from
+            a slow file. As the feed may have another address than feed.json, or
             tag its addresses anew at every request, the record
             holds what feed.json had too (checkpoint.Listed): while that is the
             same, a whole download is published and a partial from the same path

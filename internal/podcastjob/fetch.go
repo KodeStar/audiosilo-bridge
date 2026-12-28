@@ -164,6 +164,34 @@ func (b *budget) tighten(total int64) {
 }
 func (b *budget) close() { b.timer.Stop(); b.cancel(nil) }
 
+// feedWait bounds one look at the episode's feed (budget.readingFeed): a slow
+// one of its own (netguard.PatientLimit), after another download's.
+var feedWait = 2 * netguard.PatientLimit
+
+// readingFeed runs read, a look at the episode's feed, outside the budget: the
+// feed is another host's, and as slow as it may be (feedWait) it takes nothing
+// from the episode's ceiling (bridge#224).
+func (b *budget) readingFeed(ctx context.Context, read func(context.Context) error) error {
+	b.timer.Stop()
+	from := b.now()
+	defer func() {
+		took := b.now().Sub(from)
+		b.start, b.deadline = b.start.Add(took), b.deadline.Add(took)
+		if left := b.left(); left <= 0 {
+			b.expire()
+		} else {
+			b.timer.Reset(left)
+		}
+	}()
+	own, stop := context.WithTimeout(ctx, feedWait)
+	defer stop()
+	err := read(own)
+	if err != nil && own.Err() != nil && ctx.Err() == nil {
+		return fail("timeout", "The feed did not respond in time.")
+	}
+	return err
+}
+
 // left is the time the fetch has before its ceiling (negative past it).
 func (b *budget) left() time.Duration { return b.deadline.Sub(b.now()) }
 
@@ -470,7 +498,11 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 			return enc, nil
 		}
 		note()
-		got, err := s.currentItem(ctx, lib.ID, f, e, download)
+		var got podcast.Episode
+		err := b.readingFeed(ctx, func(ctx context.Context) (err error) {
+			got, err = s.currentItem(ctx, lib.ID, f, e, download)
+			return err
+		})
 		enc, chaptersURL = got.Enclosure, got.ChaptersURL
 		unresolved = mayPass(err)
 		return enc, err
