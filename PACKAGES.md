@@ -3435,7 +3435,11 @@ internal/
             earliest, so under a day for one restarted every night); then, and at
             once for a feed that is gone (404, 410, not a feed), the episode is
             downloaded from where the feed was last read to have it, or from
-            feed.json's address when that is newer or nothing was read.
+            feed.json's address when that is newer or nothing was read. Where
+            that was is also kept in the settings table (place, one row a show,
+            its public addresses only), for a reading no longer held: a restart,
+            or an hour. A poll that saves changes drops the row, the episode's
+            download its entry.
             The list of chapters is made once per generation: a poll
             (show notes changed or not) and a fetch that reuses the audio
             never rewrite it.

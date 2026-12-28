@@ -115,6 +115,8 @@ type shared struct {
 	readings map[string]reading
 	silent   map[string]time.Time
 	gets     map[string]time.Time
+	// placeMu guards the shows' places in the database (setPlace).
+	placeMu sync.Mutex
 }
 
 // owner is a feed.json as it was right before it was read, and the show it
@@ -993,6 +995,7 @@ func (s *service) persist(ctx context.Context, root *os.Root, lib link.Library, 
 	if changed {
 		s.setIndexed(lib.ID, show, false) // before anything else can fail
 		s.countMerge(lib.ID, f.ShowID)
+		s.dropPlaces(ctx, lib.ID, f.ShowID)
 	}
 	if err := s.save(ctx, lib, show, f, feedURL); err != nil {
 		return 0, false, err

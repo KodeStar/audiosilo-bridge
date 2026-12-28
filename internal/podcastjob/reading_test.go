@@ -576,6 +576,72 @@ func TestAGoneFeedLeavesAnEpisodeWhereItWasLastRead(t *testing.T) {
 	})
 }
 
+// So it does once the Bridge started again between the two, or an hour passed:
+// where the feed had the episode is kept, until a poll saves another feed or the
+// episode is downloaded.
+func TestAGoneFeedLeavesAnEpisodeWhereItWasAfterARestart(t *testing.T) {
+	requireProbe(t)
+	const latest, archived = "/audio.mp3", "/audio?archive=1"
+	for _, c := range []struct {
+		name string
+		now  string // the feed the first download reads
+		poll string // what a poll saves after it
+		code string
+		from string // the second download's address
+	}{
+		{"archived", dailyItem(2, "", latest) + dailyItem(1, "", archived), "", "", archived},
+		{"gone", dailyItem(2, "", latest), "", "enclosure_missing", ""},
+		{"a poll since", dailyItem(1, "", archived), dailyItem(1, "", latest) + dailyItem(2, "", "/audio?n=2"), "", latest},
+		{"moved on since", dailyItem(1, "", archived), dailyItem(1, "", "/audio?archive=2"), "", "/audio?archive=2"},
+	} {
+		for _, restart := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, restart %v", c.name, restart), func(t *testing.T) {
+				d := followDaily(t, dailyItem(1, "", latest))
+				d.feed = c.now
+				var asked []string
+				broken := true
+				setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+					asked = append(asked, r.URL.String())
+					if broken {
+						w.WriteHeader(503)
+						return
+					}
+					w.Write(data(t, "plain.mp3"))
+				})
+				if err := d.fetch("Day 1"); err == nil {
+					t.Fatal("a download from a broken host")
+				}
+				if c.poll != "" {
+					d.feed = c.poll
+					if err := d.poll(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if restart {
+					d.handler = New(d.handler.s.o)
+				} else {
+					clear(d.handler.s.readings) // as another show's askFeed drops one an hour old
+				}
+				d.fails = netguard.StatusError("feed", 404, 0)
+				broken, asked = false, nil
+				err := d.fetch("Day 1")
+				if c.code != "" {
+					if code(t, err) != c.code || len(asked) != 0 {
+						t.Fatal(err, asked)
+					}
+					return
+				}
+				if err != nil || !slices.Equal(asked, []string{c.from}) {
+					t.Fatalf("%v, downloaded from %q, want %q", err, asked, c.from)
+				}
+				if left := d.handler.s.places(context.Background(), 3, d.read(dailyShow).ShowID); len(left) != 0 {
+					t.Fatal("kept after the download:", left)
+				}
+			})
+		}
+	}
+}
+
 // A cache may answer with an earlier copy of the feed than the one the last poll
 // saved, and has the archived episode at the address the next one has by now:
 // nothing is downloaded until the two agree. So it is when that copy lists an

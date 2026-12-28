@@ -749,6 +749,9 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		return nil, err
 	}
 	committed = true
+	if e.GUID == "" && !f.Private {
+		s.setPlace(ctx, lib.ID, f.ShowID, e.ID, nil)
+	}
 	s.setIndexed(lib.ID, path.Dir(e.Path), false)
 	rep.Progress(jobs.Progress{Step: "indexing", Code: jobs.SayIndexingEpisode})
 	if err := s.episodeRescan(ctx, lib.ID, e.Path); err != nil {
