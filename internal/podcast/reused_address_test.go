@@ -22,13 +22,14 @@ type day struct{ audio, title, date, url string }
 // reusedShow is a show followed poll by poll, each new episode downloaded at
 // once: an episode's Fetch says which audio its file has.
 type reusedShow struct {
-	f     *Feed
-	now   time.Time
-	first map[string]Episode // each audio's episode as it was first saved
+	f       *Feed
+	now     time.Time
+	first   map[string]Episode // each audio's episode as it was first saved
+	earlier bool               // the feed may be an earlier copy: an episode may keep the address it had
 }
 
 func newReusedShow(private bool) *reusedShow {
-	return &reusedShow{&Feed{Private: private, Episodes: []Episode{}}, time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), map[string]Episode{}}
+	return &reusedShow{f: &Feed{Private: private, Episodes: []Episode{}}, now: time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC), first: map[string]Episode{}}
 }
 
 // poll merges a feed of items and reports what is wrong ("" for nothing): every
@@ -39,6 +40,10 @@ func (s *reusedShow) poll(items []day) string {
 	p := &Parsed{}
 	for _, d := range items {
 		p.Episodes = append(p.Episodes, listedItem("", d.title, d.date, d.url))
+	}
+	had := map[string]string{} // each episode's address
+	for _, e := range s.f.Episodes {
+		had[e.ID] = e.Enclosure.URL
 	}
 	if _, err := Merge(s.f, p, "Show", s.now); err != nil {
 		return err.Error()
@@ -64,7 +69,7 @@ func (s *reusedShow) poll(items []day) string {
 		if was := s.first[d.audio]; e.ID != was.ID || e.Path != was.Path || e.FirstSeen != was.FirstSeen || e.Fetch != was.Fetch {
 			return fmt.Sprintf("%q changed its id, path, first-seen time or file: %+v, was %+v", d.audio, *e, was)
 		}
-		if e.Enclosure.URL != d.url {
+		if e.Enclosure.URL != d.url && !(s.earlier && e.Enclosure.URL == had[e.ID]) {
 			return fmt.Sprintf("%q is at %q, want %q", d.audio, e.Enclosure.URL, d.url)
 		}
 	}
@@ -423,8 +428,100 @@ func TestMovedBack(t *testing.T) {
 			other.RemovedAt = day3
 		}
 		item := listedItem("", "Day 2", day2, c.to)
-		if got := MovedBack(&Feed{Episodes: []Episode{e, other}}, &e, &item); got != c.want {
+		p := &Parsed{Episodes: []Episode{item}}
+		if !c.gone {
+			p.Episodes = append(p.Episodes, other)
+		}
+		now := time.Date(2026, 10, 10, 0, 0, 0, 0, time.UTC)
+		if got := MovedBack(&Feed{Episodes: []Episode{e, other}}, p, &e, &item, now); got != c.want {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// A poll that reads an earlier copy of the feed (a cache that is behind) finds
+// day 1 where day 2 is by now, and no day 2: day 1 keeps its archive address,
+// also at the next such poll, and a download that reads such a copy waits. So it
+// is not when the feed is the later one: it lists a newer episode, says it was
+// made since day 2 came, or has lacked day 2 for a day. Every episode keeps its
+// id, path and file, and once the feed is current again all is as it was.
+func TestAnEarlierCopyGivesNoAddressBack(t *testing.T) {
+	t.Parallel()
+	one := listedItem("", "Day 1", "2026-10-01T06:00:00Z", latestURL)
+	two := listedItem("", "Day 2", "2026-10-02T06:00:00Z", latestURL)
+	three := listedItem("", "Day 3", "2026-10-03T06:00:00Z", archiveURL(3))
+	archived := listedItem("", "Day 1", "2026-10-01T06:00:00Z", archiveURL(1))
+	follow := time.Date(2026, 10, 1, 8, 0, 0, 0, time.UTC)
+	next := follow.Add(24 * time.Hour) // the poll that finds day 2
+	undated := func(e Episode) Episode { e.Published = ""; return e }
+	named := func(e Episode, guid string) Episode { e.GUID = guid; return e }
+	for _, c := range []struct {
+		name  string
+		then  []Episode // the current feed
+		copy  []Episode
+		built time.Time // the copy's lastBuildDate
+		after time.Duration
+		held  bool
+	}{
+		{"an earlier copy", []Episode{two, archived}, []Episode{one}, time.Time{}, time.Hour, true},
+		{"made before day 2", []Episode{two, archived}, []Episode{one}, follow, time.Hour, true},
+		{"made since", []Episode{two, archived}, []Episode{one}, next.Add(time.Minute), time.Hour, false},
+		{"with a newer one", []Episode{two, archived}, []Episode{three, one}, time.Time{}, time.Hour, false},
+		{"day 2 has a guid and no date", []Episode{undated(named(two, "two")), archived}, []Episode{one}, time.Time{}, time.Hour, true},
+		{"day 2 has a guid", []Episode{named(two, "two"), archived}, []Episode{one}, time.Time{}, time.Hour, true},
+		{"day 1 has a guid", []Episode{two, named(archived, "one")}, []Episode{named(one, "one")}, time.Time{}, time.Hour, false},
+		{"swapped addresses", []Episode{two, archived}, []Episode{one, listedItem("", "Day 2", two.Published, archiveURL(1))}, time.Time{}, time.Hour, false},
+		{"for a day", []Episode{two, archived}, []Episode{one}, time.Time{}, copyLag + time.Hour, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			first := one
+			first.Published, first.GUID = c.copy[len(c.copy)-1].Published, c.then[1].GUID
+			if c.name == "swapped addresses" {
+				first = one
+			}
+			f := &Feed{Episodes: []Episode{}}
+			merge := func(now time.Time, built time.Time, items ...Episode) {
+				t.Helper()
+				p := &Parsed{Episodes: slices.Clone(items)}
+				if !built.IsZero() {
+					p.Built = built.Format(time.RFC3339)
+				}
+				if _, err := Merge(f, p, "Show", now); err != nil {
+					t.Fatal(err)
+				}
+			}
+			day1 := func() *Episode {
+				return &f.Episodes[slices.IndexFunc(f.Episodes, func(e Episode) bool { return e.Title == "Day 1" })]
+			}
+			merge(follow, time.Time{}, first)
+			merge(next, time.Time{}, c.then...)
+			was := *day1()
+			if was.Enclosure.URL != archiveURL(1) {
+				t.Fatal("not archived:", was.Enclosure.URL)
+			}
+			at := next.Add(time.Hour)
+			merge(at, c.built, c.copy...) // day 2 is gone from now on
+			at = at.Add(c.after)
+			merge(at, c.built, c.copy...)
+			e, want := day1(), latestURL
+			if c.held {
+				want = archiveURL(1)
+			}
+			if e.Enclosure.URL != want || e.ID != was.ID || e.Path != was.Path || e.FirstSeen != was.FirstSeen || e.RemovedAt != "" {
+				t.Fatalf("%+v, want it at %s", *e, want)
+			}
+			p := &Parsed{Episodes: c.copy}
+			if !c.built.IsZero() {
+				p.Built = c.built.Format(time.RFC3339)
+			}
+			item, ok := ItemOf(f, p, e.ID)
+			if !ok || MovedBack(f, p, e, &item, at) != c.held {
+				t.Fatalf("a download would wait: %v, want %v", !c.held, c.held)
+			}
+			merge(at.Add(time.Hour), time.Time{}, c.then...)
+			if e := day1(); e.Enclosure.URL != archiveURL(1) || e.ID != was.ID || len(f.Episodes) < 2 {
+				t.Fatalf("%+v", *e)
+			}
+		})
 	}
 }

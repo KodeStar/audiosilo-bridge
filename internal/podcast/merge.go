@@ -12,7 +12,8 @@ import (
 // Merge keeps assigned paths, file generations and first-seen timestamps. Which
 // kept episode each feed item continues is match's to say: one that continues
 // none is a new episode, and one that lists a claimed episode again (an alias)
-// is dropped.
+// is dropped. An episode with no guid keeps its address when the feed is an
+// earlier copy that has it at one a later episode took since (movedBack).
 func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (int, error) {
 	stamp := now.UTC().Format(time.RFC3339)
 	old := f.Episodes
@@ -26,6 +27,7 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 	ids := idIndex(old)
 	items := distinct(p.Episodes)
 	claims, dup := match(f, items)
+	copied := copySigns(old, items, claims, p.Built, now)
 	owned := make([]bool, len(old)) // the kept episodes an item continues
 	out := make([]Episode, 0, len(old)+len(items))
 	added := 0
@@ -36,6 +38,9 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 		if i := claims[n]; i >= 0 {
 			owned[i] = true
 			kept := old[i]
+			if kept.Enclosure.URL != "" && copied.movedBack(i, &e) {
+				e.Enclosure = kept.Enclosure
+			}
 			e.ID, e.Path, e.FirstSeen, e.Fetch = kept.ID, kept.Path, kept.FirstSeen, kept.Fetch
 		} else {
 			// The earlier episodes of its address keep theirs, moved or not.
@@ -476,14 +481,76 @@ func listedAt(o *Episode, base string) bool {
 	return o.RemovedAt == "" && o.Enclosure.URL != "" && EnclosureBase(o.Enclosure.URL) == base
 }
 
-// MovedBack reports whether item, what the feed read now lists e as, is at an
-// address feed.json (f) gives to an episode that is not surely an earlier one.
+// MovedBack reports whether item, what the feed read now (p) lists e as, is at
+// an address feed.json (f) gives to an episode that is not surely an earlier one.
 // An address goes from an episode to a later one, so that feed may be an earlier
-// copy of the saved one (a cache's), and the address the other one's by now.
-func MovedBack(f *Feed, e, item *Episode) bool {
+// copy of the saved one (a cache's), and the address the other one's by now. So
+// it may be when a poll saved such a copy since (earlierCopy).
+func MovedBack(f *Feed, p *Parsed, e, item *Episode, now time.Time) bool {
 	base := EnclosureBase(item.Enclosure.URL)
-	return !listedAt(e, base) && slices.ContainsFunc(f.Episodes, func(o Episode) bool {
+	if !listedAt(e, base) && slices.ContainsFunc(f.Episodes, func(o Episode) bool {
 		return o.ID != e.ID && listedAt(&o, base) && (o.Published == "" || item.Published <= o.Published)
+	}) {
+		return true
+	}
+	i, ok := idIndex(f.Episodes)[e.ID]
+	if !ok {
+		return false
+	}
+	items := distinct(p.Episodes)
+	claims, _ := match(f, items)
+	return copySigns(f.Episodes, items, claims, p.Built, now).movedBack(i, item)
+}
+
+// copyLag is how long a feed that lacks the newest episode of an address may be
+// an earlier copy of the one polled before (a cache's that is behind). Past it
+// the publisher took that episode back.
+const copyLag = 24 * time.Hour
+
+// earlierCopy is what tells whether a feed is an earlier copy of the one
+// feed.json was saved from.
+type earlierCopy struct {
+	old    []Episode
+	listed []bool           // whether the feed has each of them
+	urls   map[string][]int // where they are, by address
+	newest string           // the feed's last publication date
+	built  string           // when it says it was made
+	now    time.Time
+}
+
+func copySigns(old, items []Episode, claims []int, built string, now time.Time) *earlierCopy {
+	c := &earlierCopy{old: old, listed: make([]bool, len(old)), urls: urlIndex(old), built: built, now: now}
+	for n, i := range claims {
+		if i >= 0 {
+			c.listed[i] = true
+		}
+		c.newest = max(c.newest, items[n].Published)
+	}
+	return c
+}
+
+// movedBack reports whether item, which goes on as the kept episode i, is at the
+// address of a later one only as the feed is an earlier copy (neither item nor
+// episode has a guid): the later one is missing from it, for less than copyLag,
+// though nothing the feed lists is newer, nor does the feed say it was made since
+// that one was first seen. Any other feed cannot be told from the publisher's own
+// change, and is taken as that.
+func (c *earlierCopy) movedBack(i int, item *Episode) bool {
+	e := &c.old[i]
+	if e.GUID != "" || item.GUID != "" {
+		return false
+	}
+	return slices.ContainsFunc(c.urls[EnclosureBase(item.Enclosure.URL)], func(j int) bool {
+		o := &c.old[j]
+		later := o.FirstSeen > e.FirstSeen
+		if o.Published != "" && item.Published != "" {
+			later = o.Published > item.Published
+		}
+		if j == i || c.listed[j] || !later || o.Published != "" && c.newest > o.Published || c.built != "" && c.built >= o.FirstSeen {
+			return false
+		}
+		gone, err := time.Parse(time.RFC3339, o.RemovedAt)
+		return o.RemovedAt == "" || err == nil && c.now.Sub(gone) < copyLag
 	})
 }
 

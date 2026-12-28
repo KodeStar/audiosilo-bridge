@@ -3263,7 +3263,15 @@ internal/
             address goes from an episode to a later one, so a feed that has it
             where feed.json has a later one, or one of no known date, may be an
             earlier copy (a cache's): nothing is downloaded before the next poll
-            (MovedBack, identity_changed).
+            (MovedBack, identity_changed). A poll that reads such a copy leaves the
+            episode's saved address as it is (Merge, earlierCopy, bridge#224): the
+            later one is missing from the feed, which lists nothing newer, for
+            less than a day (copyLag) and the feed's lastBuildDate (Parsed.Built),
+            when it has one, is before that one was first seen; a download waits
+            as long. A publisher who takes the newest episode back without a new
+            lastBuildDate looks the same for that day. A copy that is behind for
+            longer, or whose lastBuildDate is wrong, cannot be told from it, nor
+            can a private feed's, whose feed.json has no address to keep.
             TestMergeHoldsForFeedsThatChangeAtRandom checks the whole,
             TestMergeKnowsTheAudioOfAReusedAddressAtRandom the items with no guid,
             against the audio each episode is.

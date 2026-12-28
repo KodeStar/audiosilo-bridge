@@ -490,6 +490,42 @@ func TestAnEarlierCopyOfTheFeedMovesNoEpisodeBack(t *testing.T) {
 	}
 }
 
+// So it is once a poll has saved such an earlier copy: the archived episode keeps
+// its address and is not downloaded on one, whatever the next poll reads, and the
+// one the copy lacks is still downloaded from its own.
+func TestAnEarlierCopyAPollSavedMovesNoEpisodeBack(t *testing.T) {
+	requireProbe(t)
+	const latest, archived = "/audio.mp3", "/audio?archive=1"
+	d := followDaily(t, dailyItem(1, "", latest))
+	earlier, now := d.feed, dailyItem(2, "", latest)+dailyItem(1, "", archived)
+	var asked []string
+	setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.String())
+		w.Write(data(t, "plain.mp3"))
+	})
+	for _, feed := range []string{now, earlier, earlier} {
+		d.feed = feed
+		d.now = d.now.Add(time.Hour)
+		if err := d.poll(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if at := d.episode("Day 1").Enclosure.URL; at != d.http.URL+archived {
+		t.Fatal("day 1 was given its old address back:", at)
+	}
+	if got := code(t, d.fetch("Day 1")); got != "identity_changed" || len(asked) != 0 {
+		t.Fatalf("%q after %v", got, asked)
+	}
+	if err := d.fetch("Day 2"); err != nil || !slices.Equal(asked, []string{latest}) {
+		t.Fatal(err, asked)
+	}
+	d.feed, asked = now, nil
+	d.now = d.now.Add(readingShared)
+	if err := d.fetch("Day 1"); err != nil || !slices.Equal(asked, []string{archived}) {
+		t.Fatal(err, asked)
+	}
+}
+
 // The feed has the episode at another address than feed.json, or tags its
 // addresses anew at every request: what was downloaded from there is as good at
 // the next attempt while feed.json has not changed. A whole download needs no
