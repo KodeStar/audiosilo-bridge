@@ -3218,6 +3218,10 @@ internal/
             alone never says one episode). The surest match goes first over the
             whole feed (match's loop lists the order), so episodes of one date
             never swap ids and files when every guid changes.
+            An item with a guid is compared only with the kept episodes at its
+            address that share its title and date, its title or date at its whole
+            URL, or its title with a date missing (listings, bridge#220), never
+            with all 20,000 behind one path; a new way to match belongs there too.
             Items with no guid (bridge#221): an address is no identity, so they
             go through the same order, and one at a kept episode's address
             (EnclosureBase, neither with a guid) is another episode when both
