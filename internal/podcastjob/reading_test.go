@@ -1000,6 +1000,49 @@ func TestAWithdrawnEpisodeHoldsTheOthersForADayAtMost(t *testing.T) {
 	}
 }
 
+// A new episode moves every address on just as a download goes out on a shared
+// reading, while feed.json still has the later episode at that address by a hold
+// that is over: the file there is the later one's by then, though feed.json has
+// said so all along, and is never saved as the earlier one's.
+func TestAnAddressGivenOnWhileAHoldIsOverIsNotSaved(t *testing.T) {
+	requireProbe(t)
+	slot := func(n int) string { return fmt.Sprint("/audio?slot=", n) }
+	slots := func(days ...int) (feed string) {
+		for n, day := range days {
+			feed += dailyItem(day, "", slot(n+1))
+		}
+		return feed
+	}
+	d := followDaily(t, slots(3, 2, 1))
+	d.feed = slots(2, 1)
+	if err := d.poll(); err != nil {
+		t.Fatal(err)
+	}
+	d.now = d.now.Add(24 * time.Hour)
+	own, other := data(t, "chap-v23.mp3"), data(t, "plain.mp3")
+	day1 := slot(2)
+	var asked []string
+	setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.String())
+		if r.URL.String() == day1 {
+			w.Write(own)
+		} else {
+			w.Write(other)
+		}
+	})
+	if err := d.fetch("Day 2"); err != nil {
+		t.Fatal(err)
+	}
+	d.now = d.now.Add(time.Minute) // the reading is still shared
+	d.feed, day1 = slots(5, 2, 1), slot(3)
+	if err := d.fetch("Day 1"); err != nil || !slices.Equal(asked, []string{slot(1), slot(2), slot(3)}) {
+		t.Fatalf("%v after %v", err, asked)
+	}
+	if got, err := os.ReadFile(filepath.Join(d.mount, d.episode("Day 1").Path)); err != nil || string(got) != string(own) {
+		t.Fatal("not the episode's audio", err)
+	}
+}
+
 // The feed has the episode at another address than feed.json, or tags its
 // addresses anew at every request: what was downloaded from there is as good at
 // the next attempt while feed.json has not changed. A whole download needs no

@@ -3277,10 +3277,12 @@ internal/
             Last-Modified, so the next poll reads the whole feed and merges it
             again (a 304 would merge nothing), and a download no longer waits
             for an episode that is only still held (overdue), even while every
-            poll is answered 304. A feed with guids and a private one hold
-            nothing and keep their validators. A copy that is behind for
-            longer, or whose lastBuildDate is wrong, cannot be told from it,
-            nor can a private feed's, whose feed.json has no address to keep.
+            poll is answered 304. Its address may go to that later one while it
+            downloads, which feed.json had there all along: the reading after the
+            download says so (GivenToLater). A feed with guids and a private one
+            hold nothing and keep their validators. A copy that is behind for
+            longer, or whose lastBuildDate is wrong, cannot be told from it, nor
+            can a private feed's, whose feed.json has no address to keep.
             TestMergeHoldsForFeedsThatChangeAtRandom checks the whole,
             TestMergeKnowsTheAudioOfAReusedAddressAtRandom the items with no guid,
             against the audio each episode is.

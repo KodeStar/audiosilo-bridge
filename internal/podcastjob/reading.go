@@ -406,11 +406,15 @@ func (s *service) givenOn(ctx context.Context, lib int64, f *podcast.Feed, e pod
 	if n < 0 {
 		return false, nil
 	}
+	raw := items.Episodes[n].Enclosure.URL
+	if podcast.GivenToLater(f, items, &e, raw) {
+		return true, nil
+	}
 	next, err := s.asPolled(f, items, e)
 	if err != nil {
 		return false, err
 	}
-	return podcast.AddressTaken(f, next, &e, items.Episodes[n].Enclosure.URL), nil
+	return podcast.AddressTaken(f, next, &e, raw), nil
 }
 
 func errAddressGiven() error {

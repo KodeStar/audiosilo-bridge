@@ -567,10 +567,16 @@ func (c *earlierCopy) address(i int) (base string, ok bool) {
 // lists.
 func (c *earlierCopy) later(j, i int) bool {
 	o, item := &c.old[j], &c.items[c.listed[i]]
-	if o.Published != "" && item.Published != "" {
-		return o.Published > item.Published
+	return isLater(o.Published, o.FirstSeen, item.Published, c.old[i].FirstSeen)
+}
+
+// isLater reports whether an episode is a later one than another: by their dates,
+// or by when they were first seen when one has none.
+func isLater(published, seen, thanPublished, thanSeen string) bool {
+	if published != "" && thanPublished != "" {
+		return published > thanPublished
 	}
-	return o.FirstSeen > c.old[i].FirstSeen
+	return seen > thanSeen
 }
 
 // movedBack reports whether the item that goes on as the kept episode i is at the
@@ -633,6 +639,28 @@ func (c *earlierCopy) overdue(i int) bool {
 	}
 	c.over[i] = over
 	return over
+}
+
+// GivenToLater reports whether the feed p, read once e (an episode of f with no
+// guid) was downloaded from the address raw, has a later one of f there. An address
+// goes from an episode to a later one, so that one came to it since the feed the
+// download went out on, though f may have listed it there all along by a hold that
+// was over (overdue), which AddressTaken cannot tell.
+func GivenToLater(f *Feed, p *Parsed, e *Episode, raw string) bool {
+	if e.GUID != "" {
+		return false
+	}
+	base, items := EnclosureBase(raw), distinct(p.Episodes)
+	claims, _ := match(f, items)
+	for n, i := range claims {
+		if i < 0 || f.Episodes[i].ID == e.ID || f.Episodes[i].GUID != "" || items[n].GUID != "" || !isAt(&items[n], base) {
+			continue
+		}
+		if isLater(items[n].Published, f.Episodes[i].FirstSeen, e.Published, e.FirstSeen) {
+			return true
+		}
+	}
+	return false
 }
 
 // AddressTaken reports whether another episode came to raw, the enclosure
