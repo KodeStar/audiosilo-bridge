@@ -505,13 +505,11 @@ func MovedBack(f *Feed, p *Parsed, e, item *Episode, now time.Time) bool {
 	items := distinct(p.Episodes)
 	claims, _ := match(f, items)
 	copied := copySigns(f.Episodes, items, claims, p.Built, now)
-	if !listedAt(e, base) {
-		for j := range f.Episodes {
-			o := &f.Episodes[j]
-			if o.ID != e.ID && listedAt(o, base) && (o.Published == "" || item.Published <= o.Published) && !copied.overdue(j) {
-				return true
-			}
-		}
+	if !listedAt(e, base) && slices.ContainsFunc(copied.at(base), func(j int) bool {
+		o := &f.Episodes[j]
+		return o.ID != e.ID && o.RemovedAt == "" && (o.Published == "" || item.Published <= o.Published) && !copied.overdue(j)
+	}) {
+		return true
 	}
 	i := slices.IndexFunc(f.Episodes, func(o Episode) bool { return o.ID == e.ID })
 	return i >= 0 && copied.movedBack(i)
@@ -555,10 +553,20 @@ func (c *earlierCopy) at(base string) []int {
 	return c.urls[base]
 }
 
-// later reports whether the kept episode j is a later one than i, which item goes
-// on as.
-func (c *earlierCopy) later(j, i int, item *Episode) bool {
-	o := &c.old[j]
+// address is where the feed has the kept episode i (EnclosureBase), when it lists
+// it and neither has a guid.
+func (c *earlierCopy) address(i int) (base string, ok bool) {
+	n := c.listed[i]
+	if n < 0 || c.old[i].GUID != "" || c.items[n].GUID != "" {
+		return "", false
+	}
+	return EnclosureBase(c.items[n].Enclosure.URL), true
+}
+
+// later reports whether the kept episode j is a later one than i, which the feed
+// lists.
+func (c *earlierCopy) later(j, i int) bool {
+	o, item := &c.old[j], &c.items[c.listed[i]]
 	if o.Published != "" && item.Published != "" {
 		return o.Published > item.Published
 	}
@@ -574,17 +582,16 @@ func (c *earlierCopy) later(j, i int, item *Episode) bool {
 // be told from the publisher's own change, and is taken as that.
 func (c *earlierCopy) movedBack(i int) bool {
 	back, asked := c.back[i]
-	if asked || c.listed[i] < 0 {
+	if asked {
 		return back
 	}
 	c.back[i] = false
-	e, item := &c.old[i], &c.items[c.listed[i]]
-	if e.GUID != "" || item.GUID != "" {
+	base, ok := c.address(i)
+	if !ok {
 		return false
 	}
-	base := EnclosureBase(item.Enclosure.URL)
 	back = slices.ContainsFunc(c.at(base), func(j int) bool {
-		if j == i || !c.later(j, i, item) {
+		if j == i || !c.later(j, i) {
 			return false
 		}
 		if n := c.listed[j]; n >= 0 {
@@ -609,24 +616,20 @@ func (c *earlierCopy) movedBack(i int) bool {
 // no hold's: there it may be the newer of the two.
 func (c *earlierCopy) overdue(i int) bool {
 	over, asked := c.over[i]
-	if asked || c.listed[i] < 0 {
+	if asked {
 		return over
 	}
 	c.over[i] = false
-	e, item := &c.old[i], &c.items[c.listed[i]]
-	base := EnclosureBase(item.Enclosure.URL)
-	if e.GUID != "" || item.GUID != "" || isAt(e, base) || c.movedBack(i) {
+	base, ok := c.address(i)
+	if !ok || isAt(&c.old[i], base) || c.movedBack(i) {
 		return false
 	}
 	for _, j := range c.at(base) {
-		switch {
-		case c.old[j].RemovedAt != "":
-			over = over || c.later(j, i, item)
-		case !c.overdue(j):
+		listed := c.old[j].RemovedAt == ""
+		if listed && !c.overdue(j) {
 			return false
-		default:
-			over = true
 		}
+		over = over || listed || c.later(j, i)
 	}
 	c.over[i] = over
 	return over

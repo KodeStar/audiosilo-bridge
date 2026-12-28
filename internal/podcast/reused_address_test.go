@@ -469,17 +469,18 @@ func TestAnEarlierCopyMovesNoSlotBack(t *testing.T) {
 		if _, err := Merge(f, p, "Show", at); err != nil {
 			t.Fatal(err)
 		}
-		if holds := c.want[0].Enclosure.URL != c.feed[len(c.feed)-3].Enclosure.URL; f.Holding != holds {
-			t.Fatalf("%v: holding %v, want %v", at, f.Holding, holds)
-		}
 		for _, want := range c.want {
 			e := &f.Episodes[slices.IndexFunc(f.Episodes, func(e Episode) bool { return e.Title == want.Title })]
 			if e.Enclosure.URL != want.Enclosure.URL {
 				t.Fatalf("%v: %s is at %s, want %s", at, e.Title, e.Enclosure.URL, want.Enclosure.URL)
 			}
 			item, ok := ItemOf(f, p, e.ID)
-			if held := item.Enclosure.URL != want.Enclosure.URL; !ok || MovedBack(f, p, e, &item, at) != held {
+			held := item.Enclosure.URL != want.Enclosure.URL
+			if !ok || MovedBack(f, p, e, &item, at) != held {
 				t.Fatalf("%v: a download of %s would wait: %v, want %v", at, e.Title, !held, held)
+			}
+			if f.Holding != held {
+				t.Fatalf("%v: holding %v, want %v", at, f.Holding, held)
 			}
 			// Nor does it wait past the day when no poll has merged the feed since.
 			if MovedBack(f, p, e, &item, at.Add(copyLag)) {
@@ -506,16 +507,15 @@ func TestOnlyAHoldThatIsOverEndsTheWait(t *testing.T) {
 	for _, c := range []struct {
 		name  string
 		saved []Episode
-		read  []Episode
 		want  bool
 	}{
-		{"held since day 4 left", []Episode{left, three, two}, read, false},
-		{"day 4's address is another listed one's", []Episode{left, saved("Rerun", day1, archiveURL(1), ""), three, two}, read, true},
-		{"day 3's address was an earlier one's", []Episode{saved("Day 1", day1, archiveURL(1), day4), three, two}, read, true},
-		{"the two swapped", []Episode{three, saved("Day 2", day2, archiveURL(1), "")}, read, true},
+		{"held since day 4 left", []Episode{left, three, two}, false},
+		{"day 4's address is another listed one's", []Episode{left, saved("Rerun", day1, archiveURL(1), ""), three, two}, true},
+		{"day 3's address was an earlier one's", []Episode{saved("Day 1", day1, archiveURL(1), day4), three, two}, true},
+		{"the two swapped", []Episode{three, saved("Day 2", day2, archiveURL(1), "")}, true},
 	} {
 		f := &Feed{Episodes: c.saved}
-		p := &Parsed{Episodes: c.read}
+		p := &Parsed{Episodes: read}
 		e := &f.Episodes[len(f.Episodes)-1]
 		item, ok := ItemOf(f, p, e.ID)
 		now := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)

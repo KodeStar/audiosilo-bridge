@@ -77,7 +77,7 @@ func followDailyAt(t *testing.T, private string, items ...string) *daily {
 		if d.fails != nil {
 			return nil, d.fails
 		}
-		out := &netguard.Response{Status: 200, URL: r.URL, ETag: `"` + podcast.FeedURLHash(d.feed) + `"`, LastModified: dailyModified}
+		out := &netguard.Response{Status: 200, URL: r.URL, ETag: d.etag(), LastModified: dailyModified}
 		if r.ETag == out.ETag {
 			out.Status = 304
 			return out, nil
@@ -101,6 +101,9 @@ func (d *daily) poll() error {
 	_, err := d.pollSince("")
 	return err
 }
+
+// etag is the feed's, as it is now.
+func (d *daily) etag() string { return `"` + podcast.FeedURLHash(d.feed) + `"` }
 
 // pollSince is a poll that asks the feed with etag, and its result.
 func (d *daily) pollSince(etag string) (any, error) {
@@ -927,8 +930,11 @@ func TestAWithdrawnEpisodeHoldsTheOthersForADayAtMost(t *testing.T) {
 			}
 			listed := func(day1, day2 string) {
 				t.Helper()
-				for title, want := range map[string]string{"Day 1": day1, "Day 2": day2} {
-					if got := d.episode(title).Enclosure.URL; c.private == "" && got != d.http.URL+want {
+				for title, want := range map[string]string{"Day 1": d.http.URL + day1, "Day 2": d.http.URL + day2} {
+					if c.private != "" {
+						want = "" // its feed.json keeps no address
+					}
+					if got := d.episode(title).Enclosure.URL; got != want {
 						t.Fatalf("%s is at %s, want %s", title, got, want)
 					}
 				}
@@ -963,7 +969,7 @@ func TestAWithdrawnEpisodeHoldsTheOthersForADayAtMost(t *testing.T) {
 				t.Fatalf("a follow reports the validators %q and %q", r["etag"], r["last_modified"])
 			}
 			if c.always304 {
-				etag = `"` + podcast.FeedURLHash(d.feed) + `"`
+				etag = d.etag()
 			}
 
 			d.now = since.Add(23 * time.Hour)
@@ -1129,7 +1135,7 @@ func TestABacklogSharesItsFeedReadings(t *testing.T) {
 			t.Fatal(n, err)
 		}
 	}
-	etag := `"` + podcast.FeedURLHash(d.feed) + `"`
+	etag := d.etag()
 	if !slices.Equal(d.since, append([]string{""}, slices.Repeat([]string{etag}, episodes-1)...)) {
 		t.Fatalf("the feed was asked %d times for %d episodes: %q", len(d.since), episodes, d.since)
 	}
