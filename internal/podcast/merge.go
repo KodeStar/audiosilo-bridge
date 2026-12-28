@@ -495,36 +495,23 @@ func MovedBack(f *Feed, e, item *Episode) bool {
 	})
 }
 
-// isLater reports whether an episode is a later one than another: by their dates,
-// or by when they were first seen when one has none.
-func isLater(published, seen, thanPublished, thanSeen string) bool {
-	if published != "" && thanPublished != "" {
-		return published > thanPublished
-	}
-	return seen > thanSeen
-}
-
-// GivenToLater reports whether the feed p, read once e (an episode of f with no
-// guid) was downloaded from the address raw, has a later one of f there. An address
-// goes from an episode to a later one, so that one came to it since the feed the
-// download went out on. A poll may have saved it there by now, in the f of a
-// download kept from an attempt before, which AddressTaken cannot tell. An
-// earlier one there says that the feed is an earlier copy, or went back.
-func GivenToLater(f *Feed, p *Parsed, e *Episode, raw string) bool {
-	if e.GUID != "" {
-		return false
-	}
-	base, items := EnclosureBase(raw), distinct(p.Episodes)
-	claims, _ := match(f, items)
-	for n, i := range claims {
-		if i < 0 || f.Episodes[i].ID == e.ID || f.Episodes[i].GUID != "" || items[n].GUID != "" || !isAt(&items[n], base) {
-			continue
+// GivenToLater reports whether now, feed.json as the feed read once e (an episode
+// with no guid) was downloaded from the address raw has it, lists a later one with
+// no guid there. An address goes from an episode to a later one, so that one came
+// to it since the feed the download went out on. A poll may have saved it there
+// before a kept download's next attempt, which AddressTaken cannot tell. An earlier
+// one there says that the feed is an earlier copy, or went back.
+func GivenToLater(now *Feed, e *Episode, raw string) bool {
+	base := EnclosureBase(raw)
+	return e.GUID == "" && slices.ContainsFunc(now.Episodes, func(o Episode) bool {
+		if o.ID == e.ID || o.GUID != "" || !listedAt(&o, base) {
+			return false
 		}
-		if isLater(items[n].Published, f.Episodes[i].FirstSeen, e.Published, e.FirstSeen) {
-			return true
+		if o.Published != "" && e.Published != "" {
+			return o.Published > e.Published
 		}
-	}
-	return false
+		return o.FirstSeen > e.FirstSeen
+	})
 }
 
 // AddressTaken reports whether another episode came to raw, the enclosure
