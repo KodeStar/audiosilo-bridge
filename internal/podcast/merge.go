@@ -608,7 +608,9 @@ func (c *earlierCopy) movedBack(i int) bool {
 			return false // the feed is newer
 		}
 		gone, err := time.Parse(time.RFC3339, o.RemovedAt)
-		return o.RemovedAt == "" || err == nil && c.now.Sub(gone) < copyLag
+		// A time further ahead than copyLag is from a clock set back since: it
+		// would hold until that day comes.
+		return o.RemovedAt == "" || err == nil && c.now.Sub(gone).Abs() < copyLag
 	})
 	c.back[i] = back
 	return back

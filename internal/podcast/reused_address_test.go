@@ -490,6 +490,30 @@ func TestAnEarlierCopyMovesNoSlotBack(t *testing.T) {
 	}
 }
 
+// The Bridge's clock ran a month ahead when an episode left, and was set right
+// since: the others are not held until that month is over.
+func TestAHoldEndsWhenTheClockWasSetBack(t *testing.T) {
+	t.Parallel()
+	const day1, day2, day3 = "2026-10-01T06:00:00Z", "2026-10-02T06:00:00Z", "2026-10-03T06:00:00Z"
+	now := time.Date(2026, 10, 3, 12, 0, 0, 0, time.UTC)
+	one, two, three := listedItem("", "Day 1", day1, archiveURL(3)), listedItem("", "Day 2", day2, archiveURL(2)), listedItem("", "Day 3", day3, archiveURL(1))
+	f := &Feed{}
+	p := &Parsed{Episodes: []Episode{three, two, one}}
+	if _, err := Merge(f, p, "Show", now); err != nil {
+		t.Fatal(err)
+	}
+	one.Enclosure.URL, two.Enclosure.URL = archiveURL(2), archiveURL(1)
+	p = &Parsed{Episodes: []Episode{two, one}}
+	for _, c := range []struct {
+		at      time.Time
+		holding bool
+	}{{now.AddDate(0, 1, 0), true}, {now, false}} {
+		if _, err := Merge(f, p, "Show", c.at); err != nil || f.Holding != c.holding {
+			t.Fatalf("%v: holding %v, want %v (%v)", c.at, f.Holding, c.holding, err)
+		}
+	}
+}
+
 // Only a hold that is over lets an episode be downloaded from where feed.json has
 // a later one. Where feed.json has any other reason to be another than the feed
 // read, it may be the newer of the two, however long ago an episode left.
