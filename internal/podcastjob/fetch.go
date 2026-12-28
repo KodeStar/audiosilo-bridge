@@ -485,7 +485,8 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 	// feed (whose feed.json keeps none) the one its feed names, once the
 	// enclosure is resolved from it.
 	chaptersURL := e.ChaptersURL
-	sent := false // a GET went out since the enclosure was resolved
+	sent := false   // a GET went out since the enclosure was resolved
+	shared := false // it was resolved on a reading of the feed from an earlier download
 	// A GET that did not end in the episode's file: the next one, of this job or
 	// a later one, needs a reading of the public feed asked for after now.
 	note := func() {
@@ -506,11 +507,13 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		}
 		note()
 		var got podcast.Episode
+		asking := s.o.Now()
 		err := b.readingFeed(ctx, func(ctx context.Context) (err error) {
 			got, err = s.currentItem(ctx, lib.ID, f, e, download)
 			return err
 		})
 		enc, chaptersURL = got.Enclosure, got.ChaptersURL
+		shared = download && e.GUID == "" && !f.Private && s.readBefore(lib.ID, f.ShowID, asking)
 		unresolved = mayPass(err)
 		return enc, err
 	}
@@ -533,6 +536,20 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		}
 	}
 	c.Listed = listing(e.Enclosure)
+	// keepWhole records the whole download (received) for the next attempt. One
+	// kept so already keeps its record as it is: saved again, its age would start
+	// over at each attempt, and a partial that is never read back, or a feed that
+	// never answers (a lasting fault), would never be a day old for cleanOwned,
+	// failing every attempt with no download for good.
+	keepWhole := func(received podcast.Fetch, unconfirmed bool) {
+		if c.complete() {
+			return
+		}
+		c.Total, c.SHA256, c.Unconfirmed = c.Offset, received.SHA256, unconfirmed
+		if err := s.saveCheckpoint(job, root, &c, ""); err != nil {
+			c.SHA256 = "" // unrecorded: the exit clears it
+		}
+	}
 	var received podcast.Fetch
 	downloaded := false      // in this run, not kept whole by an attempt before
 	var proof *podcast.Proof // the download read back and found as written, for the publication to stand on
@@ -548,6 +565,41 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 			return nil, err
 		} else {
 			downloaded = true
+		}
+		// With no guid nothing but the address says whose audio this is, and the
+		// GET went out on a reading of the feed up to two minutes old: the feed is
+		// asked once more. An address that is another episode's by now may have
+		// served that one's: the download is dropped, and the episode downloaded
+		// again, once, from where the feed has it (or refused). A feed that does
+		// not answer leaves the whole download for the next attempt to ask about
+		// (Unconfirmed).
+		if downloaded && shared || c.Unconfirmed {
+			after := s.lastGet(lib.ID, f.ShowID, e.ID)
+			if downloaded {
+				after = s.o.Now()
+			}
+			var given bool
+			err := b.readingFeed(ctx, func(ctx context.Context) (err error) {
+				given, err = s.givenOn(ctx, lib.ID, f, e, c.SourceBase, after)
+				return err
+			})
+			if err != nil {
+				keepWhole(received, true)
+				return nil, err
+			}
+			sent, c.Unconfirmed = false, false // read since the GET
+			if given {
+				if again {
+					return nil, fail("identity_changed", "The episode's address was given to another episode while it downloaded.")
+				}
+				slog.Info("podcasts: an episode's address was given to another episode while it downloaded; the episode is looked up again", "show", path.Dir(e.Path))
+				_ = settle(ctx)
+				if err := s.restartPartial(job, root, &c, errors.New("the episode's address was given to another one")); err != nil {
+					return nil, err
+				}
+				tag, enc, downloaded = "", podcast.Enclosure{}, false
+				continue
+			}
 		}
 		// A show folder renamed by hand while the episode downloaded took the
 		// partial and the episode's lock with it: the episode is published where
@@ -581,18 +633,9 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		// record says it is whole (resume-at-total), with the hash it was
 		// written with, so the exit keeps it and the next attempt verifies and
 		// publishes it with no GET.
-		// One kept so already keeps its record as it is: saved again, its
-		// age would start over at each attempt, and a partial that is never
-		// read back (a lasting fault) would never be a day old for cleanOwned,
-		// failing every attempt with no download for good.
 		if unread {
 			slog.Warn("podcasts: an episode's download could not be read back to check it; it is kept for the next attempt", "partial", c.partialName(), "err", err)
-			if !c.complete() {
-				c.Total, c.SHA256 = c.Offset, received.SHA256
-				if err := s.saveCheckpoint(job, root, &c, ""); err != nil {
-					c.SHA256 = "" // unrecorded: the exit clears it
-				}
-			}
+			keepWhole(received, false)
 			return nil, fail("write_failed", "The episode download could not be read back.")
 		}
 		if again {

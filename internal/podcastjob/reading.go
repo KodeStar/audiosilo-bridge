@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"path"
+	"slices"
 	"time"
 
 	"github.com/kodestar/audiosilo-bridge/internal/netguard"
@@ -197,6 +198,43 @@ func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e pod
 		return podcast.Episode{}, errAddressReused()
 	}
 	return e, nil
+}
+
+// readBefore reports whether the show's last reading of its public feed answered
+// and was asked for before at: one shared with an earlier download.
+func (s *service) readBefore(lib int64, showID string, at time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	last, ok := s.readings[s.indexKey(lib, showID)]
+	return ok && last.err == nil && last.asked.Before(at)
+}
+
+// givenOn reports whether public show f's feed, asked for later than after (the
+// end of the download), has another episode at the address episode e, which has no
+// guid, was downloaded from (base, checkpoint.SourceBase): an address goes from an
+// episode to the next, so the file there may have been that one's already. An
+// error is a feed that did not answer; one that is gone, or silent for feedSilent,
+// says nothing any more, and the reading before the download stands.
+func (s *service) givenOn(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode, base string, after time.Time) (bool, error) {
+	items, err := s.askFeed(ctx, lib, f, after)
+	if err != nil {
+		if ctx.Err() != nil || mayPass(err) && !s.silentForGood(lib, f.ShowID) {
+			return false, err
+		}
+		return false, nil
+	}
+	if item, ok := podcast.ItemOf(f, items, e.ID); ok && sourceBase(item.Enclosure.URL) == base {
+		return false, nil
+	}
+	n := slices.IndexFunc(items.Episodes, func(o podcast.Episode) bool { return sourceBase(o.Enclosure.URL) == base })
+	if n < 0 {
+		return false, nil
+	}
+	next := *f
+	if _, err := podcast.Merge(&next, items, path.Dir(e.Path), s.o.Now()); err != nil {
+		return false, err
+	}
+	return podcast.AddressTaken(f, &next, &e, items.Episodes[n].Enclosure.URL), nil
 }
 
 func errAddressReused() error {

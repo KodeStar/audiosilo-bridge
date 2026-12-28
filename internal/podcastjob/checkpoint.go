@@ -58,8 +58,13 @@ type checkpoint struct {
 	// Idle marks a partial whose last job got nothing more from the host
 	// (Fetch.download's interrupted): one more such job and the episode starts
 	// again from zero.
-	Idle      bool   `json:"idle,omitempty"`
-	UpdatedAt string `json:"updated_at"`
+	Idle bool `json:"idle,omitempty"`
+	// Unconfirmed marks a whole download of an episode with no guid that went out
+	// on a shared reading of its feed, which has not answered since: it is
+	// published once the feed says the address was still the episode's (Fetch.run,
+	// givenOn).
+	Unconfirmed bool   `json:"unconfirmed,omitempty"`
+	UpdatedAt   string `json:"updated_at"`
 	// Mount is the library mount the partial was written under (the root's
 	// name at its save): a job whose pairing has ended has no mapping of its
 	// library to read any more, and is released here (abandonEnded). A record
@@ -551,7 +556,9 @@ func partialLost(err error) bool {
 // job's folder name, an episode file name both shows use) is another record,
 // named by its own show (recordName), and never read here.
 func (s *service) clearCheckpoint(job jobs.Job, root *os.Root, c *checkpoint) bool {
-	defer func() { c.Temp, c.Offset, c.Total, c.Validator, c.SHA256, c.Idle = "", 0, 0, "", "", false }()
+	defer func() {
+		c.Temp, c.Offset, c.Total, c.Validator, c.SHA256, c.Idle, c.Unconfirmed = "", 0, 0, "", "", false, false
+	}()
 	if c.ServerHash != s.pairHash() {
 		return true
 	}

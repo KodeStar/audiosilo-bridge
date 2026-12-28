@@ -3410,8 +3410,18 @@ internal/
             the episode's that did not end in its file, only a reading asked for
             since then counts, in the same job (sent) or the next (noteGet,
             memory only); the show's other downloads go on sharing the one before,
-            also when that request fails. A whole download kept from before asks
-            nothing. A look at the feed runs outside the episode's ceiling, on a
+            also when that request fails. A download that went out on a reading
+            from an earlier one (readBefore) is asked about once more when it is
+            whole (givenOn, bridge#224): with another episode at its address by
+            now it may be that one's audio, so it is dropped and the episode
+            downloaded again, once, from where the feed has it, or refused
+            (enclosure_missing; identity_changed the second time). So a backlog
+            asks its feed once an episode, by its validators. A feed that does not
+            answer then fails the job with its code, the whole download kept
+            (checkpoint.Unconfirmed) and asked about before it is saved; one that
+            is gone saves it. A private feed is read right before the GET and
+            shared with none, so not again after it. A whole download kept from
+            before for any other cause asks nothing. A look at the feed runs outside the episode's ceiling, on a
             bound of its own (budget.readingFeed, feedWait: 10 min, past which it
             is the feed's timeout; bridge#224), so a slow feed takes no time from
             a slow file. As the feed may have another address than feed.json, or
