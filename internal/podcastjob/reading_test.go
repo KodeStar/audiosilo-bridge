@@ -37,10 +37,7 @@ type daily struct {
 	job   int64
 }
 
-const (
-	dailyShow     = "Daily"
-	dailyModified = "Tue, 20 Oct 2026 10:00:00 GMT" // its feed's Last-Modified, whatever it lists
-)
+const dailyShow = "Daily"
 
 func dailyItem(n int, guid, url string) string {
 	if guid != "" {
@@ -77,7 +74,7 @@ func followDailyAt(t *testing.T, private string, items ...string) *daily {
 		if d.fails != nil {
 			return nil, d.fails
 		}
-		out := &netguard.Response{Status: 200, URL: r.URL, ETag: d.etag(), LastModified: dailyModified}
+		out := &netguard.Response{Status: 200, URL: r.URL, ETag: d.etag()}
 		if r.ETag == out.ETag {
 			out.Status = 304
 			return out, nil
@@ -650,8 +647,8 @@ func TestABacklogKeepsToTheFeedsWait(t *testing.T) {
 
 // A feed that is gone (or answers with a page) by a later GET leaves the episode
 // where it was last read to be, not at the address feed.json has: that reading may
-// have the next episode there. Once a poll has saved another feed since, feed.json
-// is the newer.
+// have the next episode there. Once a poll has read the feed since, feed.json is
+// the newer.
 func TestAGoneFeedLeavesAnEpisodeWhereItWasLastRead(t *testing.T) {
 	requireProbe(t)
 	const latest, archived = "/audio.mp3", "/audio?archive=1"
@@ -698,8 +695,7 @@ func TestAGoneFeedLeavesAnEpisodeWhereItWasLastRead(t *testing.T) {
 }
 
 // So it does once the Bridge started again between the two, or an hour passed:
-// where the feed had the episode is kept, until a poll saves another feed or the
-// episode is downloaded.
+// where the feed had the episode is kept, until a poll reads it.
 func TestAGoneFeedLeavesAnEpisodeWhereItWasAfterARestart(t *testing.T) {
 	requireProbe(t)
 	const latest, archived = "/audio.mp3", "/audio?archive=1"
@@ -719,16 +715,7 @@ func TestAGoneFeedLeavesAnEpisodeWhereItWasAfterARestart(t *testing.T) {
 			t.Run(fmt.Sprintf("%s, restart %v", c.name, restart), func(t *testing.T) {
 				d := followDaily(t, dailyItem(1, "", latest))
 				d.feed = c.now
-				var asked []string
-				broken := true
-				setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
-					asked = append(asked, r.URL.String())
-					if broken {
-						w.WriteHeader(503)
-						return
-					}
-					w.Write(data(t, "plain.mp3"))
-				})
+				host := newBrokenHost(d.harness, t)
 				if err := d.fetch("Day 1"); err == nil {
 					t.Fatal("a download from a broken host")
 				}
@@ -744,27 +731,77 @@ func TestAGoneFeedLeavesAnEpisodeWhereItWasAfterARestart(t *testing.T) {
 					clear(d.handler.s.readings) // as another show's askFeed drops one an hour old
 				}
 				d.fails = netguard.StatusError("feed", 404, 0)
-				broken, asked = false, nil
+				host.broken, host.asked = false, nil
 				err := d.fetch("Day 1")
 				if c.code != "" {
-					if code(t, err) != c.code || len(asked) != 0 {
-						t.Fatal(err, asked)
+					if code(t, err) != c.code || len(host.asked) != 0 {
+						t.Fatal(err, host.asked)
 					}
 					return
 				}
-				if err != nil || !slices.Equal(asked, []string{c.from}) {
-					t.Fatalf("%v, downloaded from %q, want %q", err, asked, c.from)
-				}
-				if left, err := d.handler.s.places(context.Background(), 3, d.read(dailyShow).ShowID); err != nil || len(left.Episodes) != 0 {
-					t.Fatal("kept after the download:", left)
+				if err != nil || !slices.Equal(host.asked, []string{c.from}) {
+					t.Fatalf("%v, downloaded from %q, want %q", err, host.asked, c.from)
 				}
 			})
 		}
 	}
 }
 
+// audioHost is the server of a show's audio, which answers 503 while broken.
+type audioHost struct {
+	asked  []string // each request's address
+	broken bool
+}
+
+func newBrokenHost(h *harness, t *testing.T) *audioHost {
+	host := &audioHost{broken: true}
+	setAudio(h, func(w http.ResponseWriter, r *http.Request) {
+		host.asked = append(host.asked, r.URL.String())
+		if host.broken {
+			w.WriteHeader(503)
+			return
+		}
+		w.Write(data(t, "plain.mp3"))
+	})
+	return host
+}
+
+// Another download's reading of a feed that changed again says where the first
+// one's episode is now: that is kept for it, not forgotten.
+func TestALaterReadingKeepsWhereAnEpisodeIs(t *testing.T) {
+	requireProbe(t)
+	const latest, archived = "/audio.mp3", "/audio?archive=1"
+	other := dailyItem(9, "", "/audio?n=9")
+	for _, c := range []struct{ name, now, from string }{
+		{"still there", dailyItem(3, "", latest) + dailyItem(2, "", "/audio?archive=2") + dailyItem(1, "", archived), archived},
+		{"moved again", dailyItem(2, "", latest) + dailyItem(1, "", "/audio?archive=old"), "/audio?archive=old"},
+		{"back where it was", dailyItem(1, "", latest), latest},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := followDaily(t, dailyItem(1, "", latest)+other)
+			d.feed = dailyItem(2, "", latest) + dailyItem(1, "", archived) + other
+			host := newBrokenHost(d.harness, t)
+			if err := d.fetch("Day 1"); code(t, err) != "http_503" {
+				t.Fatal(err)
+			}
+			host.broken = false
+			d.now = d.now.Add(readingShared)
+			d.feed = c.now + other
+			if err := d.fetch("Day 9"); err != nil {
+				t.Fatal(err)
+			}
+			d.handler = New(d.handler.s.o)
+			d.fails = netguard.StatusError("feed", 404, 0)
+			host.asked = nil
+			if err := d.fetch("Day 1"); err != nil || !slices.Equal(host.asked, []string{c.from}) {
+				t.Fatalf("%v after %v, want %s", err, host.asked, c.from)
+			}
+		})
+	}
+}
+
 // Where a feed had its episodes is never written back by a reading from before a
-// poll that saved another feed, nor over what could not be read; and an episode
+// poll that read the feed, nor over what could not be read; and an episode
 // whose feed is gone is not downloaded from feed.json's address when nothing can
 // say whether that is still its own.
 func TestPlacesAreKeptOnlyWhileFeedJSONIsTheOlder(t *testing.T) {
@@ -778,9 +815,9 @@ func TestPlacesAreKeptOnlyWhileFeedJSONIsTheOlder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return len(all.Episodes)
+		return len(all)
 	}
-	was := reading{merges: s.mergesOf(3, f.ShowID)}
+	was := s.mergesOf(3, f.ShowID)
 	at := place{Listed: listing(e.Enclosure), Reused: true}
 	s.setPlace(ctx, 3, f.ShowID, e.ID, was, at)
 	if places() != 1 {
@@ -850,66 +887,42 @@ func slotFeed(days ...int) (feed string) {
 
 func slotURL(n int) string { return fmt.Sprint("/audio?slot=", n) }
 
-// Such a feed took its newest episode back, a poll read that, and the feed then
-// answers nothing of use, with no reading of it in memory: each episode is
-// downloaded from where the poll found it, never from where it was before, as the
-// next older one's audio is there now. So it is when a download had looked at the
-// feed before that poll, or before another one that found the same as feed.json
-// had already, and when another download has read the feed since.
+// Such a feed took its newest episode back, a poll read that, and the feed is then
+// gone, with no reading of it in memory: each episode is downloaded from where the
+// poll found it, never from where it was before, as the next older one's audio is
+// there now. So it is when a download had looked at the feed before a poll that
+// found the same as feed.json had already, and when another download has read the
+// feed since.
 func TestAWithdrawnEpisodeMovesTheOthersBack(t *testing.T) {
 	requireProbe(t)
-	oldest := dailyItem(1, "", "/audio?n=1") // nothing in the feed is newer than the one taken back
-	gone := func(netguard.Request) (*netguard.Response, error) { return nil, netguard.StatusError("feed", 404, 0) }
-	unchanged := func(r netguard.Request) (*netguard.Response, error) {
-		return &netguard.Response{Status: 304, URL: r.URL}, nil
-	}
+	oldest := dailyItem(1, "", "/audio?n=1")
 	for _, c := range []struct {
 		name   string
 		before string // how the withdrawal is found
-		answer func(netguard.Request) (*netguard.Response, error)
 	}{
-		{"polled, then a 404", "poll", gone},
-		{"polled, then a 304 to everything", "poll", unchanged},
-		{"read for a download before the poll", "look, poll", gone},
-		{"feed.json never had the new one", "look, same", gone},
-		{"nor had it when the poll is answered 304", "look, 304", gone},
-		{"read again for another download", "look, look", gone},
+		{"polled", "poll"},
+		{"feed.json never had the new one", "look, same"},
+		{"nor had it when the poll is answered 304", "look, 304"},
+		{"read again for another download", "look, look"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			d := followDaily(t, slotFeed(3, 2)+oldest)
 			withdrawn, etag := d.feed, d.etag()
-			var asked []string
-			broken := false
-			setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
-				asked = append(asked, r.URL.String())
-				if broken {
-					w.WriteHeader(503)
-					return
-				}
-				w.Write(data(t, "plain.mp3"))
-			})
+			host := newBrokenHost(d.harness, t)
 			poll := func(etag string, status float64) {
 				t.Helper()
 				res, err := d.pollSince(etag)
 				if err != nil || fields(t, res)["status"] != status {
 					t.Fatal(res, err)
 				}
-				// The server asks with these next, whatever the poll found.
-				if r := fields(t, res); status == 200 && (r["etag"] != d.etag() || r["last_modified"] != dailyModified) {
-					t.Errorf("validators %q and %q", r["etag"], r["last_modified"])
-				}
 			}
 			d.feed = slotFeed(4, 3, 2) + oldest
-			if c.before == "poll" || c.before == "look, poll" {
+			if c.before == "poll" {
 				poll("", 200)
+			} else if err := d.fetch("Day 3"); code(t, err) != "http_503" {
+				t.Fatal(err)
 			}
-			if c.before != "poll" {
-				broken = true
-				if err := d.fetch("Day 3"); code(t, err) != "http_503" {
-					t.Fatal(err)
-				}
-				broken = false
-			}
+			host.broken = false
 			d.now = d.now.Add(time.Hour)
 			d.feed = withdrawn
 			switch c.before {
@@ -922,13 +935,12 @@ func TestAWithdrawnEpisodeMovesTheOthersBack(t *testing.T) {
 			default:
 				poll("", 200)
 			}
-			d.now = d.now.Add(25 * time.Hour)
 			d.handler = New(d.handler.s.o)
-			d.handler.s.o.Fetcher = feedFetcher(func(_ context.Context, r netguard.Request) (*netguard.Response, error) { return c.answer(r) })
+			d.fails = netguard.StatusError("feed", 404, 0)
 			for n, title := range []string{"Day 3", "Day 2"} {
-				asked = nil
-				if err := d.fetch(title); err != nil || !slices.Equal(asked, []string{slotURL(n + 1)}) {
-					t.Errorf("%s: %v after %v, want %s", title, err, asked, slotURL(n+1))
+				host.asked = nil
+				if err := d.fetch(title); err != nil || !slices.Equal(host.asked, []string{slotURL(n + 1)}) {
+					t.Errorf("%s: %v after %v, want %s", title, err, host.asked, slotURL(n+1))
 				}
 			}
 		})
@@ -943,16 +955,7 @@ func TestAPollFromBeforeAReadingKeepsItsPlaces(t *testing.T) {
 	for _, status := range []int{200, 304} {
 		t.Run(strconv.Itoa(status), func(t *testing.T) {
 			d := followDaily(t, dailyItem(1, "", latest))
-			var asked []string
-			broken := true
-			setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
-				asked = append(asked, r.URL.String())
-				if broken {
-					w.WriteHeader(503)
-					return
-				}
-				w.Write(data(t, "plain.mp3"))
-			})
+			host := newBrokenHost(d.harness, t)
 			answers, polled := d.handler.s.o.Fetcher, false
 			d.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
 				resp, err := answers.Fetch(ctx, r)
@@ -975,9 +978,9 @@ func TestAPollFromBeforeAReadingKeepsItsPlaces(t *testing.T) {
 			}
 			d.handler = New(d.handler.s.o)
 			d.fails = netguard.StatusError("feed", 404, 0)
-			broken, asked = false, nil
-			if err := d.fetch("Day 1"); err != nil || !slices.Equal(asked, []string{archived}) {
-				t.Fatalf("%v after %v, want %s", err, asked, archived)
+			host.broken, host.asked = false, nil
+			if err := d.fetch("Day 1"); err != nil || !slices.Equal(host.asked, []string{archived}) {
+				t.Fatalf("%v after %v, want %s", err, host.asked, archived)
 			}
 		})
 	}

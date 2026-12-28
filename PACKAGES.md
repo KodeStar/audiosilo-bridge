@@ -3441,9 +3441,9 @@ internal/
             or an hour. A poll or a follow drops the row, also one that
             found what feed.json has already or was answered 304 (current; but
             not then for a reading asked for after it), and no reading from before
-            it writes there again (setPlace). So does a later reading that has any
-            episode elsewhere, for all of them (placesOf), and the episode's
-            download for its own entry. When the row cannot be read the download fails
+            it writes there again (setPlace). A later reading, for any download of
+            the show, has each entry say where that one has the episode
+            (renewPlaces). When the row cannot be read the download fails
             (write_failed) rather than use an address that may be another's.
             The list of chapters is made once per generation: a poll
             (show notes changed or not) and a fetch that reuses the audio

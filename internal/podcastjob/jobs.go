@@ -1064,14 +1064,13 @@ func (s *service) current(ctx context.Context, id int64, showID string, asked ti
 	key := s.indexKey(id, showID)
 	s.mu.Lock()
 	last := s.readings[key]
-	older := !changed && last.err == nil && last.asked.After(asked)
-	if !older {
-		s.merges[key]++
+	if !changed && last.err == nil && last.asked.After(asked) {
+		s.mu.Unlock()
+		return
 	}
+	s.merges[key]++
 	s.mu.Unlock()
-	if !older {
-		s.dropPlaces(ctx, id, showID)
-	}
+	s.dropPlaces(ctx, id, showID)
 }
 func (s *service) indexKey(id int64, show string) string {
 	return s.o.ServerID() + "|" + strconv.FormatInt(id, 10) + "|" + show
