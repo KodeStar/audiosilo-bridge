@@ -28,6 +28,7 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 	items := distinct(p.Episodes)
 	claims, dup := match(f, items)
 	copied := copySigns(old, items, claims, p.Built, now)
+	f.Holding = false
 	owned := make([]bool, len(old)) // the kept episodes an item continues
 	out := make([]Episode, 0, len(old)+len(items))
 	added := 0
@@ -39,6 +40,7 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 			owned[i] = true
 			kept := old[i]
 			if kept.Enclosure.URL != "" && copied.movedBack(i) {
+				f.Holding = f.Holding || e.Enclosure.URL != kept.Enclosure.URL
 				e.Enclosure = kept.Enclosure
 			}
 			e.ID, e.Path, e.FirstSeen, e.Fetch = kept.ID, kept.Path, kept.FirstSeen, kept.Fetch
@@ -493,24 +495,26 @@ func listedAt(o *Episode, base string) bool { return o.RemovedAt == "" && isAt(o
 // an address feed.json (f) gives to an episode that is not surely an earlier one.
 // An address goes from an episode to a later one, so that feed may be an earlier
 // copy of the saved one (a cache's), and the address the other one's by now. So
-// it may be when a poll saved such a copy since (earlierCopy).
+// it may be when a poll saved such a copy since (earlierCopy). A hold of such a
+// poll's that is over by now says nothing, though no poll has ended it (overdue).
 func MovedBack(f *Feed, p *Parsed, e, item *Episode, now time.Time) bool {
 	base := EnclosureBase(item.Enclosure.URL)
 	if !slices.ContainsFunc(f.Episodes, func(o Episode) bool { return o.ID != e.ID && isAt(&o, base) }) {
 		return false // no other one's: the feed need not be matched again
 	}
-	if !listedAt(e, base) && slices.ContainsFunc(f.Episodes, func(o Episode) bool {
-		return o.ID != e.ID && listedAt(&o, base) && (o.Published == "" || item.Published <= o.Published)
-	}) {
-		return true
-	}
-	i := slices.IndexFunc(f.Episodes, func(o Episode) bool { return o.ID == e.ID })
-	if i < 0 {
-		return false
-	}
 	items := distinct(p.Episodes)
 	claims, _ := match(f, items)
-	return copySigns(f.Episodes, items, claims, p.Built, now).movedBack(i)
+	copied := copySigns(f.Episodes, items, claims, p.Built, now)
+	if !listedAt(e, base) {
+		for j := range f.Episodes {
+			o := &f.Episodes[j]
+			if o.ID != e.ID && listedAt(o, base) && (o.Published == "" || item.Published <= o.Published) && !copied.overdue(j) {
+				return true
+			}
+		}
+	}
+	i := slices.IndexFunc(f.Episodes, func(o Episode) bool { return o.ID == e.ID })
+	return i >= 0 && copied.movedBack(i)
 }
 
 // copyLag is how long a feed that lacks the newest episode of an address may be
@@ -524,15 +528,16 @@ type earlierCopy struct {
 	old    []Episode
 	items  []Episode
 	listed []int            // the item that goes on as each of them (-1: the feed lacks it)
-	urls   map[string][]int // where they are, by address (movedBack's, once asked)
+	urls   map[string][]int // where they are, by address (at)
 	back   map[int]bool     // movedBack's answers
+	over   map[int]bool     // overdue's answers
 	newest string           // the feed's last publication date
 	built  string           // when it says it was made
 	now    time.Time
 }
 
 func copySigns(old, items []Episode, claims []int, built string, now time.Time) *earlierCopy {
-	c := &earlierCopy{old: old, items: items, listed: slices.Repeat([]int{-1}, len(old)), back: map[int]bool{}, built: built, now: now}
+	c := &earlierCopy{old: old, items: items, listed: slices.Repeat([]int{-1}, len(old)), back: map[int]bool{}, over: map[int]bool{}, built: built, now: now}
 	for n, i := range claims {
 		if i >= 0 {
 			c.listed[i] = n
@@ -540,6 +545,24 @@ func copySigns(old, items []Episode, claims []int, built string, now time.Time) 
 		c.newest = max(c.newest, items[n].Published)
 	}
 	return c
+}
+
+// at is the kept episodes at the address base (EnclosureBase).
+func (c *earlierCopy) at(base string) []int {
+	if c.urls == nil {
+		c.urls = urlIndex(c.old)
+	}
+	return c.urls[base]
+}
+
+// later reports whether the kept episode j is a later one than i, which item goes
+// on as.
+func (c *earlierCopy) later(j, i int, item *Episode) bool {
+	o := &c.old[j]
+	if o.Published != "" && item.Published != "" {
+		return o.Published > item.Published
+	}
+	return o.FirstSeen > c.old[i].FirstSeen
 }
 
 // movedBack reports whether the item that goes on as the kept episode i is at the
@@ -559,22 +582,15 @@ func (c *earlierCopy) movedBack(i int) bool {
 	if e.GUID != "" || item.GUID != "" {
 		return false
 	}
-	if c.urls == nil {
-		c.urls = urlIndex(c.old)
-	}
 	base := EnclosureBase(item.Enclosure.URL)
-	back = slices.ContainsFunc(c.urls[base], func(j int) bool {
-		o := &c.old[j]
-		later := o.FirstSeen > e.FirstSeen
-		if o.Published != "" && item.Published != "" {
-			later = o.Published > item.Published
-		}
-		if j == i || !later {
+	back = slices.ContainsFunc(c.at(base), func(j int) bool {
+		if j == i || !c.later(j, i, item) {
 			return false
 		}
 		if n := c.listed[j]; n >= 0 {
 			return EnclosureBase(c.items[n].Enclosure.URL) != base && c.movedBack(j)
 		}
+		o := &c.old[j]
 		if o.Published != "" && c.newest > o.Published || c.built != "" && c.built >= o.FirstSeen {
 			return false // the feed is newer
 		}
@@ -583,6 +599,37 @@ func (c *earlierCopy) movedBack(i int) bool {
 	})
 	c.back[i] = back
 	return back
+}
+
+// overdue reports whether feed.json has the kept episode i where it is only by a
+// hold (Merge) that is over: the feed has it at the address of a later one that
+// left, or of one that is itself overdue, and movedBack says no more that it is
+// an earlier copy. The next poll that merges the feed moves it there, but one
+// answered 304 merges nothing. An address feed.json gives to any other episode is
+// no hold's: there it may be the newer of the two.
+func (c *earlierCopy) overdue(i int) bool {
+	over, asked := c.over[i]
+	if asked || c.listed[i] < 0 {
+		return over
+	}
+	c.over[i] = false
+	e, item := &c.old[i], &c.items[c.listed[i]]
+	base := EnclosureBase(item.Enclosure.URL)
+	if e.GUID != "" || item.GUID != "" || isAt(e, base) || c.movedBack(i) {
+		return false
+	}
+	for _, j := range c.at(base) {
+		switch {
+		case c.old[j].RemovedAt != "":
+			over = over || c.later(j, i, item)
+		case !c.overdue(j):
+			return false
+		default:
+			over = true
+		}
+	}
+	c.over[i] = over
+	return over
 }
 
 // AddressTaken reports whether another episode came to raw, the enclosure

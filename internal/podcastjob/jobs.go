@@ -797,7 +797,8 @@ func (h *Subscribe) run(parent context.Context, job jobs.Job, rep *jobs.Reporter
 	if err := s.rescan(ctx, lib.ID, show, false); err != nil {
 		return nil, err
 	}
-	return map[string]any{"library_id": lib.ID, "show_path": show, "show_id": f.ShowID, "created": created, "private": f.Private, "episodes": len(f.Episodes), "skipped": parsed.Skipped, "status": resp.Status, "etag": resp.ETag, "last_modified": resp.LastModified, "next_poll_seconds": podcast.NextPoll(f, resp.CacheControl, s.o.Now())}, nil
+	etag, modified := validators(f, resp)
+	return map[string]any{"library_id": lib.ID, "show_path": show, "show_id": f.ShowID, "created": created, "private": f.Private, "episodes": len(f.Episodes), "skipped": parsed.Skipped, "status": resp.Status, "etag": etag, "last_modified": modified, "next_poll_seconds": podcast.NextPoll(f, resp.CacheControl, s.o.Now())}, nil
 }
 
 func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (any, error) {
@@ -911,7 +912,18 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 			return nil, err
 		}
 	}
-	return map[string]any{"library_id": lib.ID, "show_path": show, "show_id": f.ShowID, "status": resp.Status, "changed": changed, "new_episodes": added, "episodes": len(f.Episodes), "skipped": skipped, "moved": moved, "etag": resp.ETag, "last_modified": resp.LastModified, "next_poll_seconds": podcast.NextPoll(f, resp.CacheControl, s.o.Now())}, nil
+	etag, modified := validators(f, resp)
+	return map[string]any{"library_id": lib.ID, "show_path": show, "show_id": f.ShowID, "status": resp.Status, "changed": changed, "new_episodes": added, "episodes": len(f.Episodes), "skipped": skipped, "moved": moved, "etag": etag, "last_modified": modified, "next_poll_seconds": podcast.NextPoll(f, resp.CacheControl, s.o.Now())}, nil
+}
+
+// validators are what the next poll of f asks its feed with, after resp was saved
+// as f: none while f holds addresses back from the feed (podcast.Feed.Holding).
+// The feed may never change again, and a 304 would keep the hold for good.
+func validators(f *podcast.Feed, resp *netguard.Response) (etag, modified string) {
+	if f.Holding {
+		return "", ""
+	}
+	return resp.ETag, resp.LastModified
 }
 
 // errFeedMoved is the failure of a follow or a poll whose show was saved with

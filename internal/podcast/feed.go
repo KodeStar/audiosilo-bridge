@@ -21,6 +21,11 @@ type Feed struct {
 	UpdatedAt             string    `json:"updated_at"`
 	Show                  Show      `json:"show"`
 	Episodes              []Episode `json:"episodes"`
+
+	// Holding is the last Merge's: it kept an episode at another address than the
+	// feed's own (earlierCopy). That ends with time alone, so the feed is to be
+	// merged again though it has not changed.
+	Holding bool `json:"-"`
 }
 type Show struct {
 	Title       string   `json:"title"`

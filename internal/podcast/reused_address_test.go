@@ -469,6 +469,9 @@ func TestAnEarlierCopyMovesNoSlotBack(t *testing.T) {
 		if _, err := Merge(f, p, "Show", at); err != nil {
 			t.Fatal(err)
 		}
+		if holds := c.want[0].Enclosure.URL != c.feed[len(c.feed)-3].Enclosure.URL; f.Holding != holds {
+			t.Fatalf("%v: holding %v, want %v", at, f.Holding, holds)
+		}
 		for _, want := range c.want {
 			e := &f.Episodes[slices.IndexFunc(f.Episodes, func(e Episode) bool { return e.Title == want.Title })]
 			if e.Enclosure.URL != want.Enclosure.URL {
@@ -478,6 +481,46 @@ func TestAnEarlierCopyMovesNoSlotBack(t *testing.T) {
 			if held := item.Enclosure.URL != want.Enclosure.URL; !ok || MovedBack(f, p, e, &item, at) != held {
 				t.Fatalf("%v: a download of %s would wait: %v, want %v", at, e.Title, !held, held)
 			}
+			// Nor does it wait past the day when no poll has merged the feed since.
+			if MovedBack(f, p, e, &item, at.Add(copyLag)) {
+				t.Fatalf("%v: a download of %s would wait for good", at, e.Title)
+			}
+		}
+	}
+}
+
+// Only a hold that is over lets an episode be downloaded from where feed.json has
+// a later one. Where feed.json has any other reason to be another than the feed
+// read, it may be the newer of the two, however long ago an episode left.
+func TestOnlyAHoldThatIsOverEndsTheWait(t *testing.T) {
+	t.Parallel()
+	const day1, day2, day3, day4 = "2026-10-01T06:00:00Z", "2026-10-02T06:00:00Z", "2026-10-03T06:00:00Z", "2026-10-04T06:00:00Z"
+	saved := func(day, date, url, removed string) Episode {
+		e := listedItem("", day, date, url)
+		e.ID, e.FirstSeen, e.RemovedAt = day, date, removed
+		return e
+	}
+	left := saved("Day 4", day4, archiveURL(1), day4)
+	two, three := saved("Day 2", day2, archiveURL(3), ""), saved("Day 3", day3, archiveURL(2), "")
+	read := []Episode{listedItem("", "Day 3", day3, archiveURL(1)), listedItem("", "Day 2", day2, archiveURL(2))}
+	for _, c := range []struct {
+		name  string
+		saved []Episode
+		read  []Episode
+		want  bool
+	}{
+		{"held since day 4 left", []Episode{left, three, two}, read, false},
+		{"day 4's address is another listed one's", []Episode{left, saved("Rerun", day1, archiveURL(1), ""), three, two}, read, true},
+		{"day 3's address was an earlier one's", []Episode{saved("Day 1", day1, archiveURL(1), day4), three, two}, read, true},
+		{"the two swapped", []Episode{three, saved("Day 2", day2, archiveURL(1), "")}, read, true},
+	} {
+		f := &Feed{Episodes: c.saved}
+		p := &Parsed{Episodes: c.read}
+		e := &f.Episodes[len(f.Episodes)-1]
+		item, ok := ItemOf(f, p, e.ID)
+		now := time.Date(2026, 10, 20, 0, 0, 0, 0, time.UTC)
+		if got := MovedBack(f, p, e, &item, now); !ok || got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
 }

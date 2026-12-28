@@ -37,7 +37,10 @@ type daily struct {
 	job   int64
 }
 
-const dailyShow = "Daily"
+const (
+	dailyShow     = "Daily"
+	dailyModified = "Tue, 20 Oct 2026 10:00:00 GMT" // its feed's Last-Modified, whatever it lists
+)
 
 func dailyItem(n int, guid, url string) string {
 	if guid != "" {
@@ -74,7 +77,7 @@ func followDailyAt(t *testing.T, private string, items ...string) *daily {
 		if d.fails != nil {
 			return nil, d.fails
 		}
-		out := &netguard.Response{Status: 200, URL: r.URL, ETag: `"` + podcast.FeedURLHash(d.feed) + `"`}
+		out := &netguard.Response{Status: 200, URL: r.URL, ETag: `"` + podcast.FeedURLHash(d.feed) + `"`, LastModified: dailyModified}
 		if r.ETag == out.ETag {
 			out.Status = 304
 			return out, nil
@@ -95,9 +98,15 @@ func followDailyAt(t *testing.T, private string, items ...string) *daily {
 }
 
 func (d *daily) poll() error {
-	lib, show := int64(3), dailyShow
-	_, err := d.handler.PollJob().Run(context.Background(), jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: json.RawMessage(`{}`)}, jobs.LocalReporter())
+	_, err := d.pollSince("")
 	return err
+}
+
+// pollSince is a poll that asks the feed with etag, and its result.
+func (d *daily) pollSince(etag string) (any, error) {
+	lib, show := int64(3), dailyShow
+	params, _ := json.Marshal(map[string]string{"etag": etag})
+	return d.handler.PollJob().Run(context.Background(), jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: params}, jobs.LocalReporter())
 }
 
 func (d *daily) episode(title string) podcast.Episode {
@@ -860,6 +869,128 @@ func TestAnEarlierCopyAPollSavedMovesNoEpisodeBack(t *testing.T) {
 	d.now = d.now.Add(readingShared)
 	if err := d.fetch("Day 1"); err != nil || !slices.Equal(asked, []string{archived}) {
 		t.Fatal(err, asked)
+	}
+}
+
+// A feed that moves every episode at once ("slot1" is always the newest's) took
+// its newest one back for good, and nothing in it changes after that. For a day it
+// may be an earlier copy, and no episode is given its old address back; past the
+// day the next poll takes the feed's addresses, though the feed answers 304 to
+// its validators, and the downloads go on, also when a poll is answered 304 all
+// the same. A private feed, whose feed.json has no address to keep, and one with
+// guids are held at no time, and asked with their validators as ever.
+func TestAWithdrawnEpisodeHoldsTheOthersForADayAtMost(t *testing.T) {
+	requireProbe(t)
+	slot := func(n int) string { return fmt.Sprint("/audio?slot=", n) }
+	for _, c := range []struct {
+		name, private string
+		guids         bool
+		always304     bool
+	}{
+		{name: "no guids"},
+		{name: "no guids, every later poll a 304", always304: true},
+		{name: "private", private: tokenFeed},
+		{name: "guids", guids: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			slots := func(days ...int) (feed string) {
+				for n, day := range days {
+					guid := ""
+					if c.guids {
+						guid = fmt.Sprint("day-", day)
+					}
+					feed += dailyItem(day, guid, slot(n+1))
+				}
+				return feed
+			}
+			d := followDailyAt(t, c.private, slots(2, 1))
+			var asked []string
+			setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.URL.String())
+				w.Write(data(t, "plain.mp3"))
+			})
+			etag := ""                                      // the server's, from the last poll's result
+			poll := func(status float64, validators bool) { // what the poll is to report
+				t.Helper()
+				d.now = d.now.Add(time.Minute)
+				res, err := d.pollSince(etag)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := fields(t, res)
+				if r["status"] != status || (r["etag"] != "") != validators || (r["last_modified"] != "") != validators {
+					t.Fatalf("status %v, validators %q and %q", r["status"], r["etag"], r["last_modified"])
+				}
+				if status != 304 {
+					etag = r["etag"].(string)
+				}
+			}
+			listed := func(day1, day2 string) {
+				t.Helper()
+				for title, want := range map[string]string{"Day 1": day1, "Day 2": day2} {
+					if got := d.episode(title).Enclosure.URL; c.private == "" && got != d.http.URL+want {
+						t.Fatalf("%s is at %s, want %s", title, got, want)
+					}
+				}
+			}
+			downloaded := func() {
+				t.Helper()
+				for n, title := range []string{"Day 2", "Day 1"} {
+					asked = nil
+					if err := d.fetch(title); err != nil || !slices.Equal(asked, []string{slot(n + 1)}) {
+						t.Fatalf("%s: %v after %v", title, err, asked)
+					}
+				}
+			}
+			d.feed = slots(3, 2, 1)
+			poll(200, true)
+			listed(slot(3), slot(2))
+			d.feed = slots(2, 1) // day 3 is gone, for good
+			if c.private != "" || c.guids {
+				poll(200, true)
+				poll(304, true)
+				listed(slot(2), slot(1))
+				downloaded()
+				return
+			}
+			poll(200, false)
+			since := d.now
+			res, err := d.handler.Run(context.Background(), d.claim(d.url, false), jobs.LocalReporter())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r := fields(t, res); r["etag"] != "" || r["last_modified"] != "" {
+				t.Fatalf("a follow reports the validators %q and %q", r["etag"], r["last_modified"])
+			}
+			if c.always304 {
+				etag = `"` + podcast.FeedURLHash(d.feed) + `"`
+			}
+
+			d.now = since.Add(23 * time.Hour)
+			if c.always304 {
+				poll(304, true)
+			} else {
+				poll(200, false)
+			}
+			listed(slot(3), slot(2))
+			for _, title := range []string{"Day 1", "Day 2"} {
+				if got := code(t, d.fetch(title)); got != "identity_changed" || len(asked) != 0 {
+					t.Fatalf("%s: %q after %v", title, got, asked)
+				}
+			}
+
+			d.now = since.Add(24 * time.Hour)
+			if c.always304 {
+				poll(304, true)
+				listed(slot(3), slot(2))
+				downloaded()
+				return
+			}
+			poll(200, true)
+			listed(slot(2), slot(1))
+			downloaded()
+			poll(304, true)
+		})
 	}
 }
 
