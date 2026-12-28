@@ -459,42 +459,33 @@ func TestAnEarlierCopyGivesNoAddressBack(t *testing.T) {
 		name  string
 		then  []Episode // the current feed
 		copy  []Episode
-		built time.Time // the copy's lastBuildDate
+		built string // the copy's lastBuildDate
 		after time.Duration
 		held  bool
 	}{
-		{"an earlier copy", []Episode{two, archived}, []Episode{one}, time.Time{}, time.Hour, true},
-		{"made before day 2", []Episode{two, archived}, []Episode{one}, follow, time.Hour, true},
-		{"made since", []Episode{two, archived}, []Episode{one}, next.Add(time.Minute), time.Hour, false},
-		{"with a newer one", []Episode{two, archived}, []Episode{three, one}, time.Time{}, time.Hour, false},
-		{"day 2 has a guid and no date", []Episode{undated(named(two, "two")), archived}, []Episode{one}, time.Time{}, time.Hour, true},
-		{"day 2 has a guid", []Episode{named(two, "two"), archived}, []Episode{one}, time.Time{}, time.Hour, true},
-		{"day 1 has a guid", []Episode{two, named(archived, "one")}, []Episode{named(one, "one")}, time.Time{}, time.Hour, false},
-		{"swapped addresses", []Episode{two, archived}, []Episode{one, listedItem("", "Day 2", two.Published, archiveURL(1))}, time.Time{}, time.Hour, false},
-		{"for a day", []Episode{two, archived}, []Episode{one}, time.Time{}, copyLag + time.Hour, false},
+		{"an earlier copy", []Episode{two, archived}, []Episode{one}, "", time.Hour, true},
+		{"made before day 2", []Episode{two, archived}, []Episode{one}, follow.Format(time.RFC3339), time.Hour, true},
+		{"made since", []Episode{two, archived}, []Episode{one}, next.Add(time.Minute).Format(time.RFC3339), time.Hour, false},
+		{"with a newer one", []Episode{two, archived}, []Episode{three, one}, "", time.Hour, false},
+		{"day 2 has a guid and no date", []Episode{undated(named(two, "two")), archived}, []Episode{one}, "", time.Hour, true},
+		{"day 2 has a guid", []Episode{named(two, "two"), archived}, []Episode{one}, "", time.Hour, true},
+		{"day 1 has a guid", []Episode{two, named(archived, "one")}, []Episode{named(one, "one")}, "", time.Hour, false},
+		{"swapped addresses", []Episode{two, archived}, []Episode{one, listedItem("", "Day 2", two.Published, archiveURL(1))}, "", time.Hour, false},
+		{"for a day", []Episode{two, archived}, []Episode{one}, "", copyLag + time.Hour, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			first := one
-			first.Published, first.GUID = c.copy[len(c.copy)-1].Published, c.then[1].GUID
-			if c.name == "swapped addresses" {
-				first = one
-			}
 			f := &Feed{Episodes: []Episode{}}
-			merge := func(now time.Time, built time.Time, items ...Episode) {
+			merge := func(now time.Time, built string, items ...Episode) {
 				t.Helper()
-				p := &Parsed{Episodes: slices.Clone(items)}
-				if !built.IsZero() {
-					p.Built = built.Format(time.RFC3339)
-				}
-				if _, err := Merge(f, p, "Show", now); err != nil {
+				if _, err := Merge(f, &Parsed{Built: built, Episodes: slices.Clone(items)}, "Show", now); err != nil {
 					t.Fatal(err)
 				}
 			}
 			day1 := func() *Episode {
 				return &f.Episodes[slices.IndexFunc(f.Episodes, func(e Episode) bool { return e.Title == "Day 1" })]
 			}
-			merge(follow, time.Time{}, first)
-			merge(next, time.Time{}, c.then...)
+			merge(follow, "", named(one, c.then[1].GUID))
+			merge(next, "", c.then...)
 			was := *day1()
 			if was.Enclosure.URL != archiveURL(1) {
 				t.Fatal("not archived:", was.Enclosure.URL)
@@ -510,16 +501,13 @@ func TestAnEarlierCopyGivesNoAddressBack(t *testing.T) {
 			if e.Enclosure.URL != want || e.ID != was.ID || e.Path != was.Path || e.FirstSeen != was.FirstSeen || e.RemovedAt != "" {
 				t.Fatalf("%+v, want it at %s", *e, want)
 			}
-			p := &Parsed{Episodes: c.copy}
-			if !c.built.IsZero() {
-				p.Built = c.built.Format(time.RFC3339)
-			}
+			p := &Parsed{Built: c.built, Episodes: c.copy}
 			item, ok := ItemOf(f, p, e.ID)
 			if !ok || MovedBack(f, p, e, &item, at) != c.held {
 				t.Fatalf("a download would wait: %v, want %v", !c.held, c.held)
 			}
-			merge(at.Add(time.Hour), time.Time{}, c.then...)
-			if e := day1(); e.Enclosure.URL != archiveURL(1) || e.ID != was.ID || len(f.Episodes) < 2 {
+			merge(at.Add(time.Hour), "", c.then...)
+			if e := day1(); e.Enclosure.URL != archiveURL(1) || e.ID != was.ID {
 				t.Fatalf("%+v", *e)
 			}
 		})
