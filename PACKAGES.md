@@ -3705,7 +3705,9 @@ internal/
             and reads the show again under it for the save, so a slow feed never
             holds up a download's publication or a retention check, and what they
             save meanwhile is kept; a feed address or a later answer of the feed
-            a follow saved meanwhile stands (bridge_lost). Artwork gets at most
+            a follow saved meanwhile stands (bridge_lost), and so does the
+            address a poll moved the feed to while a follow of the show asked
+            the old one (errFeedMoved, bridge#220). Artwork gets at most
             a minute and half the time left; a follow that fails before
             feed.json takes back the folder it made. A poll asks for a rescan of
             any show the server hasn't indexed since

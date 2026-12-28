@@ -684,7 +684,9 @@ func (h *Subscribe) run(parent context.Context, job jobs.Job, rep *jobs.Reporter
 		return nil, err
 	}
 	created, done := f == nil, false
+	asked := "" // the address a followed show had as its feed was asked for
 	if !created {
+		asked = f.FeedURLSHA256
 		current := f.FeedURL
 		if f.Private {
 			current, _ = s.o.Vault.Get(secrets.PodcastFeedName(f.ShowID))
@@ -777,6 +779,11 @@ func (h *Subscribe) run(parent context.Context, job jobs.Job, rep *jobs.Reporter
 	if p.ShowID != "" && f.ShowID != p.ShowID {
 		return nil, fail("identity_changed", "The podcast show identity changed.")
 	}
+	if !created && f.FeedURLSHA256 != asked {
+		// A poll moved the feed to another address meanwhile and saved it: this
+		// answer, the old address's, would move it back.
+		return nil, errFeedMoved()
+	}
 	f.Private = f.Private || p.Private
 	newURL, _ := moveURL(f, feedURL, resp, parsed)
 	rep.Progress(jobs.Progress{Step: "writing", Code: jobs.SaySavingShow})
@@ -863,7 +870,7 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		if f.FeedURLSHA256 != asked {
 			// A follow moved the feed to another address meanwhile and saved
 			// it: this answer, the old address's, would move it back.
-			return nil, fail("bridge_lost", "The feed's address changed while it was checked. Check the feed again.")
+			return nil, errFeedMoved()
 		}
 		if resp.Status != 304 && s.mergesOf(lib.ID, f.ShowID) != merges {
 			// A follow saved its own, later answer meanwhile: this one may be
@@ -903,6 +910,12 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		}
 	}
 	return map[string]any{"library_id": lib.ID, "show_path": show, "show_id": f.ShowID, "status": resp.Status, "changed": changed, "new_episodes": added, "episodes": len(f.Episodes), "skipped": skipped, "moved": moved, "etag": resp.ETag, "last_modified": resp.LastModified, "next_poll_seconds": podcast.NextPoll(f, resp.CacheControl, s.o.Now())}, nil
+}
+
+// errFeedMoved is the failure of a follow or a poll whose show was saved with
+// another feed address while it asked the old one.
+func errFeedMoved() error {
+	return fail("bridge_lost", "The feed's address changed while it was checked. Check the feed again.")
 }
 
 // moveURL applies a permanent redirect or an itunes:new-feed-url to f and

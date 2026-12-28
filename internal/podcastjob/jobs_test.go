@@ -1141,6 +1141,45 @@ func TestAPollNeverMovesAFeedBack(t *testing.T) {
 	}
 }
 
+// Nor does a follow of the show that asked the old address while a poll moved
+// the feed to its new one; followed again it is the same show at the new one.
+func TestAFollowNeverMovesAFeedBack(t *testing.T) {
+	h := newHarness(t)
+	show, id := followed(t, h)
+	old := h.read(show).FeedURL
+	moved := h.http.URL + "/moved"
+	body := func(url, move string) *netguard.Response {
+		return &netguard.Response{Status: 200, URL: url, Body: []byte(`<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Fixture Show</title>` + move +
+			`<item><guid>one</guid><title>One</title><enclosure url="/one.mp3" type="audio/mpeg"/></item></channel></rss>`)}
+	}
+	lib := int64(3)
+	params, _ := json.Marshal(map[string]string{"show_id": id})
+	var asked []string
+	h.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+		asked = append(asked, r.URL)
+		switch len(asked) {
+		case 1: // the follow's: the feed moves before it is answered
+			if _, err := h.handler.PollJob().Run(ctx, jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: params}, jobs.LocalReporter()); err != nil {
+				t.Error("the poll", err)
+			}
+		case 2: // the poll's
+			return body(r.URL, "<itunes:new-feed-url>"+moved+"</itunes:new-feed-url>"), nil
+		}
+		return body(r.URL, ""), nil
+	})
+	_, err := h.handler.Run(context.Background(), h.claim(old, false), jobs.LocalReporter())
+	if got := code(t, err); got != "bridge_lost" {
+		t.Fatal(got, err)
+	}
+	if f := h.read(show); f.FeedURL != moved {
+		t.Fatal("the follow moved the feed back", f.FeedURL)
+	}
+	res, err := h.handler.Run(context.Background(), h.claim(old, false), jobs.LocalReporter())
+	if err != nil || fields(t, res)["show_id"] != id || asked[2] != moved || h.read(show).FeedURL != moved {
+		t.Fatal(res, err, asked)
+	}
+}
+
 // A follow of the show that saved a later answer of its feed while a poll waited
 // on an earlier one stands: the poll never marks the episode it added gone.
 func TestAPollNeverSavesOverALaterFollow(t *testing.T) {
