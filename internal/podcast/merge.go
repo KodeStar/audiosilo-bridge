@@ -496,15 +496,15 @@ func MovedBack(f *Feed, e, item *Episode) bool {
 }
 
 // GivenToLater reports whether now, feed.json as the feed read once e (an episode
-// with no guid) was downloaded from the address raw has it, lists a later one with
-// no guid there. An address goes from an episode to a later one, so that one came
-// to it since the feed the download went out on. A poll may have saved it there
-// before a kept download's next attempt, which AddressTaken cannot tell. An earlier
-// one there says that the feed is an earlier copy, or went back.
+// with no guid) was downloaded from the address raw has it, lists a later one
+// there, with a guid or not. An address goes from an episode to a later one, so
+// that one came to it since the feed the download went out on. A poll may have
+// saved it there before a kept download's next attempt, which AddressTaken cannot
+// tell. An earlier one there says that the feed is an earlier copy, or went back.
 func GivenToLater(now *Feed, e *Episode, raw string) bool {
 	base := EnclosureBase(raw)
 	return e.GUID == "" && slices.ContainsFunc(now.Episodes, func(o Episode) bool {
-		if o.ID == e.ID || o.GUID != "" || !listedAt(&o, base) {
+		if o.ID == e.ID || !listedAt(&o, base) {
 			return false
 		}
 		if o.Published != "" && e.Published != "" {

@@ -1034,42 +1034,47 @@ func TestOnlyALaterEpisodeAtTheAddressRefusesADownload(t *testing.T) {
 // A download kept as the feed did not answer after it came from an address that
 // only the reading had the episode at. A poll since has the episode where
 // feed.json had it before, and a later one at that address: feed.json has said so
-// by the next attempt, which still does not save that one's audio.
+// by the next attempt, which still does not save that one's audio, whether that one
+// has a guid or not.
 func TestAKeptDownloadsAddressAPollGaveAwayIsRefused(t *testing.T) {
 	requireProbe(t)
 	const listed, moved = "/audio?archive=1", "/audio.mp3"
 	other := dailyItem(9, "", "/audio?n=9")
-	d := followDaily(t, dailyItem(1, "", listed)+other)
-	d.feed = dailyItem(1, "", moved) + other
-	own, next := data(t, "chap-v23.mp3"), data(t, "plain.mp3")
-	var asked []string
-	setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
-		asked = append(asked, r.URL.String())
-		if r.URL.String() == moved {
-			w.Write(next)
-		} else {
-			w.Write(own)
-		}
-	})
-	if err := d.fetch("Day 9"); err != nil {
-		t.Fatal(err)
-	}
-	asked = nil
-	d.now = d.now.Add(time.Minute)
-	d.fails = fail("dns", "The feed host could not be resolved.")
-	if err := d.fetch("Day 1"); code(t, err) != "dns" {
-		t.Fatal(err)
-	}
-	d.now, d.fails = d.now.Add(time.Minute), nil
-	d.feed = dailyItem(2, "", moved) + dailyItem(1, "", listed) + other
-	if err := d.poll(); err != nil {
-		t.Fatal(err)
-	}
-	if err := d.fetch("Day 1"); err != nil || !slices.Equal(asked, []string{moved, listed}) {
-		t.Fatalf("%v after %v", err, asked)
-	}
-	if got, err := os.ReadFile(filepath.Join(d.mount, d.episode("Day 1").Path)); err != nil || string(got) != string(own) {
-		t.Fatal("not the episode's audio", err)
+	for _, guid := range []string{"", "two"} { // the later one's
+		t.Run("guid "+guid, func(t *testing.T) {
+			d := followDaily(t, dailyItem(1, "", listed)+other)
+			d.feed = dailyItem(1, "", moved) + other
+			own, next := data(t, "chap-v23.mp3"), data(t, "plain.mp3")
+			var asked []string
+			setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.URL.String())
+				if r.URL.String() == moved {
+					w.Write(next)
+				} else {
+					w.Write(own)
+				}
+			})
+			if err := d.fetch("Day 9"); err != nil {
+				t.Fatal(err)
+			}
+			asked = nil
+			d.now = d.now.Add(time.Minute)
+			d.fails = fail("dns", "The feed host could not be resolved.")
+			if err := d.fetch("Day 1"); code(t, err) != "dns" {
+				t.Fatal(err)
+			}
+			d.now, d.fails = d.now.Add(time.Minute), nil
+			d.feed = dailyItem(2, guid, moved) + dailyItem(1, "", listed) + other
+			if err := d.poll(); err != nil {
+				t.Fatal(err)
+			}
+			if err := d.fetch("Day 1"); err != nil || !slices.Equal(asked, []string{moved, listed}) {
+				t.Fatalf("%v after %v", err, asked)
+			}
+			if got, err := os.ReadFile(filepath.Join(d.mount, d.episode("Day 1").Path)); err != nil || string(got) != string(own) {
+				t.Fatal("not the episode's audio", err)
+			}
+		})
 	}
 }
 
