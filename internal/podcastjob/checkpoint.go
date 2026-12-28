@@ -80,6 +80,12 @@ func (c *checkpoint) complete() bool {
 	return c.Offset > 0 && c.Offset == c.Total && podcast.ValidSHA256(c.SHA256)
 }
 
+// resumable reports whether c records the start of a download its host can go on
+// from (tag, its validator, is a strong ETag).
+func (c *checkpoint) resumable(tag string) bool {
+	return c.Offset > 0 && c.Offset < c.Total && netguard.StrongETag(tag)
+}
+
 // setSource records enc as the enclosure c's partial is downloaded from.
 func (c *checkpoint) setSource(enc podcast.Enclosure) {
 	c.Source, c.SourceLength, c.SourceBase = podcast.FeedURLHash(enc.URL), max(enc.Length, 0), sourceBase(enc.URL)
@@ -498,8 +504,7 @@ func (s *service) loadCheckpoint(job jobs.Job, root *os.Root, showID, episodeID 
 	if err != nil && !partialLost(err) {
 		return saved, "", fmt.Errorf("%w: %w", errPartialUnreadable, err)
 	}
-	resumable := saved.Offset > 0 && saved.Offset < saved.Total && netguard.StrongETag(tag)
-	if err == nil && size == saved.Offset && saved.Total <= s.o.MaxEpisodeBytes && (saved.complete() || resumable) {
+	if err == nil && size == saved.Offset && saved.Total <= s.o.MaxEpisodeBytes && (saved.complete() || saved.resumable(tag)) {
 		return saved, tag, nil
 	}
 	stuck := saved // the clear resets it, removed or not

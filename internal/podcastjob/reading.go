@@ -154,6 +154,17 @@ func (s *service) silentForGood(lib int64, showID string) bool {
 	return ok && s.o.Now().Sub(since) >= feedSilent
 }
 
+// mayAnswerYet reports whether a show's feed that failed (err) is to be asked
+// again before its episode is downloaded or published, rather than taken as gone
+// for good. So does one whose request the job's own end cut short.
+func (s *service) mayAnswerYet(ctx context.Context, lib int64, showID string, err error) bool {
+	return ctx.Err() != nil || mayPass(err) && !s.silentForGood(lib, showID)
+}
+
+// knownByAddress reports whether only its address tells which episode e of f is: a
+// public feed's, with no guid. A private feed is read again for each download.
+func knownByAddress(f *podcast.Feed, e podcast.Episode) bool { return !f.Private && e.GUID == "" }
+
 // mayPass reports whether err is a request's failure that another attempt may
 // not meet (netguard.Retryable).
 func mayPass(err error) bool {
@@ -188,21 +199,22 @@ func (s *service) places(ctx context.Context, lib int64, showID string) map[stri
 	return out
 }
 
-// setPlace keeps where the last reading had episode id of show showID (nil: where
-// feed.json has it, or it was downloaded).
-func (s *service) setPlace(ctx context.Context, lib int64, showID, id string, at *place) {
+// setPlace keeps where the last reading had episode id of show showID (the zero
+// place: where feed.json has it, or it was downloaded).
+func (s *service) setPlace(ctx context.Context, lib int64, showID, id string, at place) {
 	if s.o.DB == nil {
 		return
 	}
 	s.placeMu.Lock()
 	defer s.placeMu.Unlock()
 	all := s.places(ctx, lib, showID)
-	if was, ok := all[id]; at == nil && !ok || at != nil && ok && was == *at {
+	if all[id] == at {
 		return
 	}
-	delete(all, id)
-	if at != nil {
-		all[id] = *at
+	if at == (place{}) {
+		delete(all, id)
+	} else {
+		all[id] = at
 	}
 	if len(all) == 0 {
 		s.dropPlaces(ctx, lib, showID)
@@ -227,20 +239,27 @@ func (s *service) dropPlaces(ctx context.Context, lib int64, showID string) {
 	}
 }
 
+// asPolled is f as a poll that read items now would save it (e: one of its
+// episodes, for the show's folder).
+func (s *service) asPolled(f *podcast.Feed, items *podcast.Parsed, e podcast.Episode) (*podcast.Feed, error) {
+	next := *f
+	_, err := podcast.Merge(&next, items, path.Dir(e.Path), s.o.Now())
+	return &next, err
+}
+
 // itemNow is episode e, which has no guid, as the next poll of public show f
 // would save it: its feed.json address may serve the next episode by now. An
 // episode the feed no longer lists keeps the address it had while no other one
 // took it. One listed where feed.json has a later one, or had until a poll that
 // may have read an earlier copy (podcast.MovedBack), waits for the next poll to
-// say which of the two feeds is the newer. A feed that does
-// not answer fails the job, to be tried again, as another episode's audio would
-// be this one's for good; one that is gone (a 404, no longer a feed), or silent
-// for feedSilent, leaves e where it was last read to be (place, once that reading
-// is no longer held), or as it is when feed.json is the newer.
+// say which of the two feeds is the newer. A feed that does not answer fails the
+// job, to be tried again, as another episode's audio would be this one's for good;
+// one that is gone (mayAnswerYet) leaves e where it was last read to be (place,
+// once that reading is no longer held), or as it is when feed.json is the newer.
 func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
 	items, err := s.askFeed(ctx, lib, f, s.lastGet(lib, f.ShowID, e.ID))
 	if err != nil {
-		if ctx.Err() != nil || mayPass(err) && !s.silentForGood(lib, f.ShowID) {
+		if s.mayAnswerYet(ctx, lib, f.ShowID, err) {
 			return podcast.Episode{}, err
 		}
 		slog.Info("podcasts: an episode's feed can no longer be read; the episode is downloaded from its last known address", "show", path.Dir(e.Path), "err", err)
@@ -261,23 +280,23 @@ func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e pod
 			}
 			return podcast.Episode{}, fail("identity_changed", "The feed read has the episode at an address the saved feed gives to another one.")
 		}
-		var at *place
+		var at place
 		if item.Enclosure.URL != e.Enclosure.URL {
-			at = &place{Listed: listing(e.Enclosure), Enclosure: item.Enclosure}
+			at = place{Listed: listing(e.Enclosure), Enclosure: item.Enclosure}
 		}
 		s.setPlace(ctx, lib, f.ShowID, e.ID, at)
 		return item, nil
 	}
-	next := *f
-	if _, err := podcast.Merge(&next, items, path.Dir(e.Path), s.o.Now()); err != nil {
+	next, err := s.asPolled(f, items, e)
+	if err != nil {
 		return podcast.Episode{}, err
 	}
 	e.RemovedAt = cmp.Or(e.RemovedAt, s.o.Now().UTC().Format(time.RFC3339))
-	if servesAnother(&next, e) {
-		s.setPlace(ctx, lib, f.ShowID, e.ID, &place{Listed: listing(e.Enclosure), Reused: true})
+	if servesAnother(next, e) {
+		s.setPlace(ctx, lib, f.ShowID, e.ID, place{Listed: listing(e.Enclosure), Reused: true})
 		return podcast.Episode{}, errAddressReused()
 	}
-	s.setPlace(ctx, lib, f.ShowID, e.ID, nil)
+	s.setPlace(ctx, lib, f.ShowID, e.ID, place{})
 	return e, nil
 }
 
@@ -294,12 +313,12 @@ func (s *service) readBefore(lib int64, showID string, at time.Time) bool {
 // end of the download), has another episode at the address episode e, which has no
 // guid, was downloaded from (base, checkpoint.SourceBase): an address goes from an
 // episode to the next, so the file there may have been that one's already. An
-// error is a feed that did not answer; one that is gone, or silent for feedSilent,
-// says nothing any more, and the reading before the download stands.
+// error is a feed that did not answer; one that is gone (mayAnswerYet) says nothing
+// any more, and the reading before the download stands.
 func (s *service) givenOn(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode, base string, after time.Time) (bool, error) {
 	items, err := s.askFeed(ctx, lib, f, after)
 	if err != nil {
-		if ctx.Err() != nil || mayPass(err) && !s.silentForGood(lib, f.ShowID) {
+		if s.mayAnswerYet(ctx, lib, f.ShowID, err) {
 			return false, err
 		}
 		return false, nil
@@ -311,11 +330,15 @@ func (s *service) givenOn(ctx context.Context, lib int64, f *podcast.Feed, e pod
 	if n < 0 {
 		return false, nil
 	}
-	next := *f
-	if _, err := podcast.Merge(&next, items, path.Dir(e.Path), s.o.Now()); err != nil {
+	next, err := s.asPolled(f, items, e)
+	if err != nil {
 		return false, err
 	}
-	return podcast.AddressTaken(f, &next, &e, items.Episodes[n].Enclosure.URL), nil
+	return podcast.AddressTaken(f, next, &e, items.Episodes[n].Enclosure.URL), nil
+}
+
+func errAddressGiven() error {
+	return fail("identity_changed", "The episode's address was given to another episode while it downloaded.")
 }
 
 func errAddressReused() error {

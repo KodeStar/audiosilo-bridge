@@ -160,12 +160,16 @@ func (b *budget) tighten(total int64) {
 	d := b.start.Add(EpisodeCeiling(total))
 	if d.Before(b.deadline) {
 		b.deadline = d
-		left := d.Sub(b.now())
-		if left <= 0 {
-			b.expire()
-		} else {
-			b.timer.Reset(left)
-		}
+		b.rearm()
+	}
+}
+
+// rearm sets the timer for a deadline that moved.
+func (b *budget) rearm() {
+	if left := b.left(); left <= 0 {
+		b.expire()
+	} else {
+		b.timer.Reset(left)
 	}
 }
 func (b *budget) close() { b.timer.Stop(); b.cancel(nil) }
@@ -183,11 +187,7 @@ func (b *budget) readingFeed(ctx context.Context, read func(context.Context) err
 	defer func() {
 		took := b.now().Sub(from)
 		b.start, b.deadline = b.start.Add(took), b.deadline.Add(took)
-		if left := b.left(); left <= 0 {
-			b.expire()
-		} else {
-			b.timer.Reset(left)
-		}
+		b.rearm()
 	}()
 	own, stop := context.WithTimeout(ctx, feedWait)
 	defer stop()
@@ -489,7 +489,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 	// A GET that did not end in the episode's file: the next one, of this job or
 	// a later one, needs a reading of the public feed asked for after now.
 	note := func() {
-		if sent && !f.Private && e.GUID == "" {
+		if sent && knownByAddress(f, e) {
 			s.noteGet(lib.ID, f.ShowID, e.ID)
 		}
 		sent = false
@@ -512,7 +512,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 			return err
 		})
 		enc, chaptersURL = got.Enclosure, got.ChaptersURL
-		shared = download && e.GUID == "" && !f.Private && s.readBefore(lib.ID, f.ShowID, asking)
+		shared = download && knownByAddress(f, e) && s.readBefore(lib.ID, f.ShowID, asking)
 		unresolved = mayPass(err)
 		return enc, err
 	}
@@ -540,11 +540,11 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 	// over at each attempt, and a partial that is never read back, or a feed that
 	// never answers (a lasting fault), would never be a day old for cleanOwned,
 	// failing every attempt with no download for good.
-	keepWhole := func(received podcast.Fetch, unconfirmed bool) {
+	keepWhole := func(received podcast.Fetch) {
 		if c.complete() {
 			return
 		}
-		c.Total, c.SHA256, c.Unconfirmed = c.Offset, received.SHA256, unconfirmed
+		c.Total, c.SHA256 = c.Offset, received.SHA256
 		if err := s.saveCheckpoint(job, root, &c, ""); err != nil {
 			c.SHA256 = "" // unrecorded: the exit clears it
 		}
@@ -565,13 +565,10 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		} else {
 			downloaded = true
 		}
-		// With no guid nothing but the address says whose audio this is, and the
-		// GET went out on a reading of the feed up to two minutes old: the feed is
-		// asked once more. An address that is another episode's by now may have
-		// served that one's: the download is dropped, and the episode downloaded
-		// again, once, from where the feed has it (or refused). A feed that does
-		// not answer leaves the whole download for the next attempt to ask about
-		// (Unconfirmed).
+		// The GET went out on a reading of the feed up to two minutes old, so the
+		// feed is asked once more (givenOn). A download from an address that is
+		// another episode's by now is dropped, and the episode downloaded again,
+		// once. With no answer the next attempt asks (Unconfirmed).
 		if downloaded && shared || c.Unconfirmed {
 			after := s.lastGet(lib.ID, f.ShowID, e.ID)
 			if downloaded {
@@ -583,20 +580,21 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 				return err
 			})
 			if err != nil {
-				keepWhole(received, true)
+				c.Unconfirmed = true
+				keepWhole(received)
 				return nil, err
 			}
 			sent, c.Unconfirmed = false, false // read since the GET
 			if given {
 				if again {
-					return nil, fail("identity_changed", "The episode's address was given to another episode while it downloaded.")
+					return nil, errAddressGiven()
 				}
 				slog.Info("podcasts: an episode's address was given to another episode while it downloaded; the episode is looked up again", "show", path.Dir(e.Path))
 				_ = settle(ctx)
 				if err := s.restartPartial(job, root, &c, errors.New("the episode's address was given to another one")); err != nil {
 					return nil, err
 				}
-				tag, enc, downloaded = "", podcast.Enclosure{}, false
+				tag = ""
 				continue
 			}
 		}
@@ -640,7 +638,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 				next = "the next attempt downloads it again, unless it can be read by then"
 			}
 			slog.Warn("podcasts: an episode's download could not be read back to check it; "+next, "partial", c.partialName(), "err", err)
-			keepWhole(received, false)
+			keepWhole(received)
 			return nil, fail("write_failed", "The episode download could not be read back.")
 		}
 		if again {
@@ -732,7 +730,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		// A poll meanwhile gave the address to the next episode (a "latest.mp3"):
 		// the download may be that one's audio, and is never saved as this one's.
 		if downloaded && (servesAnother(feed, latest) || podcast.AddressTaken(f, feed, &latest, enc.URL)) {
-			return false, fail("identity_changed", "The episode's address was given to another episode while it downloaded.")
+			return false, errAddressGiven()
 		}
 		if ctx.Err() != nil {
 			return false, ctx.Err()
@@ -754,8 +752,8 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		return nil, err
 	}
 	committed = true
-	if e.GUID == "" && !f.Private {
-		s.setPlace(ctx, lib.ID, f.ShowID, e.ID, nil)
+	if knownByAddress(f, e) {
+		s.setPlace(ctx, lib.ID, f.ShowID, e.ID, place{})
 	}
 	s.setIndexed(lib.ID, path.Dir(e.Path), false)
 	rep.Progress(jobs.Progress{Step: "indexing", Code: jobs.SayIndexingEpisode})
@@ -1106,7 +1104,7 @@ func (s *service) download(ctx context.Context, b *budget, job *jobs.Job, root *
 	kept, from := c.Temp, c.Offset
 	interrupted := func(failure error) error {
 		idle := c.Temp == kept && c.Offset <= from
-		if c.Temp == "" || c.Offset <= 0 || c.Offset >= c.Total || !netguard.StrongETag(tag) || idle && c.Idle {
+		if c.Temp == "" || !c.resumable(tag) || idle && c.Idle {
 			return failure
 		}
 		c.Idle = idle
@@ -1245,7 +1243,7 @@ func (s *service) download(ctx context.Context, b *budget, job *jobs.Job, root *
 			}
 			break
 		}
-		if !netguard.StrongETag(tag) || c.Offset <= 0 || c.Total <= c.Offset {
+		if !c.resumable(tag) {
 			_ = settle(ctx) // the clear finds the partial where it is now
 			if err := s.restartPartial(*job, root, c, failure); err != nil {
 				return podcast.Fetch{}, err
@@ -1435,7 +1433,7 @@ func (s *service) consume(ctx context.Context, b *budget, job *jobs.Job, root *o
 		if !isGuard && errors.As(copyErr, &disk) {
 			return podcast.Fetch{}, "", fail("write_failed", "The episode could not be saved.")
 		}
-		resumable := c.Offset > 0 && c.Offset < total && netguard.StrongETag(tag)
+		resumable := c.resumable(tag)
 		if resumable && refused == nil && ctx.Err() == nil {
 			// A show folder copied and deleted since the last check: the bytes
 			// held go where the show is now first, so the retry (or the record)

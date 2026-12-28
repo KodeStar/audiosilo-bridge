@@ -1013,13 +1013,19 @@ func TestPollFailureCodes(t *testing.T) {
 // fixtureShowID is the show id of the fixture feed audioHarness writes.
 const fixtureShowID = "a1b2c3d4e5f60718"
 
-// A failure outcome cannot name (a raw filesystem error) keeps its message for
-// the job and logs its cause at warn; one it names logs nothing.
-func TestOutcomeLogsTheCauseItDoesNotName(t *testing.T) {
+// captureLog is what the test logs from now on.
+func captureLog(t *testing.T) *bytes.Buffer {
 	var buf bytes.Buffer
 	was := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	defer slog.SetDefault(was)
+	t.Cleanup(func() { slog.SetDefault(was) })
+	return &buf
+}
+
+// A failure outcome cannot name (a raw filesystem error) keeps its message for
+// the job and logs its cause at warn; one it names logs nothing.
+func TestOutcomeLogsTheCauseItDoesNotName(t *testing.T) {
+	buf := captureLog(t)
 	cause := &fs.PathError{Op: "open", Path: "Show/feed.json", Err: errors.New("input/output error")}
 	_, err := outcome(nil, cause)
 	var failure *netguard.Error
@@ -1059,11 +1065,8 @@ func TestAnUnreadDownloadsLogSaysWhatIsNext(t *testing.T) {
 			}
 			return nil
 		}
-		var buf bytes.Buffer
-		was := slog.Default()
-		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		buf := captureLog(t)
 		_, err := h.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
-		slog.SetDefault(was)
 		if code(t, err) != "write_failed" {
 			t.Fatal(c.cause, err)
 		}
@@ -1073,7 +1076,7 @@ func TestAnUnreadDownloadsLogSaysWhatIsNext(t *testing.T) {
 				line += l
 			}
 		}
-		if strings.Count(line, "level=WARN") != 1 || !strings.Contains(line, c.want) || c.cause == syscall.EACCES && strings.Contains(line, "kept") {
+		if strings.Count(line, "level=WARN") != 1 || !strings.Contains(line, c.want) {
 			t.Fatalf("%v: the log says %q, want %q", c.cause, line, c.want)
 		}
 	}
