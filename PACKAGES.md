@@ -3443,8 +3443,10 @@ internal/
             feed.json's address when that is newer or nothing was read. Where
             that was is also kept in the settings table (place, one row a show,
             its public addresses only), for a reading no longer held: a restart,
-            or an hour. A poll that saves changes drops the row, the episode's
-            download its entry.
+            or an hour. A poll that saves changes drops the row, and no reading
+            from before it writes there again (setPlace); the episode's download
+            drops its entry. When the row cannot be read the download fails
+            (write_failed) rather than use an address that may be another's.
             The list of chapters is made once per generation: a poll
             (show notes changed or not) and a fetch that reuses the audio
             never rewrite it.

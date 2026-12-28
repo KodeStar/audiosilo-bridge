@@ -743,11 +743,53 @@ func TestAGoneFeedLeavesAnEpisodeWhereItWasAfterARestart(t *testing.T) {
 				if err != nil || !slices.Equal(asked, []string{c.from}) {
 					t.Fatalf("%v, downloaded from %q, want %q", err, asked, c.from)
 				}
-				if left := d.handler.s.places(context.Background(), 3, d.read(dailyShow).ShowID); len(left) != 0 {
+				if left, err := d.handler.s.places(context.Background(), 3, d.read(dailyShow).ShowID); err != nil || len(left) != 0 {
 					t.Fatal("kept after the download:", left)
 				}
 			})
 		}
+	}
+}
+
+// Where a feed had its episodes is never written back by a reading from before a
+// poll that saved another feed, nor over what could not be read; and an episode
+// whose feed is gone is not downloaded from feed.json's address when nothing can
+// say whether that is still its own.
+func TestPlacesAreKeptOnlyWhileFeedJSONIsTheOlder(t *testing.T) {
+	const latest = "/audio.mp3"
+	d := followDaily(t, dailyItem(1, "", latest))
+	s, f, e := d.handler.s, d.read(dailyShow), d.episode("Day 1")
+	ctx := context.Background()
+	places := func() int {
+		t.Helper()
+		all, err := s.places(ctx, 3, f.ShowID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(all)
+	}
+	was := s.mergesOf(3, f.ShowID)
+	at := place{Listed: listing(e.Enclosure), Reused: true}
+	s.setPlace(ctx, 3, f.ShowID, e.ID, was, at)
+	if places() != 1 {
+		t.Fatal("not kept")
+	}
+	d.feed = dailyItem(1, "", latest) + dailyItem(2, "", "/audio?n=2")
+	if err := d.poll(); err != nil {
+		t.Fatal(err)
+	}
+	s.setPlace(ctx, 3, f.ShowID, e.ID, was, at) // a reading from before the poll
+	if places() != 0 {
+		t.Fatal("an earlier reading's place was written back")
+	}
+
+	var gets atomic.Int32
+	setAudio(d.harness, func(http.ResponseWriter, *http.Request) { gets.Add(1) })
+	d.fails = netguard.StatusError("feed", 404, 0)
+	job := d.fetchJob("Day 1")
+	d.db.Close()
+	if _, err := d.handler.FetchJob().Run(ctx, job, jobs.LocalReporter()); code(t, err) != "write_failed" || gets.Load() != 0 {
+		t.Fatal(err, gets.Load())
 	}
 }
 
