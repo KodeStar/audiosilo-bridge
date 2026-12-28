@@ -451,11 +451,13 @@ func TestAFileSwappedWithinASharedReadingIsNotSaved(t *testing.T) {
 		{"silent, and archived", dailyItem(2, "", latest) + dailyItem(1, "", archived), fail("dns", "The feed host could not be resolved."), "dns", "", []string{latest, archived}, true},
 		{"silent, and gone", dailyItem(2, "", latest), fail("dns", "The feed host could not be resolved."), "dns", "enclosure_missing", []string{latest}, true},
 	} {
-		for _, restart := range []bool{false, true} {
-			if restart && c.code != "dns" {
+		// What happens before the last attempt: a poll says it all in feed.json.
+		for _, between := range []string{"", "restart", "poll"} {
+			restart := between == "restart"
+			if between != "" && c.code != "dns" {
 				continue
 			}
-			t.Run(fmt.Sprintf("%s, restart %v", c.name, restart), func(t *testing.T) {
+			t.Run(c.name+", "+between, func(t *testing.T) {
 				d := followDaily(t, first+other)
 				var asked []string
 				setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
@@ -495,6 +497,11 @@ func TestAFileSwappedWithinASharedReadingIsNotSaved(t *testing.T) {
 					}
 					d.fails, want = nil, c.then
 					d.now = d.now.Add(time.Minute)
+					if between == "poll" {
+						if err := d.poll(); err != nil {
+							t.Fatal(err)
+						}
+					}
 					run(want)
 				}
 				if !slices.Equal(asked, c.asked) {

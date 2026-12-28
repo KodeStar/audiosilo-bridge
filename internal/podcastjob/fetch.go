@@ -568,17 +568,22 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		// The GET went out on a reading of the feed up to two minutes old, so the
 		// feed is asked once more (givenOn). A download from an address that is
 		// another episode's by now is dropped, and the episode downloaded again,
-		// once. With no answer the next attempt asks (Unconfirmed).
+		// once. With no answer the next attempt asks (Unconfirmed). A poll may have
+		// saved by then that the address is another one's: f, read after the
+		// download, says so, and no longer who came there since (givenOn).
 		if downloaded && shared || c.Unconfirmed {
 			after := s.lastGet(lib.ID, f.ShowID, e.ID)
 			if downloaded {
 				after = s.o.Now()
 			}
-			var given bool
-			err := b.readingFeed(ctx, func(ctx context.Context) (err error) {
-				given, err = s.givenOn(ctx, lib.ID, f, e, c.SourceBase, after)
-				return err
-			})
+			given := !downloaded && c.SourceBase == sourceBase(e.Enclosure.URL) && servesAnother(f, e)
+			var err error
+			if !given {
+				err = b.readingFeed(ctx, func(ctx context.Context) (err error) {
+					given, err = s.givenOn(ctx, lib.ID, f, e, c.SourceBase, after)
+					return err
+				})
+			}
 			if err != nil {
 				c.Unconfirmed = true
 				keepWhole(received)

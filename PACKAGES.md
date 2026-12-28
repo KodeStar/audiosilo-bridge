@@ -3420,15 +3420,16 @@ internal/
             (enclosure_missing; identity_changed the second time). So a backlog
             asks its feed once an episode, by its validators. A feed that does not
             answer then fails the job with its code, the whole download kept
-            (checkpoint.Unconfirmed) and asked about before it is saved; one that
+            (checkpoint.Unconfirmed) and asked about before it is saved, unless a
+            poll has saved by then that the address is another episode's; one that
             is gone saves it. A private feed is read right before the GET and
             shared with none, so not again after it. A whole download kept from
             before for any other cause asks nothing. A look at the feed runs
             outside the episode's ceiling, on a bound of its own
             (budget.readingFeed, feedWait: 10 min, past which it is the feed's
-            timeout; bridge#224), so a slow feed takes no time from a slow file. As the feed may have another address than feed.json, or
-            tag its addresses anew at every request, the record
-            holds what feed.json had too (checkpoint.Listed): while that is the
+            timeout; bridge#224), so a slow feed takes no time from a slow file. As the
+            feed may have another address than feed.json, or tag its addresses anew
+            at every request, the record holds what feed.json had too (checkpoint.Listed): while that is the
             same, a whole download is published and a partial from the same path
             goes on. A failure that may pass
             (netguard.Retryable) fails the fetch with the feed's code, a resumable
