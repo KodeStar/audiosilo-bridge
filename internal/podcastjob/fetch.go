@@ -432,9 +432,8 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 			// partial that could not be read to tell whether it changed, one
 			// the host broke off (errInterrupted), or one whose enclosure a
 			// feed that did not answer just now could not give (unresolved):
-			// kept for the next attempt, which verifies
-			// it (or resumes it) where its record is now. One proven gone or
-			// another size goes.
+			// kept for the next attempt, which verifies it (or resumes it)
+			// where its record is now. One proven gone or another size goes.
 			keep = s.keepsPartial(job, root, &c)
 		case parent.Err() != nil:
 			// Read, not loaded: loadCheckpoint drops a record whose partial is
@@ -634,7 +633,13 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		// written with, so the exit keeps it and the next attempt verifies and
 		// publishes it with no GET.
 		if unread {
-			slog.Warn("podcasts: an episode's download could not be read back to check it; it is kept for the next attempt", "partial", c.partialName(), "err", err)
+			// Gone, or no longer the Bridge's to open: the next attempt clears it
+			// (loadCheckpoint), if this one's exit does not.
+			next := "it is kept for the next attempt"
+			if partialLost(err) {
+				next = "the next attempt downloads it again, unless it can be read by then"
+			}
+			slog.Warn("podcasts: an episode's download could not be read back to check it; "+next, "partial", c.partialName(), "err", err)
 			keepWhole(received, false)
 			return nil, fail("write_failed", "The episode download could not be read back.")
 		}

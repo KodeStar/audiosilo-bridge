@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1036,6 +1037,45 @@ func TestOutcomeLogsTheCauseItDoesNotName(t *testing.T) {
 	}
 	if got := buf.String(); strings.Contains(got, "a job failed") {
 		t.Fatalf("a failure outcome names was logged: %q", got)
+	}
+}
+
+// The log of a whole download that could not be read back says what becomes of it:
+// kept for the next attempt, or downloaded again when the Bridge may not open it.
+func TestAnUnreadDownloadsLogSaysWhatIsNext(t *testing.T) {
+	requireProbe(t)
+	for _, c := range []struct {
+		cause error
+		want  string
+	}{
+		{syscall.EIO, "it is kept for the next attempt"},
+		{syscall.EACCES, "the next attempt downloads it again"},
+	} {
+		h, job := audioHarness(t)
+		setAudio(h, func(w http.ResponseWriter, _ *http.Request) { w.Write(data(t, "plain.mp3")) })
+		h.handler.s.o.Fault = func(at string) error {
+			if at == "rehash" {
+				return c.cause
+			}
+			return nil
+		}
+		var buf bytes.Buffer
+		was := slog.Default()
+		slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+		_, err := h.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
+		slog.SetDefault(was)
+		if code(t, err) != "write_failed" {
+			t.Fatal(c.cause, err)
+		}
+		line := ""
+		for l := range strings.Lines(buf.String()) {
+			if strings.Contains(l, "could not be read back") {
+				line += l
+			}
+		}
+		if strings.Count(line, "level=WARN") != 1 || !strings.Contains(line, c.want) || c.cause == syscall.EACCES && strings.Contains(line, "kept") {
+			t.Fatalf("%v: the log says %q, want %q", c.cause, line, c.want)
+		}
 	}
 }
 

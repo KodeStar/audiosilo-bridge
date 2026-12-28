@@ -15,8 +15,9 @@ import (
 )
 
 // readingShared is how long one reading of a public feed (or its failure)
-// serves the downloads of its episodes with no guid: a backlog asks its
-// publisher once in that time, not once per episode.
+// serves the downloads of its episodes with no guid. One that went out on another
+// download's reading asks again once it is whole (givenOn), which serves the next:
+// a backlog asks its publisher once an episode, not before and after each.
 const readingShared = 2 * time.Minute
 
 // feedSilent is how long a public feed must have gone without an answer before
@@ -161,8 +162,8 @@ func mayPass(err error) bool {
 }
 
 // place is where a reading of the feed had an episode with no guid when that was
-// not where feed.json has it. It is kept in the database, a feed that can no longer
-// be read has nothing else to say it by after a restart (bridge#224).
+// not where feed.json has it. It is kept in the database: for a feed that can no
+// longer be read, nothing else says it after a restart (bridge#224).
 type place struct {
 	Listed    string            `json:"listed"`             // feed.json's enclosure then (listing)
 	Enclosure podcast.Enclosure `json:"enclosure,omitzero"` // the feed's
