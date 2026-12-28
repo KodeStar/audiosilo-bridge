@@ -255,12 +255,11 @@ func TestMergeKnowsTheAudioOfAReusedAddressAtRandom(t *testing.T) {
 		history := ""
 		for poll := range 12 {
 			var items []day
-			s.earlier = false
 			switch what := r.Intn(8); {
 			case poll > 0 && what == 0:
 				// an empty feed
 			case poll > 0 && what == 1:
-				items, s.earlier = before, true
+				items = before // an earlier copy
 			default:
 				// One change at a time to an episode the show has as it is now:
 				// nothing tells one that was given two apart from another.

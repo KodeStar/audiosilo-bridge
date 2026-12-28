@@ -566,9 +566,9 @@ func TestASwapIsSeenThoughAnotherDownloadReadTheFeedMeanwhile(t *testing.T) {
 	asked = nil
 	d.now = d.now.Add(time.Minute)
 	s, f, meanwhile := d.handler.s, d.read(dailyShow), false
-	s.o.Now = func() time.Time {
-		// itemNow asks the time once it has its reading.
-		if at, _, _, _ := runtime.Caller(1); !meanwhile && strings.HasSuffix(runtime.FuncForPC(at).Name(), ".itemNow") {
+	s.o.BudgetNow = func() time.Time {
+		// readingFeed asks the time once it has its reading.
+		if at, _, _, _ := runtime.Caller(1); !meanwhile && strings.HasSuffix(runtime.FuncForPC(at).Name(), ".readingFeed.func1") {
 			meanwhile = true
 			d.now = d.now.Add(time.Second)
 			d.feed = dailyItem(2, "", latest) + dailyItem(1, "", archived) + other
@@ -755,7 +755,7 @@ func TestAGoneFeedLeavesAnEpisodeWhereItWasAfterARestart(t *testing.T) {
 				if err != nil || !slices.Equal(asked, []string{c.from}) {
 					t.Fatalf("%v, downloaded from %q, want %q", err, asked, c.from)
 				}
-				if left, err := d.handler.s.places(context.Background(), 3, d.read(dailyShow).ShowID); err != nil || len(left) != 0 {
+				if left, err := d.handler.s.places(context.Background(), 3, d.read(dailyShow).ShowID); err != nil || len(left.Episodes) != 0 {
 					t.Fatal("kept after the download:", left)
 				}
 			})
@@ -778,9 +778,9 @@ func TestPlacesAreKeptOnlyWhileFeedJSONIsTheOlder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return len(all)
+		return len(all.Episodes)
 	}
-	was := s.mergesOf(3, f.ShowID)
+	was := reading{merges: s.mergesOf(3, f.ShowID)}
 	at := place{Listed: listing(e.Enclosure), Reused: true}
 	s.setPlace(ctx, 3, f.ShowID, e.ID, was, at)
 	if places() != 1 {
@@ -839,203 +839,230 @@ func TestAnEarlierCopyOfTheFeedMovesNoEpisodeBack(t *testing.T) {
 	}
 }
 
-// So it is once a poll has saved such an earlier copy: the archived episode keeps
-// its address and is not downloaded on one, whatever the next poll reads, and the
-// one the copy lacks is still downloaded from its own.
-func TestAnEarlierCopyAPollSavedMovesNoEpisodeBack(t *testing.T) {
-	requireProbe(t)
-	const latest, archived = "/audio.mp3", "/audio?archive=1"
-	d := followDaily(t, dailyItem(1, "", latest))
-	earlier, now := d.feed, dailyItem(2, "", latest)+dailyItem(1, "", archived)
-	var asked []string
-	setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
-		asked = append(asked, r.URL.String())
-		w.Write(data(t, "plain.mp3"))
-	})
-	for _, feed := range []string{now, earlier, earlier} {
-		d.feed = feed
-		d.now = d.now.Add(time.Hour)
-		if err := d.poll(); err != nil {
-			t.Fatal(err)
-		}
+// slotFeed is a feed that moves every episode at once: the newest is always at
+// slot 1, the one before at slot 2 and so on.
+func slotFeed(days ...int) (feed string) {
+	for n, day := range days {
+		feed += dailyItem(day, "", slotURL(n+1))
 	}
-	if at := d.episode("Day 1").Enclosure.URL; at != d.http.URL+archived {
-		t.Fatal("day 1 was given its old address back:", at)
-	}
-	if got := code(t, d.fetch("Day 1")); got != "identity_changed" || len(asked) != 0 {
-		t.Fatalf("%q after %v", got, asked)
-	}
-	if err := d.fetch("Day 2"); err != nil || !slices.Equal(asked, []string{latest}) {
-		t.Fatal(err, asked)
-	}
-	d.feed, asked = now, nil
-	d.now = d.now.Add(readingShared)
-	if err := d.fetch("Day 1"); err != nil || !slices.Equal(asked, []string{archived}) {
-		t.Fatal(err, asked)
-	}
+	return feed
 }
 
-// A feed that moves every episode at once ("slot1" is always the newest's) took
-// its newest one back for good, and nothing in it changes after that. For a day it
-// may be an earlier copy, and no episode is given its old address back; past the
-// day the next poll takes the feed's addresses, though the feed answers 304 to
-// its validators, and the downloads go on, also when a poll is answered 304 all
-// the same. A private feed, whose feed.json has no address to keep, and one with
-// guids are held at no time, and asked with their validators as ever.
-func TestAWithdrawnEpisodeHoldsTheOthersForADayAtMost(t *testing.T) {
+func slotURL(n int) string { return fmt.Sprint("/audio?slot=", n) }
+
+// Such a feed took its newest episode back, a poll read that, and the feed then
+// answers nothing of use, with no reading of it in memory: each episode is
+// downloaded from where the poll found it, never from where it was before, as the
+// next older one's audio is there now. So it is when a download had looked at the
+// feed before that poll, or before another one that found the same as feed.json
+// had already, and when another download has read the feed since.
+func TestAWithdrawnEpisodeMovesTheOthersBack(t *testing.T) {
 	requireProbe(t)
-	slot := func(n int) string { return fmt.Sprint("/audio?slot=", n) }
+	oldest := dailyItem(1, "", "/audio?n=1") // nothing in the feed is newer than the one taken back
+	gone := func(netguard.Request) (*netguard.Response, error) { return nil, netguard.StatusError("feed", 404, 0) }
+	unchanged := func(r netguard.Request) (*netguard.Response, error) {
+		return &netguard.Response{Status: 304, URL: r.URL}, nil
+	}
 	for _, c := range []struct {
-		name, private string
-		guids         bool
-		always304     bool
+		name   string
+		before string // how the withdrawal is found
+		answer func(netguard.Request) (*netguard.Response, error)
 	}{
-		{name: "no guids"},
-		{name: "no guids, every later poll a 304", always304: true},
-		{name: "private", private: tokenFeed},
-		{name: "guids", guids: true},
+		{"polled, then a 404", "poll", gone},
+		{"polled, then a 304 to everything", "poll", unchanged},
+		{"read for a download before the poll", "look, poll", gone},
+		{"feed.json never had the new one", "look, same", gone},
+		{"nor had it when the poll is answered 304", "look, 304", gone},
+		{"read again for another download", "look, look", gone},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			slots := func(days ...int) (feed string) {
-				for n, day := range days {
-					guid := ""
-					if c.guids {
-						guid = fmt.Sprint("day-", day)
-					}
-					feed += dailyItem(day, guid, slot(n+1))
-				}
-				return feed
-			}
-			d := followDailyAt(t, c.private, slots(2, 1))
+			d := followDaily(t, slotFeed(3, 2)+oldest)
+			withdrawn, etag := d.feed, d.etag()
 			var asked []string
+			broken := false
 			setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
 				asked = append(asked, r.URL.String())
+				if broken {
+					w.WriteHeader(503)
+					return
+				}
 				w.Write(data(t, "plain.mp3"))
 			})
-			etag := ""                                      // the server's, from the last poll's result
-			poll := func(status float64, validators bool) { // what the poll is to report
+			poll := func(etag string, status float64) {
 				t.Helper()
-				d.now = d.now.Add(time.Minute)
 				res, err := d.pollSince(etag)
-				if err != nil {
+				if err != nil || fields(t, res)["status"] != status {
+					t.Fatal(res, err)
+				}
+				// The server asks with these next, whatever the poll found.
+				if r := fields(t, res); status == 200 && (r["etag"] != d.etag() || r["last_modified"] != dailyModified) {
+					t.Errorf("validators %q and %q", r["etag"], r["last_modified"])
+				}
+			}
+			d.feed = slotFeed(4, 3, 2) + oldest
+			if c.before == "poll" || c.before == "look, poll" {
+				poll("", 200)
+			}
+			if c.before != "poll" {
+				broken = true
+				if err := d.fetch("Day 3"); code(t, err) != "http_503" {
 					t.Fatal(err)
 				}
-				r := fields(t, res)
-				if r["status"] != status || (r["etag"] != "") != validators || (r["last_modified"] != "") != validators {
-					t.Fatalf("status %v, validators %q and %q", r["status"], r["etag"], r["last_modified"])
-				}
-				if status != 304 {
-					etag = r["etag"].(string)
-				}
+				broken = false
 			}
-			listed := func(day1, day2 string) {
-				t.Helper()
-				for title, want := range map[string]string{"Day 1": d.http.URL + day1, "Day 2": d.http.URL + day2} {
-					if c.private != "" {
-						want = "" // its feed.json keeps no address
-					}
-					if got := d.episode(title).Enclosure.URL; got != want {
-						t.Fatalf("%s is at %s, want %s", title, got, want)
-					}
+			d.now = d.now.Add(time.Hour)
+			d.feed = withdrawn
+			switch c.before {
+			case "look, look":
+				if err := d.fetch("Day 1"); err != nil {
+					t.Fatal(err)
 				}
+			case "look, 304":
+				poll(etag, 304)
+			default:
+				poll("", 200)
 			}
-			downloaded := func() {
-				t.Helper()
-				for n, title := range []string{"Day 2", "Day 1"} {
-					asked = nil
-					if err := d.fetch(title); err != nil || !slices.Equal(asked, []string{slot(n + 1)}) {
-						t.Fatalf("%s: %v after %v", title, err, asked)
-					}
+			d.now = d.now.Add(25 * time.Hour)
+			d.handler = New(d.handler.s.o)
+			d.handler.s.o.Fetcher = feedFetcher(func(_ context.Context, r netguard.Request) (*netguard.Response, error) { return c.answer(r) })
+			for n, title := range []string{"Day 3", "Day 2"} {
+				asked = nil
+				if err := d.fetch(title); err != nil || !slices.Equal(asked, []string{slotURL(n + 1)}) {
+					t.Errorf("%s: %v after %v, want %s", title, err, asked, slotURL(n+1))
 				}
 			}
-			d.feed = slots(3, 2, 1)
-			poll(200, true)
-			listed(slot(3), slot(2))
-			d.feed = slots(2, 1) // day 3 is gone, for good
-			if c.private != "" || c.guids {
-				poll(200, true)
-				poll(304, true)
-				listed(slot(2), slot(1))
-				downloaded()
-				return
-			}
-			poll(200, false)
-			since := d.now
-			res, err := d.handler.Run(context.Background(), d.claim(d.url, false), jobs.LocalReporter())
-			if err != nil {
-				t.Fatal(err)
-			}
-			if r := fields(t, res); r["etag"] != "" || r["last_modified"] != "" {
-				t.Fatalf("a follow reports the validators %q and %q", r["etag"], r["last_modified"])
-			}
-			if c.always304 {
-				etag = d.etag()
-			}
-
-			d.now = since.Add(23 * time.Hour)
-			if c.always304 {
-				poll(304, true)
-			} else {
-				poll(200, false)
-			}
-			listed(slot(3), slot(2))
-			for _, title := range []string{"Day 1", "Day 2"} {
-				if got := code(t, d.fetch(title)); got != "identity_changed" || len(asked) != 0 {
-					t.Fatalf("%s: %q after %v", title, got, asked)
-				}
-			}
-
-			d.now = since.Add(24 * time.Hour)
-			if c.always304 {
-				poll(304, true)
-				listed(slot(3), slot(2))
-				downloaded()
-				return
-			}
-			poll(200, true)
-			listed(slot(2), slot(1))
-			downloaded()
-			poll(304, true)
 		})
 	}
 }
 
-// A new episode moves every address on just as a download goes out on a shared
-// reading, while feed.json still has the later episode at that address by a hold
-// that is over: the file there is the later one's by then, though feed.json has
-// said so all along, and is never saved as the earlier one's.
-func TestAnAddressGivenOnWhileAHoldIsOverIsNotSaved(t *testing.T) {
+// A poll that was asked before a download read the feed, and answered after it
+// with what feed.json has already, says nothing of what that reading found.
+func TestAPollFromBeforeAReadingKeepsItsPlaces(t *testing.T) {
 	requireProbe(t)
-	slot := func(n int) string { return fmt.Sprint("/audio?slot=", n) }
-	slots := func(days ...int) (feed string) {
-		for n, day := range days {
-			feed += dailyItem(day, "", slot(n+1))
-		}
-		return feed
+	const latest, archived = "/audio.mp3", "/audio?archive=1"
+	for _, status := range []int{200, 304} {
+		t.Run(strconv.Itoa(status), func(t *testing.T) {
+			d := followDaily(t, dailyItem(1, "", latest))
+			var asked []string
+			broken := true
+			setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.URL.String())
+				if broken {
+					w.WriteHeader(503)
+					return
+				}
+				w.Write(data(t, "plain.mp3"))
+			})
+			answers, polled := d.handler.s.o.Fetcher, false
+			d.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+				resp, err := answers.Fetch(ctx, r)
+				if !polled {
+					polled = true
+					d.now = d.now.Add(time.Second)
+					d.feed = dailyItem(2, "", latest) + dailyItem(1, "", archived)
+					if err := d.fetch("Day 1"); code(t, err) != "http_503" {
+						t.Error(err)
+					}
+				}
+				return resp, err
+			})
+			etag := ""
+			if status == 304 {
+				etag = d.etag()
+			}
+			if res, err := d.pollSince(etag); err != nil || fields(t, res)["status"] != float64(status) {
+				t.Fatal(res, err)
+			}
+			d.handler = New(d.handler.s.o)
+			d.fails = netguard.StatusError("feed", 404, 0)
+			broken, asked = false, nil
+			if err := d.fetch("Day 1"); err != nil || !slices.Equal(asked, []string{archived}) {
+				t.Fatalf("%v after %v, want %s", err, asked, archived)
+			}
+		})
 	}
-	d := followDaily(t, slots(3, 2, 1))
-	d.feed = slots(2, 1)
-	if err := d.poll(); err != nil {
-		t.Fatal(err)
+}
+
+// Every address moves on just as a download goes out on a shared reading: the
+// file there may be the later episode's by then, and is never saved as this
+// one's. With an earlier episode there the feed only answered with an earlier copy
+// (a cache's), whose address is a later one's by now: nothing is asked of that.
+func TestOnlyALaterEpisodeAtTheAddressRefusesADownload(t *testing.T) {
+	requireProbe(t)
+	other := dailyItem(9, "", "/audio?n=9")
+	for _, c := range []struct {
+		name             string
+		saved, read, now string
+		title            string
+		asked            []string // the last one has the episode's audio
+	}{
+		{"a later one's", slotFeed(2, 1), slotFeed(2, 1), slotFeed(3, 2, 1), "Day 1", []string{slotURL(2), slotURL(3)}},
+		{"an earlier copy", slotFeed(2, 1), slotFeed(3, 2, 1), slotFeed(2, 1), "Day 2", []string{slotURL(2)}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			d := followDaily(t, c.saved+other)
+			d.feed = c.read + other
+			own, others := data(t, "chap-v23.mp3"), data(t, "plain.mp3")
+			var asked []string
+			setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+				asked = append(asked, r.URL.String())
+				if r.URL.String() == c.asked[len(c.asked)-1] {
+					w.Write(own)
+				} else {
+					w.Write(others)
+				}
+			})
+			if err := d.fetch("Day 9"); err != nil {
+				t.Fatal(err)
+			}
+			asked = nil
+			d.now = d.now.Add(time.Minute) // the reading is still shared
+			d.feed = c.now + other
+			if err := d.fetch(c.title); err != nil || !slices.Equal(asked, c.asked) {
+				t.Fatalf("%v after %v, want %v", err, asked, c.asked)
+			}
+			if got, err := os.ReadFile(filepath.Join(d.mount, d.episode(c.title).Path)); err != nil || string(got) != string(own) {
+				t.Fatal("not the episode's audio", err)
+			}
+		})
 	}
-	d.now = d.now.Add(24 * time.Hour)
-	own, other := data(t, "chap-v23.mp3"), data(t, "plain.mp3")
-	day1 := slot(2)
+}
+
+// A download kept as the feed did not answer after it came from an address that
+// only the reading had the episode at. A poll since has the episode where
+// feed.json had it before, and a later one at that address: feed.json has said so
+// by the next attempt, which still does not save that one's audio.
+func TestAKeptDownloadsAddressAPollGaveAwayIsRefused(t *testing.T) {
+	requireProbe(t)
+	const listed, moved = "/audio?archive=1", "/audio.mp3"
+	other := dailyItem(9, "", "/audio?n=9")
+	d := followDaily(t, dailyItem(1, "", listed)+other)
+	d.feed = dailyItem(1, "", moved) + other
+	own, next := data(t, "chap-v23.mp3"), data(t, "plain.mp3")
 	var asked []string
 	setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
 		asked = append(asked, r.URL.String())
-		if r.URL.String() == day1 {
-			w.Write(own)
+		if r.URL.String() == moved {
+			w.Write(next)
 		} else {
-			w.Write(other)
+			w.Write(own)
 		}
 	})
-	if err := d.fetch("Day 2"); err != nil {
+	if err := d.fetch("Day 9"); err != nil {
 		t.Fatal(err)
 	}
-	d.now = d.now.Add(time.Minute) // the reading is still shared
-	d.feed, day1 = slots(5, 2, 1), slot(3)
-	if err := d.fetch("Day 1"); err != nil || !slices.Equal(asked, []string{slot(1), slot(2), slot(3)}) {
+	asked = nil
+	d.now = d.now.Add(time.Minute)
+	d.fails = fail("dns", "The feed host could not be resolved.")
+	if err := d.fetch("Day 1"); code(t, err) != "dns" {
+		t.Fatal(err)
+	}
+	d.now, d.fails = d.now.Add(time.Minute), nil
+	d.feed = dailyItem(2, "", moved) + dailyItem(1, "", listed) + other
+	if err := d.poll(); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.fetch("Day 1"); err != nil || !slices.Equal(asked, []string{moved, listed}) {
 		t.Fatalf("%v after %v", err, asked)
 	}
 	if got, err := os.ReadFile(filepath.Join(d.mount, d.episode("Day 1").Path)); err != nil || string(got) != string(own) {

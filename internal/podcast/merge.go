@@ -12,8 +12,7 @@ import (
 // Merge keeps assigned paths, file generations and first-seen timestamps. Which
 // kept episode each feed item continues is match's to say: one that continues
 // none is a new episode, and one that lists a claimed episode again (an alias)
-// is dropped. An episode with no guid keeps its address when the feed is an
-// earlier copy that has it at one a later episode took since (movedBack).
+// is dropped.
 func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (int, error) {
 	stamp := now.UTC().Format(time.RFC3339)
 	old := f.Episodes
@@ -27,8 +26,6 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 	ids := idIndex(old)
 	items := distinct(p.Episodes)
 	claims, dup := match(f, items)
-	copied := copySigns(old, items, claims, p.Built, now)
-	f.Holding = false
 	owned := make([]bool, len(old)) // the kept episodes an item continues
 	out := make([]Episode, 0, len(old)+len(items))
 	added := 0
@@ -39,10 +36,6 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 		if i := claims[n]; i >= 0 {
 			owned[i] = true
 			kept := old[i]
-			if kept.Enclosure.URL != "" && copied.movedBack(i) {
-				f.Holding = f.Holding || e.Enclosure.URL != kept.Enclosure.URL
-				e.Enclosure = kept.Enclosure
-			}
 			e.ID, e.Path, e.FirstSeen, e.Fetch = kept.ID, kept.Path, kept.FirstSeen, kept.Fetch
 		} else {
 			// The earlier episodes of its address keep theirs, moved or not.
@@ -491,83 +484,15 @@ func isAt(o *Episode, base string) bool {
 // listedAt reports whether the feed still lists o there.
 func listedAt(o *Episode, base string) bool { return o.RemovedAt == "" && isAt(o, base) }
 
-// MovedBack reports whether item, what the feed read now (p) lists e as, is at
-// an address feed.json (f) gives to an episode that is not surely an earlier one.
+// MovedBack reports whether item, what the feed read now lists e as, is at an
+// address feed.json (f) gives to an episode that is not surely an earlier one.
 // An address goes from an episode to a later one, so that feed may be an earlier
-// copy of the saved one (a cache's), and the address the other one's by now. So
-// it may be when a poll saved such a copy since (earlierCopy). A hold of such a
-// poll's that is over by now says nothing, though no poll has ended it (overdue).
-func MovedBack(f *Feed, p *Parsed, e, item *Episode, now time.Time) bool {
+// copy of the saved one (a cache's), and the address the other one's by now.
+func MovedBack(f *Feed, e, item *Episode) bool {
 	base := EnclosureBase(item.Enclosure.URL)
-	if !slices.ContainsFunc(f.Episodes, func(o Episode) bool { return o.ID != e.ID && isAt(&o, base) }) {
-		return false // no other one's: the feed need not be matched again
-	}
-	items := distinct(p.Episodes)
-	claims, _ := match(f, items)
-	copied := copySigns(f.Episodes, items, claims, p.Built, now)
-	if !listedAt(e, base) && slices.ContainsFunc(copied.at(base), func(j int) bool {
-		o := &f.Episodes[j]
-		return o.ID != e.ID && o.RemovedAt == "" && (o.Published == "" || item.Published <= o.Published) && !copied.overdue(j)
-	}) {
-		return true
-	}
-	i := slices.IndexFunc(f.Episodes, func(o Episode) bool { return o.ID == e.ID })
-	return i >= 0 && copied.movedBack(i)
-}
-
-// copyLag is how long a feed that lacks the newest episode of an address may be
-// an earlier copy of the one polled before (a cache's that is behind). Past it
-// the publisher took that episode back.
-const copyLag = 24 * time.Hour
-
-// earlierCopy is what tells whether a feed is an earlier copy of the one
-// feed.json was saved from.
-type earlierCopy struct {
-	old    []Episode
-	items  []Episode
-	listed []int            // the item that goes on as each of them (-1: the feed lacks it)
-	urls   map[string][]int // where they are, by address (at)
-	back   map[int]bool     // movedBack's answers
-	over   map[int]bool     // overdue's answers
-	newest string           // the feed's last publication date
-	built  string           // when it says it was made
-	now    time.Time
-}
-
-func copySigns(old, items []Episode, claims []int, built string, now time.Time) *earlierCopy {
-	c := &earlierCopy{old: old, items: items, listed: slices.Repeat([]int{-1}, len(old)), back: map[int]bool{}, over: map[int]bool{}, built: built, now: now}
-	for n, i := range claims {
-		if i >= 0 {
-			c.listed[i] = n
-		}
-		c.newest = max(c.newest, items[n].Published)
-	}
-	return c
-}
-
-// at is the kept episodes at the address base (EnclosureBase).
-func (c *earlierCopy) at(base string) []int {
-	if c.urls == nil {
-		c.urls = urlIndex(c.old)
-	}
-	return c.urls[base]
-}
-
-// address is where the feed has the kept episode i (EnclosureBase), when it lists
-// it and neither has a guid.
-func (c *earlierCopy) address(i int) (base string, ok bool) {
-	n := c.listed[i]
-	if n < 0 || c.old[i].GUID != "" || c.items[n].GUID != "" {
-		return "", false
-	}
-	return EnclosureBase(c.items[n].Enclosure.URL), true
-}
-
-// later reports whether the kept episode j is a later one than i, which the feed
-// lists.
-func (c *earlierCopy) later(j, i int) bool {
-	o, item := &c.old[j], &c.items[c.listed[i]]
-	return isLater(o.Published, o.FirstSeen, item.Published, c.old[i].FirstSeen)
+	return !listedAt(e, base) && slices.ContainsFunc(f.Episodes, func(o Episode) bool {
+		return o.ID != e.ID && listedAt(&o, base) && (o.Published == "" || item.Published <= o.Published)
+	})
 }
 
 // isLater reports whether an episode is a later one than another: by their dates,
@@ -579,75 +504,12 @@ func isLater(published, seen, thanPublished, thanSeen string) bool {
 	return seen > thanSeen
 }
 
-// movedBack reports whether the item that goes on as the kept episode i is at the
-// address of a later one only as the feed is an earlier copy (neither item nor
-// episode has a guid): the later one is missing from it, for less than copyLag,
-// though nothing the feed lists is newer, nor does the feed say it was made since
-// that one was first seen. So it is when the later one is itself moved back from
-// there (a "slot2.mp3" that is always the second newest's). Any other feed cannot
-// be told from the publisher's own change, and is taken as that.
-func (c *earlierCopy) movedBack(i int) bool {
-	back, asked := c.back[i]
-	if asked {
-		return back
-	}
-	c.back[i] = false
-	base, ok := c.address(i)
-	if !ok {
-		return false
-	}
-	back = slices.ContainsFunc(c.at(base), func(j int) bool {
-		if j == i || !c.later(j, i) {
-			return false
-		}
-		if n := c.listed[j]; n >= 0 {
-			return EnclosureBase(c.items[n].Enclosure.URL) != base && c.movedBack(j)
-		}
-		o := &c.old[j]
-		if o.Published != "" && c.newest > o.Published || c.built != "" && c.built >= o.FirstSeen {
-			return false // the feed is newer
-		}
-		gone, err := time.Parse(time.RFC3339, o.RemovedAt)
-		// A time further ahead than copyLag is from a clock set back since: it
-		// would hold until that day comes.
-		return o.RemovedAt == "" || err == nil && c.now.Sub(gone).Abs() < copyLag
-	})
-	c.back[i] = back
-	return back
-}
-
-// overdue reports whether feed.json has the kept episode i where it is only by a
-// hold (Merge) that is over: the feed has it at the address of a later one that
-// left, or of one that is itself overdue, and movedBack says no more that it is
-// an earlier copy. The next poll that merges the feed moves it there, but one
-// answered 304 merges nothing. An address feed.json gives to any other episode is
-// no hold's: there it may be the newer of the two.
-func (c *earlierCopy) overdue(i int) bool {
-	over, asked := c.over[i]
-	if asked {
-		return over
-	}
-	c.over[i] = false
-	base, ok := c.address(i)
-	if !ok || isAt(&c.old[i], base) || c.movedBack(i) {
-		return false
-	}
-	for _, j := range c.at(base) {
-		listed := c.old[j].RemovedAt == ""
-		if listed && !c.overdue(j) {
-			return false
-		}
-		over = over || listed || c.later(j, i)
-	}
-	c.over[i] = over
-	return over
-}
-
 // GivenToLater reports whether the feed p, read once e (an episode of f with no
 // guid) was downloaded from the address raw, has a later one of f there. An address
 // goes from an episode to a later one, so that one came to it since the feed the
-// download went out on, though f may have listed it there all along by a hold that
-// was over (overdue), which AddressTaken cannot tell.
+// download went out on. A poll may have saved it there by now, in the f of a
+// download kept from an attempt before, which AddressTaken cannot tell. An
+// earlier one there says that the feed is an earlier copy, or went back.
 func GivenToLater(f *Feed, p *Parsed, e *Episode, raw string) bool {
 	if e.GUID != "" {
 		return false

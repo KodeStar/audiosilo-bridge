@@ -29,7 +29,6 @@ type Parsed struct {
 	Skipped    int
 	ImageURL   string
 	NewFeedURL string
-	Built      string // the feed's own lastBuildDate (Atom: updated), "" when it has none
 }
 
 // Parse never fetches URLs. Spike 5 confirmed that gofeed retains every tested
@@ -57,9 +56,6 @@ func parse(raw []byte, base string, allowEmpty, stamps bool) (*Parsed, error) {
 	prefixes := podcastPrefixes(raw)
 	baseURL, _ := url.Parse(base) // nil when invalid: absoluteURL then answers ""
 	out := &Parsed{Show: Show{Title: Text(f.Title, 300), Description: Text(f.Description, 4000), Link: absoluteURL(baseURL, f.Link), Language: Clip(f.Language, 35), Type: "episodic", Categories: []string{}}, Episodes: []Episode{}}
-	if f.UpdatedParsed != nil {
-		out.Built = f.UpdatedParsed.UTC().Format(time.RFC3339)
-	}
 	for _, p := range f.Authors {
 		if p != nil && p.Name != "" {
 			out.Show.Author = Text(p.Name, 300)

@@ -3263,26 +3263,10 @@ internal/
             address goes from an episode to a later one, so a feed that has it
             where feed.json has a later one, or one of no known date, may be an
             earlier copy (a cache's): nothing is downloaded before the next poll
-            (MovedBack, identity_changed). A poll that reads such a copy leaves the
-            episode's saved address as it is (Merge, earlierCopy, bridge#224): the
-            later one is missing from the feed, which lists nothing newer, for
-            less than a day (copyLag) and the feed's lastBuildDate (Parsed.Built),
-            when it has one, is before that one was first seen; a download waits
-            as long. So do the episodes behind it in a feed that moves all of them
-            at once (a "slot2.mp3" that is always the second newest). A
-            publisher who takes the newest episode back without a new
-            lastBuildDate looks the same for that day. The day ends by the
-            clock alone, whether the feed changes or not: a poll or a follow
-            whose merge kept such an address (Feed.Holding) reports no ETag or
-            Last-Modified, so the next poll reads the whole feed and merges it
-            again (a 304 would merge nothing), and a download no longer waits
-            for an episode that is only still held (overdue), even while every
-            poll is answered 304. Its address may go to that later one while it
-            downloads, which feed.json had there all along: the reading after the
-            download says so (GivenToLater). A feed with guids and a private one
-            hold nothing and keep their validators. A copy that is behind for
-            longer, or whose lastBuildDate is wrong, cannot be told from it, nor
-            can a private feed's, whose feed.json has no address to keep.
+            (MovedBack, identity_changed).
+            A poll that reads such a copy saves it as any feed: nothing tells it
+            from a publisher who took the newest episode back, and an address kept
+            against the feed then serves the next older episode (bridge#224).
             TestMergeHoldsForFeedsThatChangeAtRandom checks the whole,
             TestMergeKnowsTheAudioOfAReusedAddressAtRandom the items with no guid,
             against the audio each episode is.
@@ -3414,7 +3398,7 @@ internal/
             episode the feed dropped keeps its address unless the next poll would
             give it to another (itemNow, enclosure_missing).
             askFeed shares one reading, or its failure, for two minutes among the
-            show's downloads (memory only; a poll or follow that saved changes
+            show's downloads (memory only; a poll or follow that read the feed since
             ends it), then asks with its ETag and Last-Modified. It is asked
             before every GET of the job, not only the first: a retry may go out
             long after, and find the next episode at the address. After a GET of
@@ -3423,8 +3407,10 @@ internal/
             memory only); the show's other downloads go on sharing the one before,
             also when that request fails. A download that went out on a reading
             asked for before it (currentItem's asked) is asked about once more when
-            it is whole (givenOn, bridge#224): with another episode at its address by
-            now it may be that one's audio, so it is dropped and the episode
+            it is whole (givenOn, bridge#224): with another episode come to its address
+            by now (AddressTaken), or a later one there whatever feed.json says of
+            it (GivenToLater: a poll may have saved it before a kept download's next
+            attempt), it may be that one's audio, so it is dropped and the episode
             downloaded again, once, from where the feed has it, or refused
             (enclosure_missing; identity_changed the second time). So a backlog
             asks its feed once an episode, by its validators, and not at all while
@@ -3452,9 +3438,12 @@ internal/
             feed.json's address when that is newer or nothing was read. Where
             that was is also kept in the settings table (place, one row a show,
             its public addresses only), for a reading no longer held: a restart,
-            or an hour. A poll that saves changes drops the row, and no reading
-            from before it writes there again (setPlace); the episode's download
-            drops its entry. When the row cannot be read the download fails
+            or an hour. A poll or a follow drops the row, also one that
+            found what feed.json has already or was answered 304 (current; but
+            not then for a reading asked for after it), and no reading from before
+            it writes there again (setPlace). So does a later reading that has any
+            episode elsewhere, for all of them (placesOf), and the episode's
+            download for its own entry. When the row cannot be read the download fails
             (write_failed) rather than use an address that may be another's.
             The list of chapters is made once per generation: a poll
             (show notes changed or not) and a fetch that reuses the audio

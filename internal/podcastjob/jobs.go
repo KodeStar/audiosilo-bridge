@@ -91,9 +91,9 @@ type shared struct {
 	// this start: a poll asks for a rescan of any other, so an index update a
 	// failed job left owed is not lost when the feed stays the same.
 	indexed map[string]bool
-	// merges counts, per show (its id), the feeds persist saved since this
-	// start: a poll, which fetches without the show's lock, never saves its
-	// answer over one a follow saved meanwhile.
+	// merges counts, per show (its id), the polls and follows whose answer its
+	// feed.json is since this start (current): a poll, which fetches without the
+	// show's lock, never saves its answer over one a follow saved meanwhile.
 	merges map[string]int
 	// swept is when SweepPartials last started a whole-library sweep.
 	swept time.Time
@@ -698,6 +698,7 @@ func (h *Subscribe) run(parent context.Context, job jobs.Job, rep *jobs.Reporter
 		}
 	}
 	rep.Progress(jobs.Progress{Step: "fetching", Code: jobs.SayFetchingFeed})
+	sent := s.o.Now()
 	resp, err := s.o.Fetcher.Fetch(parent, netguard.Request{URL: feedURL, MaxBytes: s.o.MaxFeedBytes, Patient: true})
 	if err != nil {
 		return nil, err
@@ -789,7 +790,7 @@ func (h *Subscribe) run(parent context.Context, job jobs.Job, rep *jobs.Reporter
 	f.Private = f.Private || p.Private
 	newURL, _ := moveURL(f, feedURL, resp, parsed)
 	rep.Progress(jobs.Progress{Step: "writing", Code: jobs.SaySavingShow})
-	if _, _, err := s.persist(ctx, root, lib, mount, show, f, parsed, newURL); err != nil {
+	if _, _, err := s.persist(ctx, root, lib, mount, show, f, parsed, newURL, sent); err != nil {
 		return nil, err
 	}
 	done = true
@@ -797,8 +798,7 @@ func (h *Subscribe) run(parent context.Context, job jobs.Job, rep *jobs.Reporter
 	if err := s.rescan(ctx, lib.ID, show, false); err != nil {
 		return nil, err
 	}
-	etag, modified := validators(f, resp)
-	return map[string]any{"library_id": lib.ID, "show_path": show, "show_id": f.ShowID, "created": created, "private": f.Private, "episodes": len(f.Episodes), "skipped": parsed.Skipped, "status": resp.Status, "etag": etag, "last_modified": modified, "next_poll_seconds": podcast.NextPoll(f, resp.CacheControl, s.o.Now())}, nil
+	return map[string]any{"library_id": lib.ID, "show_path": show, "show_id": f.ShowID, "created": created, "private": f.Private, "episodes": len(f.Episodes), "skipped": parsed.Skipped, "status": resp.Status, "etag": resp.ETag, "last_modified": resp.LastModified, "next_poll_seconds": podcast.NextPoll(f, resp.CacheControl, s.o.Now())}, nil
 }
 
 func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (any, error) {
@@ -851,6 +851,7 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		return nil, fail("identity_changed", "The podcast show identity changed.")
 	}
 	rep.Progress(jobs.Progress{Step: "fetching", Code: jobs.SayCheckingFeed})
+	sent := s.o.Now()
 	resp, err := s.o.Fetcher.Fetch(parent, netguard.Request{URL: feedURL, ETag: params.ETag, LastModified: params.LastModified, MaxBytes: s.o.MaxFeedBytes, Patient: true})
 	s.heard(parent, lib.ID, f.ShowID, err)
 	if err != nil {
@@ -885,7 +886,9 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	defer cancel()
 	changed, moved := false, false
 	added, skipped := 0, 0
-	if resp.Status != 304 {
+	if resp.Status == 304 {
+		s.current(ctx, lib.ID, f.ShowID, sent, false)
+	} else {
 		entries, err := readDir(root)
 		if err != nil {
 			return nil, err
@@ -901,7 +904,7 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		skipped = parsed.Skipped
 		feedURL, moved = moveURL(f, feedURL, resp, parsed)
 		rep.Progress(jobs.Progress{Step: "writing", Code: jobs.SaySavingShowChanges})
-		added, changed, err = s.persist(ctx, root, lib, mount, show, f, parsed, feedURL)
+		added, changed, err = s.persist(ctx, root, lib, mount, show, f, parsed, feedURL, sent)
 		if err != nil {
 			return nil, err
 		}
@@ -912,18 +915,7 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 			return nil, err
 		}
 	}
-	etag, modified := validators(f, resp)
-	return map[string]any{"library_id": lib.ID, "show_path": show, "show_id": f.ShowID, "status": resp.Status, "changed": changed, "new_episodes": added, "episodes": len(f.Episodes), "skipped": skipped, "moved": moved, "etag": etag, "last_modified": modified, "next_poll_seconds": podcast.NextPoll(f, resp.CacheControl, s.o.Now())}, nil
-}
-
-// validators are what the next poll of f asks its feed with, after resp was saved
-// as f: none while f holds addresses back from the feed (podcast.Feed.Holding).
-// The feed may never change again, and a 304 would keep the hold for good.
-func validators(f *podcast.Feed, resp *netguard.Response) (etag, modified string) {
-	if f.Holding {
-		return "", ""
-	}
-	return resp.ETag, resp.LastModified
+	return map[string]any{"library_id": lib.ID, "show_path": show, "show_id": f.ShowID, "status": resp.Status, "changed": changed, "new_episodes": added, "episodes": len(f.Episodes), "skipped": skipped, "moved": moved, "etag": resp.ETag, "last_modified": resp.LastModified, "next_poll_seconds": podcast.NextPoll(f, resp.CacheControl, s.o.Now())}, nil
 }
 
 // errFeedMoved is the failure of a follow or a poll whose show was saved with
@@ -988,10 +980,10 @@ func (s *service) showRow(lib link.Library, show string, f *podcast.Feed) store.
 	return store.PodcastShow{ServerID: s.o.ServerID(), LibraryID: lib.ID, ShowID: f.ShowID, ShowPath: show, FeedURLSHA256: f.FeedURLSHA256, Private: f.Private, CreatedAt: f.SubscribedAt}
 }
 
-// persist merges a parsed feed into f, refreshes the artwork and saves
-// feed.json, the vault entry and the cache row. It answers the number of new
-// episodes and whether feed.json changed.
-func (s *service) persist(ctx context.Context, root *os.Root, lib link.Library, mount, show string, f *podcast.Feed, parsed *podcast.Parsed, feedURL string) (int, bool, error) {
+// persist merges a parsed feed, asked for at asked, into f, refreshes the
+// artwork and saves feed.json, the vault entry and the cache row. It answers the
+// number of new episodes and whether feed.json changed.
+func (s *service) persist(ctx context.Context, root *os.Root, lib link.Library, mount, show string, f *podcast.Feed, parsed *podcast.Parsed, feedURL string, asked time.Time) (int, bool, error) {
 	added, err := s.merge(root, f, parsed, show)
 	if err != nil {
 		return 0, false, err
@@ -1006,9 +998,8 @@ func (s *service) persist(ctx context.Context, root *os.Root, lib link.Library, 
 	}
 	if changed {
 		s.setIndexed(lib.ID, show, false) // before anything else can fail
-		s.countMerge(lib.ID, f.ShowID)
-		s.dropPlaces(ctx, lib.ID, f.ShowID)
 	}
+	s.current(ctx, lib.ID, f.ShowID, asked, changed)
 	if err := s.save(ctx, lib, show, f, feedURL); err != nil {
 		return 0, false, err
 	}
@@ -1057,17 +1048,30 @@ func (s *service) setIndexed(id int64, show string, indexed bool) {
 	}
 }
 
-// mergesOf is how many feeds persist has saved for the show (merges), read and
-// counted (countMerge) under the show's lock.
+// mergesOf is how many times a poll or a follow found the show's feed.json to be
+// its feed as it is, or made it that (merges, current).
 func (s *service) mergesOf(id int64, showID string) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.merges[s.indexKey(id, showID)]
 }
-func (s *service) countMerge(id int64, showID string) {
+
+// current notes that show showID's feed.json is its feed as a poll or a follow
+// that asked for it at asked read it, whether that changed it or not: what an
+// earlier reading for a download said (askFeed, place) is the older by now. A
+// later one is not, when feed.json only stayed as it was.
+func (s *service) current(ctx context.Context, id int64, showID string, asked time.Time, changed bool) {
+	key := s.indexKey(id, showID)
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.merges[s.indexKey(id, showID)]++
+	last := s.readings[key]
+	older := !changed && last.err == nil && last.asked.After(asked)
+	if !older {
+		s.merges[key]++
+	}
+	s.mu.Unlock()
+	if !older {
+		s.dropPlaces(ctx, id, showID)
+	}
 }
 func (s *service) indexKey(id int64, show string) string {
 	return s.o.ServerID() + "|" + strconv.FormatInt(id, 10) + "|" + show
