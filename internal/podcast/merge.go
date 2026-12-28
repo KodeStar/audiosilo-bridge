@@ -89,14 +89,21 @@ func distinct(episodes []Episode) []Episode {
 // whether there is one: what a private episode, whose feed.json keeps no URL, is
 // downloaded from.
 func ItemOf(f *Feed, p *Parsed, id string) (Episode, bool) {
+	item, ok := ItemsOf(f, p)[id]
+	return item, ok
+}
+
+// ItemsOf is ItemOf's answer for each of f's episodes that has one, by its id.
+func ItemsOf(f *Feed, p *Parsed) map[string]Episode {
 	items := distinct(p.Episodes)
 	claims, _ := match(f, items)
+	out := make(map[string]Episode, len(items))
 	for n, i := range claims {
-		if i >= 0 && f.Episodes[i].ID == id {
-			return items[n], true
+		if i >= 0 {
+			out[f.Episodes[i].ID] = items[n]
 		}
 	}
-	return Episode{}, false
+	return out
 }
 
 // match finds the kept episode of f that each item continues: claims[n] is

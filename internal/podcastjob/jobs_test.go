@@ -1266,3 +1266,44 @@ func TestAPollNeverSavesOverALaterFollow(t *testing.T) {
 	}
 	t.Fatal("the follow's episode is not there")
 }
+
+// One that asked before the poll did is the older of the two: the poll saves its
+// answer though that follow ended meanwhile.
+func TestAPollSavesOverAnEarlierFollow(t *testing.T) {
+	h := newHarness(t)
+	show, id := followed(t, h)
+	url := h.read(show).FeedURL
+	lib := int64(3)
+	params, _ := json.Marshal(map[string]string{"show_id": id})
+	feeds := 0
+	waiting, followDone, polled := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	h.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+		if !r.Patient {
+			return &netguard.Response{Status: 404}, nil
+		}
+		feeds++
+		if feeds > 1 { // the poll's
+			close(waiting)
+			<-followDone
+			body := fmt.Sprintf(`<rss version="2.0"><channel><title>Fixture Show</title><item><guid>new</guid><title>New</title><enclosure url="%s/new.mp3" type="audio/mpeg"/></item></channel></rss>`, h.http.URL)
+			return &netguard.Response{Status: 200, Body: []byte(body), URL: r.URL}, nil
+		}
+		go func() {
+			_, err := h.handler.PollJob().Run(context.Background(), jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: params}, jobs.LocalReporter())
+			polled <- err
+		}()
+		<-waiting
+		return h.client.Fetch(ctx, r)
+	})
+	_, err := h.handler.Run(context.Background(), h.claim(url, false), jobs.LocalReporter())
+	close(followDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-polled; err != nil {
+		t.Fatal("the poll", err)
+	}
+	if !slices.ContainsFunc(h.read(show).Episodes, func(e podcast.Episode) bool { return e.GUID == "new" }) {
+		t.Fatal("the poll's episode is not there")
+	}
+}

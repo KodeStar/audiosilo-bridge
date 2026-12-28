@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"path"
 	"slices"
 	"time"
@@ -33,7 +34,7 @@ type reading struct {
 	url            string
 	items          *podcast.Parsed // without the show notes; nil when never read
 	etag, modified string
-	merges         int             // mergesOf before it was asked for: feed.json is newer once that moved on
+	ask, read      int64           // the last request, and the one items are from: feed.json is the newer once savedAsk is past it
 	asked, at      time.Time       // when the last request began, and ended
 	err            error           // that request's failure
 	refused        *netguard.Error // the failure that asked for a wait (holdOff)
@@ -112,7 +113,7 @@ func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after
 		return reading{}, err
 	}
 	defer unlock()
-	merges := s.mergesOf(lib, f.ShowID)
+	saved := s.savedAsk(lib, f.ShowID)
 	s.mu.Lock()
 	last := s.readings[key]
 	s.mu.Unlock()
@@ -120,17 +121,18 @@ func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after
 		last = reading{url: raw}
 	}
 	since := s.o.Now().Sub(last.at)
-	shared := since >= 0 && since < readingShared && last.merges == merges
+	shared := since >= 0 && since < readingShared && last.ask > saved
 	if shared && last.asked.After(after) {
 		return last, last.err
 	}
 	asked := s.o.Now()
 	if err := last.heldOff(asked); err != nil {
-		if last.merges != merges {
+		if last.read < saved {
 			last.items = nil
 		}
 		return last, err
 	}
+	ask := s.ask()
 	next, err := s.readFeed(ctx, raw, last)
 	if err != nil && ctx.Err() != nil {
 		return reading{}, err // the job's own end, which says nothing of the feed
@@ -143,23 +145,26 @@ func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after
 		s.mu.Unlock()
 		return last, err
 	}
-	if err != nil && last.merges != merges {
+	if err != nil && last.read < saved {
 		next = reading{url: raw}
 	}
 	fresh := err == nil && next.items != last.items
-	next.merges, next.asked, next.at, next.err = merges, asked, s.o.Now(), err
-	next.holdOff(err, next.at)
-	if fresh {
-		s.renewPlaces(ctx, lib, f, next)
+	next.ask, next.asked, next.at, next.err = ask, asked, s.o.Now(), err
+	if err == nil {
+		next.read = ask
 	}
+	next.holdOff(err, next.at)
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for k, r := range s.readings {
 		if next.at.Sub(r.at) > time.Hour {
 			delete(s.readings, k) // its downloads are over: a big feed's items are not kept for good
 		}
 	}
 	s.readings[key] = next
+	s.mu.Unlock()
+	if fresh {
+		s.renewPlaces(ctx, lib, f, next)
+	}
 	return next, err
 }
 
@@ -240,7 +245,7 @@ func (s *service) placesSetting(lib int64, showID string) string {
 	return "podcast_places|" + s.indexKey(lib, showID)
 }
 
-// places is what setPlace kept for the show, by episode id. An error is a database
+// places is what setPlaces kept for the show, by episode id. An error is a database
 // that could not be read, never an entry that does not parse: that one holds none.
 func (s *service) places(ctx context.Context, lib int64, showID string) (map[string]place, error) {
 	none := map[string]place{}
@@ -259,26 +264,27 @@ func (s *service) places(ctx context.Context, lib int64, showID string) (map[str
 	return kept, nil
 }
 
-// setPlace keeps where a reading asked for at merges (mergesOf) had episode id of
-// show showID (the zero place: where feed.json has it). Once a poll has read the
-// feed since, feed.json is the newer, and nothing is kept.
-func (s *service) setPlace(ctx context.Context, lib int64, showID, id string, merges int, at place) {
+// setPlaces keeps where the answer to request read had episodes of show showID, by
+// their ids (the zero place: where feed.json has it). Once a poll that asked later
+// has read the feed, feed.json is the newer, and nothing is kept.
+func (s *service) setPlaces(ctx context.Context, lib int64, showID string, read int64, at map[string]place) {
 	if s.o.DB == nil {
 		return
 	}
 	s.placeMu.Lock()
 	defer s.placeMu.Unlock()
-	if s.mergesOf(lib, showID) != merges {
+	if s.savedAsk(lib, showID) > read {
 		return
 	}
 	kept, err := s.places(ctx, lib, showID)
-	if err != nil || kept[id] == at {
+	if err != nil {
 		return // nothing is written over the show's other places unread
 	}
-	if at == (place{}) {
-		delete(kept, id)
-	} else {
-		kept[id] = at
+	was := maps.Clone(kept)
+	maps.Copy(kept, at)
+	maps.DeleteFunc(kept, func(_ string, at place) bool { return at == place{} })
+	if maps.Equal(kept, was) {
+		return
 	}
 	if len(kept) == 0 {
 		s.deletePlaces(ctx, lib, showID)
@@ -289,36 +295,32 @@ func (s *service) setPlace(ctx context.Context, lib int64, showID, id string, me
 		err = s.o.DB.SetSetting(ctx, s.placesSetting(lib, showID), string(raw))
 	}
 	if err != nil {
-		slog.Warn("podcasts: where an episode's feed has it now could not be noted", "show_id", showID, "err", err)
+		slog.Warn("podcasts: where a show's feed has its episodes now could not be noted", "show_id", showID, "err", err)
 	}
 }
 
 // renewPlaces has the show's places say where the new reading last has their
-// episodes: at the address an earlier one had one at, another may be by now.
+// episodes: at the address an earlier one had one at, another may be by now. All
+// in one write: a backlog of a feed that tags its addresses anew at every request
+// has a place for each episode downloaded since the last poll.
 func (s *service) renewPlaces(ctx context.Context, lib int64, f *podcast.Feed, last reading) {
 	kept, err := s.places(ctx, lib, f.ShowID)
-	if err != nil {
-		return // an episode that needs them fails (itemNow)
+	if err != nil || len(kept) == 0 {
+		return // an episode that needs them unread fails (itemNow)
 	}
+	items, now := podcast.ItemsOf(f, last.items), map[string]place{}
 	for _, e := range f.Episodes {
 		if at, ok := kept[e.ID]; ok && at.Listed == listing(e.Enclosure) {
-			_, _, _ = s.itemIn(ctx, lib, f, e, last)
+			if _, at, _ := s.itemIn(f, items, e, last); at != nil {
+				now[e.ID] = *at
+			}
 		}
 	}
+	s.setPlaces(ctx, lib, f.ShowID, last.read, now)
 }
 
-// dropPlaces forgets the show's places: its feed.json is the newer now, and
-// counted as such (current), so that no reading from before it adds one again.
-func (s *service) dropPlaces(ctx context.Context, lib int64, showID string) {
-	if s.o.DB == nil {
-		return
-	}
-	s.placeMu.Lock()
-	defer s.placeMu.Unlock()
-	s.deletePlaces(ctx, lib, showID)
-}
-
-// deletePlaces is dropPlaces under placeMu.
+// deletePlaces forgets the show's places, under placeMu: there are none, or its
+// feed.json is the newer now (current).
 func (s *service) deletePlaces(ctx context.Context, lib int64, showID string) {
 	if err := s.o.DB.DeleteSetting(ctx, s.placesSetting(lib, showID)); err != nil {
 		slog.Warn("podcasts: where a show's feed had its episodes could not be forgotten", "show_id", showID, "err", err)
@@ -371,8 +373,11 @@ func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e pod
 	if last.err == nil {
 		asked = last.asked
 	}
-	item, back, gone := s.itemIn(ctx, lib, f, e, last)
-	if back {
+	item, at, gone := s.itemIn(f, podcast.ItemsOf(f, last.items), e, last)
+	if at != nil {
+		s.setPlaces(ctx, lib, f.ShowID, last.read, map[string]place{e.ID: *at})
+	}
+	if errors.Is(gone, errMovedBack) {
 		if err != nil {
 			return e, asked, nil // no poll will say
 		}
@@ -381,33 +386,31 @@ func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e pod
 	return item, asked, gone
 }
 
-// itemIn is itemNow's answer from the reading last, and notes where that has the
-// episode (setPlace). back: at an address feed.json has a later one at
-// (podcast.MovedBack), which notes nothing.
-func (s *service) itemIn(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode, last reading) (_ podcast.Episode, back bool, _ error) {
-	note := func(at place) { s.setPlace(ctx, lib, f.ShowID, e.ID, last.merges, at) }
-	if item, ok := podcast.ItemOf(f, last.items, e.ID); ok {
+// errMovedBack is itemIn's for an episode the reading has at an address feed.json
+// has a later one at (podcast.MovedBack).
+var errMovedBack = errors.New("podcastjob: the feed has the episode at a later one's address")
+
+// itemIn is itemNow's answer from the reading last (items: podcast.ItemsOf it), and
+// where that has the episode, to keep (setPlaces; nil: it does not say).
+func (s *service) itemIn(f *podcast.Feed, items map[string]podcast.Episode, e podcast.Episode, last reading) (podcast.Episode, *place, error) {
+	if item, ok := items[e.ID]; ok {
 		if podcast.MovedBack(f, &e, &item) {
-			return podcast.Episode{}, true, nil
+			return podcast.Episode{}, nil, errMovedBack
 		}
-		var at place
-		if item.Enclosure.URL != e.Enclosure.URL {
-			at = place{Listed: listing(e.Enclosure), Enclosure: item.Enclosure}
+		if item.Enclosure.URL == e.Enclosure.URL {
+			return item, &place{}, nil
 		}
-		note(at)
-		return item, false, nil
+		return item, &place{Listed: listing(e.Enclosure), Enclosure: item.Enclosure}, nil
 	}
 	next, err := s.asPolled(f, last.items, e)
 	if err != nil {
-		return podcast.Episode{}, false, err
+		return podcast.Episode{}, nil, err
 	}
 	e.RemovedAt = cmp.Or(e.RemovedAt, s.o.Now().UTC().Format(time.RFC3339))
 	if servesAnother(next, e) {
-		note(place{Listed: listing(e.Enclosure), Reused: true})
-		return podcast.Episode{}, false, errAddressReused()
+		return podcast.Episode{}, &place{Listed: listing(e.Enclosure), Reused: true}, errAddressReused()
 	}
-	note(place{})
-	return e, false, nil
+	return e, &place{}, nil
 }
 
 // givenOn reports whether public show f's feed, asked for later than after (the

@@ -3398,8 +3398,8 @@ internal/
             episode the feed dropped keeps its address unless the next poll would
             give it to another (itemNow, enclosure_missing).
             askFeed shares one reading, or its failure, for two minutes among the
-            show's downloads (memory only; a poll or follow that read the feed since
-            ends it), then asks with its ETag and Last-Modified. It is asked
+            show's downloads (memory only; a poll or follow that asked the feed
+            after it ends it), then asks with its ETag and Last-Modified. It is asked
             before every GET of the job, not only the first: a retry may go out
             long after, and find the next episode at the address. After a GET of
             the episode's that did not end in its file, only a reading asked for
@@ -3439,12 +3439,14 @@ internal/
             that was is also kept in the settings table (place, one row a show,
             its public addresses only), for a reading no longer held: a restart,
             or an hour. A poll or a follow drops the row, also one that
-            found what feed.json has already or was answered 304 (current; but
-            not then for a reading asked for after it), and no reading from before
-            it writes there again (setPlace). A later reading, for any download of
-            the show, has each entry say where that one has the episode
-            (renewPlaces). When the row cannot be read the download fails
-            (write_failed) rather than use an address that may be another's.
+            found what feed.json has already or was answered 304 (current), and no
+            reading asked for before it writes there again (setPlaces). One asked
+            for after it is the newer, whichever is answered first (ask counts the
+            requests): its row stays, and it goes on being shared. A later reading,
+            for any download of the show, has each entry say where that one has the
+            episode, in one write (renewPlaces). When the row cannot be read the
+            download fails (write_failed) rather than use an address that may be
+            another's.
             The list of chapters is made once per generation: a poll
             (show notes changed or not) and a fetch that reuses the audio
             never rewrite it.

@@ -817,9 +817,9 @@ func TestPlacesAreKeptOnlyWhileFeedJSONIsTheOlder(t *testing.T) {
 		}
 		return len(all)
 	}
-	was := s.mergesOf(3, f.ShowID)
-	at := place{Listed: listing(e.Enclosure), Reused: true}
-	s.setPlace(ctx, 3, f.ShowID, e.ID, was, at)
+	was := s.ask()
+	at := map[string]place{e.ID: {Listed: listing(e.Enclosure), Reused: true}}
+	s.setPlaces(ctx, 3, f.ShowID, was, at)
 	if places() != 1 {
 		t.Fatal("not kept")
 	}
@@ -827,7 +827,7 @@ func TestPlacesAreKeptOnlyWhileFeedJSONIsTheOlder(t *testing.T) {
 	if err := d.poll(); err != nil {
 		t.Fatal(err)
 	}
-	s.setPlace(ctx, 3, f.ShowID, e.ID, was, at) // a reading from before the poll
+	s.setPlaces(ctx, 3, f.ShowID, was, at) // a reading from before the poll
 	if places() != 0 {
 		t.Fatal("an earlier reading's place was written back")
 	}
@@ -978,6 +978,63 @@ func TestAPollFromBeforeAReadingKeepsItsPlaces(t *testing.T) {
 			}
 			d.handler = New(d.handler.s.o)
 			d.fails = netguard.StatusError("feed", 404, 0)
+			host.broken, host.asked = false, nil
+			if err := d.fetch("Day 1"); err != nil || !slices.Equal(host.asked, []string{archived}) {
+				t.Fatalf("%v after %v, want %s", err, host.asked, archived)
+			}
+		})
+	}
+}
+
+// Nor does it when it is answered while that reading still waits, also when it
+// has something else to save: the reading, asked for later, is the newer, for the
+// download's next try and after a restart.
+func TestAPollAnsweredDuringAReadingKeepsItsPlaces(t *testing.T) {
+	requireProbe(t)
+	const latest, archived = "/audio.mp3", "/audio?archive=1"
+	for _, polled := range []string{"304", "the same", "another episode"} {
+		t.Run(polled, func(t *testing.T) {
+			d := followDaily(t, dailyItem(1, "", latest))
+			host := newBrokenHost(d.harness, t)
+			etag := ""
+			switch polled {
+			case "304":
+				etag = d.etag()
+			case "another episode":
+				d.feed += dailyItem(9, "", "/audio?n=9")
+			}
+			job := d.fetchJob("Day 1")
+			answers, asks := d.handler.s.o.Fetcher, 0
+			reading, saved, fetched := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+			d.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+				if asks++; asks > 2 {
+					return answers.Fetch(ctx, r)
+				}
+				if asks == 2 { // the download's; the feed is gone after it
+					close(reading)
+					<-saved
+					d.feed = dailyItem(2, "", latest) + dailyItem(1, "", archived)
+					resp, err := answers.Fetch(ctx, r)
+					d.fails = netguard.StatusError("feed", 404, 0)
+					return resp, err
+				}
+				resp, err := answers.Fetch(ctx, r)
+				go func() {
+					_, err := d.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
+					fetched <- err
+				}()
+				<-reading
+				return resp, err
+			})
+			_, err := d.pollSince(etag)
+			close(saved)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := <-fetched; code(t, err) != "http_503" || slices.Contains(host.asked, latest) {
+				t.Fatal(err, host.asked)
+			}
+			d.handler = New(d.handler.s.o)
 			host.broken, host.asked = false, nil
 			if err := d.fetch("Day 1"); err != nil || !slices.Equal(host.asked, []string{archived}) {
 				t.Fatalf("%v after %v, want %s", err, host.asked, archived)

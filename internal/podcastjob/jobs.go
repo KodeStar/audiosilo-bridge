@@ -91,10 +91,12 @@ type shared struct {
 	// this start: a poll asks for a rescan of any other, so an index update a
 	// failed job left owed is not lost when the feed stays the same.
 	indexed map[string]bool
-	// merges counts, per show (its id), the polls and follows whose answer its
-	// feed.json is since this start (current): a poll, which fetches without the
-	// show's lock, never saves its answer over one a follow saved meanwhile.
-	merges map[string]int
+	// asks counts the requests for a feed since this start, in the order they go
+	// out (ask), and saved holds, per show (its id), that of the poll or follow
+	// whose answer its feed.json is (current): a poll, which fetches without the
+	// show's lock, never saves its answer over a later one a follow saved meanwhile.
+	asks  int64
+	saved map[string]int64
 	// swept is when SweepPartials last started a whole-library sweep.
 	swept time.Time
 	// recMu guards migrated, the pairings whose records an older Bridge
@@ -115,7 +117,7 @@ type shared struct {
 	readings map[string]reading
 	silent   map[string]time.Time
 	gets     map[string]time.Time
-	// placeMu guards the shows' places in the database (setPlace).
+	// placeMu guards the shows' places in the database (setPlaces).
 	placeMu sync.Mutex
 }
 
@@ -233,7 +235,7 @@ func New(o Options) *Subscribe {
 	if o.WriteProbe == nil {
 		o.WriteProbe = mapping.ProbeWritable
 	}
-	return &Subscribe{s: &service{o: o, shared: &shared{locks: map[string]*lock{}, indexed: map[string]bool{}, merges: map[string]int{}, migrated: map[string]bool{}, unfound: map[string]time.Time{}, owners: map[string]map[string]owner{}, readings: map[string]reading{}, silent: map[string]time.Time{}, gets: map[string]time.Time{}}}}
+	return &Subscribe{s: &service{o: o, shared: &shared{locks: map[string]*lock{}, indexed: map[string]bool{}, saved: map[string]int64{}, migrated: map[string]bool{}, unfound: map[string]time.Time{}, owners: map[string]map[string]owner{}, readings: map[string]reading{}, silent: map[string]time.Time{}, gets: map[string]time.Time{}}}}
 }
 func (h *Subscribe) PollJob() *Poll { return &Poll{s: h.s} }
 func (h *Subscribe) Kind() string   { return SubscribeKind }
@@ -698,7 +700,7 @@ func (h *Subscribe) run(parent context.Context, job jobs.Job, rep *jobs.Reporter
 		}
 	}
 	rep.Progress(jobs.Progress{Step: "fetching", Code: jobs.SayFetchingFeed})
-	sent := s.o.Now()
+	ask := s.ask()
 	resp, err := s.o.Fetcher.Fetch(parent, netguard.Request{URL: feedURL, MaxBytes: s.o.MaxFeedBytes, Patient: true})
 	if err != nil {
 		return nil, err
@@ -790,7 +792,7 @@ func (h *Subscribe) run(parent context.Context, job jobs.Job, rep *jobs.Reporter
 	f.Private = f.Private || p.Private
 	newURL, _ := moveURL(f, feedURL, resp, parsed)
 	rep.Progress(jobs.Progress{Step: "writing", Code: jobs.SaySavingShow})
-	if _, _, err := s.persist(ctx, root, lib, mount, show, f, parsed, newURL, sent); err != nil {
+	if _, _, err := s.persist(ctx, root, lib, mount, show, f, parsed, newURL, ask); err != nil {
 		return nil, err
 	}
 	done = true
@@ -841,7 +843,6 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	// The feed is fetched without the show's lock: it may take minutes
 	// (netguard.PatientLimit), longer than a download waiting to be published,
 	// a retention check or a follow of the show has left.
-	merges := s.mergesOf(lib.ID, f.ShowID)
 	unlock()
 	feedURL, err := s.feedURL(f.FeedURL, f.Private, secrets.PodcastFeedName(f.ShowID), "The saved feed URL is invalid.")
 	if err != nil {
@@ -851,7 +852,7 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		return nil, fail("identity_changed", "The podcast show identity changed.")
 	}
 	rep.Progress(jobs.Progress{Step: "fetching", Code: jobs.SayCheckingFeed})
-	sent := s.o.Now()
+	ask := s.ask()
 	resp, err := s.o.Fetcher.Fetch(parent, netguard.Request{URL: feedURL, ETag: params.ETag, LastModified: params.LastModified, MaxBytes: s.o.MaxFeedBytes, Patient: true})
 	s.heard(parent, lib.ID, f.ShowID, err)
 	if err != nil {
@@ -876,9 +877,9 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 			// it: this answer, the old address's, would move it back.
 			return nil, errFeedMoved()
 		}
-		if resp.Status != 304 && s.mergesOf(lib.ID, f.ShowID) != merges {
-			// A follow saved its own, later answer meanwhile: this one may be
-			// older, and would mark that one's new episodes gone.
+		if resp.Status != 304 && s.savedAsk(lib.ID, f.ShowID) > ask {
+			// A follow that asked later saved its answer meanwhile: this one may
+			// be older, and would mark that one's new episodes gone.
 			return nil, fail("bridge_lost", "The show was saved again while its feed was checked. Check the feed again.")
 		}
 	}
@@ -887,7 +888,7 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 	changed, moved := false, false
 	added, skipped := 0, 0
 	if resp.Status == 304 {
-		s.current(ctx, lib.ID, f.ShowID, sent, false)
+		s.current(ctx, lib.ID, f.ShowID, ask)
 	} else {
 		entries, err := readDir(root)
 		if err != nil {
@@ -904,7 +905,7 @@ func (h *Poll) run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (an
 		skipped = parsed.Skipped
 		feedURL, moved = moveURL(f, feedURL, resp, parsed)
 		rep.Progress(jobs.Progress{Step: "writing", Code: jobs.SaySavingShowChanges})
-		added, changed, err = s.persist(ctx, root, lib, mount, show, f, parsed, feedURL, sent)
+		added, changed, err = s.persist(ctx, root, lib, mount, show, f, parsed, feedURL, ask)
 		if err != nil {
 			return nil, err
 		}
@@ -980,10 +981,10 @@ func (s *service) showRow(lib link.Library, show string, f *podcast.Feed) store.
 	return store.PodcastShow{ServerID: s.o.ServerID(), LibraryID: lib.ID, ShowID: f.ShowID, ShowPath: show, FeedURLSHA256: f.FeedURLSHA256, Private: f.Private, CreatedAt: f.SubscribedAt}
 }
 
-// persist merges a parsed feed, asked for at asked, into f, refreshes the
+// persist merges a parsed feed, the answer to request ask, into f, refreshes the
 // artwork and saves feed.json, the vault entry and the cache row. It answers the
 // number of new episodes and whether feed.json changed.
-func (s *service) persist(ctx context.Context, root *os.Root, lib link.Library, mount, show string, f *podcast.Feed, parsed *podcast.Parsed, feedURL string, asked time.Time) (int, bool, error) {
+func (s *service) persist(ctx context.Context, root *os.Root, lib link.Library, mount, show string, f *podcast.Feed, parsed *podcast.Parsed, feedURL string, ask int64) (int, bool, error) {
 	added, err := s.merge(root, f, parsed, show)
 	if err != nil {
 		return 0, false, err
@@ -999,7 +1000,7 @@ func (s *service) persist(ctx context.Context, root *os.Root, lib link.Library, 
 	if changed {
 		s.setIndexed(lib.ID, show, false) // before anything else can fail
 	}
-	s.current(ctx, lib.ID, f.ShowID, asked, changed)
+	s.current(ctx, lib.ID, f.ShowID, ask)
 	if err := s.save(ctx, lib, show, f, feedURL); err != nil {
 		return 0, false, err
 	}
@@ -1048,29 +1049,37 @@ func (s *service) setIndexed(id int64, show string, indexed bool) {
 	}
 }
 
-// mergesOf is how many times a poll or a follow found the show's feed.json to be
-// its feed as it is, or made it that (merges, current).
-func (s *service) mergesOf(id int64, showID string) int {
+// ask numbers a request for a feed that is about to go out (asks).
+func (s *service) ask() int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.merges[s.indexKey(id, showID)]
+	s.asks++
+	return s.asks
+}
+
+// savedAsk is the request whose answer the show's feed.json is (saved; 0: none
+// since this start).
+func (s *service) savedAsk(id int64, showID string) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.saved[s.indexKey(id, showID)]
 }
 
 // current notes that show showID's feed.json is its feed as a poll or a follow
-// that asked for it at asked read it, whether that changed it or not: what an
-// earlier reading for a download said (askFeed, place) is the older by now. A
-// later one is not, when feed.json only stayed as it was.
-func (s *service) current(ctx context.Context, id int64, showID string, asked time.Time, changed bool) {
+// read it with request ask, whether that changed it or not: what an earlier
+// reading for a download said (askFeed, place) is the older by now, and what a
+// later one said is not.
+func (s *service) current(ctx context.Context, id int64, showID string, ask int64) {
 	key := s.indexKey(id, showID)
+	s.placeMu.Lock()
+	defer s.placeMu.Unlock()
 	s.mu.Lock()
-	last := s.readings[key]
-	if !changed && last.err == nil && last.asked.After(asked) {
-		s.mu.Unlock()
-		return
-	}
-	s.merges[key]++
+	s.saved[key] = max(s.saved[key], ask)
+	later := s.readings[key].read > ask
 	s.mu.Unlock()
-	s.dropPlaces(ctx, id, showID)
+	if !later && s.o.DB != nil {
+		s.deletePlaces(ctx, id, showID)
+	}
 }
 func (s *service) indexKey(id int64, show string) string {
 	return s.o.ServerID() + "|" + strconv.FormatInt(id, 10) + "|" + show
