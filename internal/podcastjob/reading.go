@@ -63,15 +63,15 @@ func (s *service) readFeed(ctx context.Context, raw string, last reading) (readi
 // another since. A failure is shared as long, but for one of a request made only
 // for after: the reading before it still serves the show's other downloads. With
 // a failure come the items last read, when feed.json is not newer (else nil).
-func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after time.Time) (*podcast.Parsed, error) {
+func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after time.Time) (reading, error) {
 	raw, err := s.feedURL(f.FeedURL, false, "", "The saved feed URL is invalid.")
 	if err != nil {
-		return nil, err
+		return reading{}, err
 	}
 	key := s.indexKey(lib, f.ShowID)
 	unlock, err := s.acquire(ctx, key+"|reading")
 	if err != nil {
-		return nil, err
+		return reading{}, err
 	}
 	defer unlock()
 	merges := s.mergesOf(lib, f.ShowID)
@@ -84,16 +84,16 @@ func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after
 	since := s.o.Now().Sub(last.at)
 	shared := since >= 0 && since < readingShared && last.merges == merges
 	if shared && last.asked.After(after) {
-		return last.items, last.err
+		return last, last.err
 	}
 	asked := s.o.Now()
 	next, err := s.readFeed(ctx, raw, last)
 	if err != nil && ctx.Err() != nil {
-		return nil, err // the job's own end, which says nothing of the feed
+		return reading{}, err // the job's own end, which says nothing of the feed
 	}
 	s.heard(ctx, lib, f.ShowID, err)
 	if err != nil && shared && last.err == nil {
-		return last.items, err
+		return last, err
 	}
 	if err != nil && last.merges != merges {
 		next = reading{url: raw}
@@ -107,7 +107,7 @@ func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after
 		}
 	}
 	s.readings[key] = next
-	return next.items, err
+	return next, err
 }
 
 // noteGet notes that a GET of show showID's episode id ended without its file:
@@ -256,57 +256,53 @@ func (s *service) asPolled(f *podcast.Feed, items *podcast.Parsed, e podcast.Epi
 // job, to be tried again, as another episode's audio would be this one's for good;
 // one that is gone (mayAnswerYet) leaves e where it was last read to be (place,
 // once that reading is no longer held), or as it is when feed.json is the newer.
-func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
-	items, err := s.askFeed(ctx, lib, f, s.lastGet(lib, f.ShowID, e.ID))
+// asked is when the reading e is from was asked for (zero: none that answered).
+func (s *service) itemNow(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode) (_ podcast.Episode, asked time.Time, _ error) {
+	last, err := s.askFeed(ctx, lib, f, s.lastGet(lib, f.ShowID, e.ID))
+	items := last.items
 	if err != nil {
 		if s.mayAnswerYet(ctx, lib, f.ShowID, err) {
-			return podcast.Episode{}, err
+			return podcast.Episode{}, asked, err
 		}
 		slog.Info("podcasts: an episode's feed can no longer be read; the episode is downloaded from its last known address", "show", path.Dir(e.Path), "err", err)
 		if items == nil {
 			if at, ok := s.places(ctx, lib, f.ShowID)[e.ID]; ok && at.Listed == listing(e.Enclosure) {
 				if at.Reused {
-					return podcast.Episode{}, errAddressReused()
+					return podcast.Episode{}, asked, errAddressReused()
 				}
 				e.Enclosure = at.Enclosure
 			}
-			return e, nil
+			return e, asked, nil
 		}
+	}
+	if last.err == nil {
+		asked = last.asked
 	}
 	if item, ok := podcast.ItemOf(f, items, e.ID); ok {
 		if podcast.MovedBack(f, items, &e, &item, s.o.Now()) {
 			if err != nil {
-				return e, nil // no poll will say
+				return e, asked, nil // no poll will say
 			}
-			return podcast.Episode{}, fail("identity_changed", "The feed read has the episode at an address the saved feed gives to another one.")
+			return podcast.Episode{}, asked, fail("identity_changed", "The feed read has the episode at an address the saved feed gives to another one.")
 		}
 		var at place
 		if item.Enclosure.URL != e.Enclosure.URL {
 			at = place{Listed: listing(e.Enclosure), Enclosure: item.Enclosure}
 		}
 		s.setPlace(ctx, lib, f.ShowID, e.ID, at)
-		return item, nil
+		return item, asked, nil
 	}
 	next, err := s.asPolled(f, items, e)
 	if err != nil {
-		return podcast.Episode{}, err
+		return podcast.Episode{}, asked, err
 	}
 	e.RemovedAt = cmp.Or(e.RemovedAt, s.o.Now().UTC().Format(time.RFC3339))
 	if servesAnother(next, e) {
 		s.setPlace(ctx, lib, f.ShowID, e.ID, place{Listed: listing(e.Enclosure), Reused: true})
-		return podcast.Episode{}, errAddressReused()
+		return podcast.Episode{}, asked, errAddressReused()
 	}
 	s.setPlace(ctx, lib, f.ShowID, e.ID, place{})
-	return e, nil
-}
-
-// readBefore reports whether the show's last reading of its public feed answered
-// and was asked for before at: one shared with an earlier download.
-func (s *service) readBefore(lib int64, showID string, at time.Time) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	last, ok := s.readings[s.indexKey(lib, showID)]
-	return ok && last.err == nil && last.asked.Before(at)
+	return e, asked, nil
 }
 
 // givenOn reports whether public show f's feed, asked for later than after (the
@@ -316,13 +312,14 @@ func (s *service) readBefore(lib int64, showID string, at time.Time) bool {
 // error is a feed that did not answer; one that is gone (mayAnswerYet) says nothing
 // any more, and the reading before the download stands.
 func (s *service) givenOn(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode, base string, after time.Time) (bool, error) {
-	items, err := s.askFeed(ctx, lib, f, after)
+	last, err := s.askFeed(ctx, lib, f, after)
 	if err != nil {
 		if s.mayAnswerYet(ctx, lib, f.ShowID, err) {
 			return false, err
 		}
 		return false, nil
 	}
+	items := last.items
 	if item, ok := podcast.ItemOf(f, items, e.ID); ok && sourceBase(item.Enclosure.URL) == base {
 		return false, nil
 	}

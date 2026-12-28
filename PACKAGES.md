@@ -3413,8 +3413,8 @@ internal/
             since then counts, in the same job (sent) or the next (noteGet,
             memory only); the show's other downloads go on sharing the one before,
             also when that request fails. A download that went out on a reading
-            from an earlier one (readBefore) is asked about once more when it is
-            whole (givenOn, bridge#224): with another episode at its address by
+            asked for before it (currentItem's asked) is asked about once more when
+            it is whole (givenOn, bridge#224): with another episode at its address by
             now it may be that one's audio, so it is dropped and the episode
             downloaded again, once, from where the feed has it, or refused
             (enclosure_missing; identity_changed the second time). So a backlog

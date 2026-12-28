@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -532,6 +533,42 @@ func TestAFileSwappedWithinASharedReadingIsNotSaved(t *testing.T) {
 			t.Fatal(err, d.reads.Load())
 		}
 	})
+}
+
+// Another download's look at the feed comes in right after this one took the
+// shared reading: what counts is the reading it went out on, not the last one.
+func TestASwapIsSeenThoughAnotherDownloadReadTheFeedMeanwhile(t *testing.T) {
+	requireProbe(t)
+	const latest, archived = "/audio.mp3", "/audio?archive=1"
+	other := dailyItem(9, "", "/audio?n=9")
+	d := followDaily(t, dailyItem(1, "", latest)+other)
+	var asked []string
+	setAudio(d.harness, func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.String())
+		w.Write(data(t, "plain.mp3"))
+	})
+	if err := d.fetch("Day 9"); err != nil {
+		t.Fatal(err)
+	}
+	asked = nil
+	d.now = d.now.Add(time.Minute)
+	s, f, meanwhile := d.handler.s, d.read(dailyShow), false
+	s.o.Now = func() time.Time {
+		// itemNow asks the time once it has its reading.
+		if at, _, _, _ := runtime.Caller(1); !meanwhile && strings.HasSuffix(runtime.FuncForPC(at).Name(), ".itemNow") {
+			meanwhile = true
+			d.now = d.now.Add(time.Second)
+			d.feed = dailyItem(2, "", latest) + dailyItem(1, "", archived) + other
+			if _, err := s.askFeed(context.Background(), 3, f, d.now.Add(-time.Millisecond)); err != nil {
+				t.Error(err)
+			}
+			d.now = d.now.Add(time.Second)
+		}
+		return d.now
+	}
+	if err := d.fetch("Day 1"); err != nil || !meanwhile || !slices.Equal(asked, []string{latest, archived}) {
+		t.Fatalf("%v after %v, want a second download from %s", err, asked, archived)
+	}
 }
 
 // A feed that is gone (or answers with a page) by a later GET leaves the episode

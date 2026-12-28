@@ -485,7 +485,7 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 	// enclosure is resolved from it.
 	chaptersURL := e.ChaptersURL
 	sent := false   // a GET went out since the enclosure was resolved
-	shared := false // it was resolved on a reading of the feed from an earlier download
+	shared := false // it was resolved on a reading of the public feed from an earlier download
 	// A GET that did not end in the episode's file: the next one, of this job or
 	// a later one, needs a reading of the public feed asked for after now.
 	note := func() {
@@ -506,13 +506,14 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		}
 		note()
 		var got podcast.Episode
+		var asked time.Time
 		asking := s.o.Now()
 		err := b.readingFeed(ctx, func(ctx context.Context) (err error) {
-			got, err = s.currentItem(ctx, lib.ID, f, e, download)
+			got, asked, err = s.currentItem(ctx, lib.ID, f, e, download)
 			return err
 		})
 		enc, chaptersURL = got.Enclosure, got.ChaptersURL
-		shared = download && knownByAddress(f, e) && s.readBefore(lib.ID, f.ShowID, asking)
+		shared = !asked.IsZero() && asked.Before(asking)
 		unresolved = mayPass(err)
 		return enc, err
 	}
@@ -1031,17 +1032,24 @@ func servesAnother(f *podcast.Feed, e podcast.Episode) bool {
 // currentItem is episode e as its feed lists it now, for its enclosure (and
 // its chapters URL): e from feed.json, or for a private feed (whose
 // feed.json keeps no URL) the item of the feed itself, fetched again. So it is
-// for a public feed's episode with no guid that is to be downloaded (itemNow).
-func (s *service) currentItem(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode, download bool) (podcast.Episode, error) {
+// for a public feed's episode with no guid that is to be downloaded (itemNow),
+// with when the reading of it that serves the show's downloads was asked for.
+func (s *service) currentItem(ctx context.Context, lib int64, f *podcast.Feed, e podcast.Episode, download bool) (_ podcast.Episode, asked time.Time, _ error) {
 	if !f.Private {
 		if e.Enclosure.URL == "" {
-			return podcast.Episode{}, fail("enclosure_missing", "The episode has no available enclosure.")
+			return podcast.Episode{}, asked, fail("enclosure_missing", "The episode has no available enclosure.")
 		}
 		if e.GUID == "" && download {
 			return s.itemNow(ctx, lib, f, e)
 		}
-		return e, nil
+		return e, asked, nil
 	}
+	e, err := s.privateItem(ctx, f, e)
+	return e, asked, err
+}
+
+// privateItem is episode e of private feed f as the feed lists it now.
+func (s *service) privateItem(ctx context.Context, f *podcast.Feed, e podcast.Episode) (podcast.Episode, error) {
 	raw, err := s.feedURL("", true, secrets.PodcastFeedName(f.ShowID), "The private feed address is invalid.")
 	if err != nil {
 		return podcast.Episode{}, err
