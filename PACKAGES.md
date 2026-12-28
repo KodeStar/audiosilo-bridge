@@ -3268,7 +3268,9 @@ internal/
             later one is missing from the feed, which lists nothing newer, for
             less than a day (copyLag) and the feed's lastBuildDate (Parsed.Built),
             when it has one, is before that one was first seen; a download waits
-            as long. A publisher who takes the newest episode back without a new
+            as long. So do the episodes behind it in a feed that moves all of them
+            at once (a "slot2.mp3" that is always the second newest). A publisher
+            who takes the newest episode back without a new
             lastBuildDate looks the same for that day. A copy that is behind for
             longer, or whose lastBuildDate is wrong, cannot be told from it, nor
             can a private feed's, whose feed.json has no address to keep.

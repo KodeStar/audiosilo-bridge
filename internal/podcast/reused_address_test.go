@@ -439,6 +439,49 @@ func TestMovedBack(t *testing.T) {
 	}
 }
 
+// A feed with a "slot1.mp3" for the newest episode, a "slot2.mp3" for the one
+// before and so on moves them all at once: an earlier copy of it a poll saves
+// gives none of them a later one's slot, and once it has lacked the newest one for
+// a day they are where it says.
+func TestAnEarlierCopyMovesNoSlotBack(t *testing.T) {
+	t.Parallel()
+	slots := func(days ...int) (items []Episode) {
+		for n, day := range days {
+			items = append(items, listedItem("", fmt.Sprint("Day ", day), fmt.Sprintf("2026-10-%02dT06:00:00Z", day), archiveURL(100+n)))
+		}
+		return items
+	}
+	f := &Feed{Episodes: []Episode{}}
+	at := time.Date(2026, 10, 4, 8, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		after time.Duration
+		feed  []Episode
+		want  []Episode // where days 3, 2 and 1 are then
+	}{
+		{0, slots(3, 2, 1), slots(3, 2, 1)},
+		{time.Hour, slots(4, 3, 2, 1), slots(4, 3, 2, 1)[1:]},
+		{time.Hour, slots(3, 2, 1), slots(4, 3, 2, 1)[1:]}, // the earlier copy
+		{time.Hour, slots(3, 2, 1), slots(4, 3, 2, 1)[1:]},
+		{copyLag, slots(3, 2, 1), slots(3, 2, 1)},
+	} {
+		at = at.Add(c.after)
+		p := &Parsed{Episodes: c.feed}
+		if _, err := Merge(f, p, "Show", at); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range c.want {
+			e := &f.Episodes[slices.IndexFunc(f.Episodes, func(e Episode) bool { return e.Title == want.Title })]
+			if e.Enclosure.URL != want.Enclosure.URL {
+				t.Fatalf("%v: %s is at %s, want %s", at, e.Title, e.Enclosure.URL, want.Enclosure.URL)
+			}
+			item, ok := ItemOf(f, p, e.ID)
+			if held := item.Enclosure.URL != want.Enclosure.URL; !ok || MovedBack(f, p, e, &item, at) != held {
+				t.Fatalf("%v: a download of %s would wait: %v, want %v", at, e.Title, !held, held)
+			}
+		}
+	}
+}
+
 // A poll that reads an earlier copy of the feed (a cache that is behind) finds
 // day 1 where day 2 is by now, and no day 2: day 1 keeps its archive address,
 // also at the next such poll, and a download that reads such a copy waits. So it

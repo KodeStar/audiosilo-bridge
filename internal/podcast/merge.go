@@ -38,7 +38,7 @@ func Merge(f *Feed, p *Parsed, show string, now time.Time, occupied ...string) (
 		if i := claims[n]; i >= 0 {
 			owned[i] = true
 			kept := old[i]
-			if kept.Enclosure.URL != "" && copied.movedBack(i, &e) {
+			if kept.Enclosure.URL != "" && copied.movedBack(i) {
 				e.Enclosure = kept.Enclosure
 			}
 			e.ID, e.Path, e.FirstSeen, e.Fetch = kept.ID, kept.Path, kept.FirstSeen, kept.Fetch
@@ -510,7 +510,7 @@ func MovedBack(f *Feed, p *Parsed, e, item *Episode, now time.Time) bool {
 	}
 	items := distinct(p.Episodes)
 	claims, _ := match(f, items)
-	return copySigns(f.Episodes, items, claims, p.Built, now).movedBack(i, item)
+	return copySigns(f.Episodes, items, claims, p.Built, now).movedBack(i)
 }
 
 // copyLag is how long a feed that lacks the newest episode of an address may be
@@ -522,51 +522,67 @@ const copyLag = 24 * time.Hour
 // feed.json was saved from.
 type earlierCopy struct {
 	old    []Episode
-	listed []bool           // whether the feed has each of them
+	items  []Episode
+	listed []int            // the item that goes on as each of them (-1: the feed lacks it)
 	urls   map[string][]int // where they are, by address (movedBack's, once asked)
+	back   map[int]bool     // movedBack's answers
 	newest string           // the feed's last publication date
 	built  string           // when it says it was made
 	now    time.Time
 }
 
 func copySigns(old, items []Episode, claims []int, built string, now time.Time) *earlierCopy {
-	c := &earlierCopy{old: old, listed: make([]bool, len(old)), built: built, now: now}
+	c := &earlierCopy{old: old, items: items, listed: slices.Repeat([]int{-1}, len(old)), back: map[int]bool{}, built: built, now: now}
 	for n, i := range claims {
 		if i >= 0 {
-			c.listed[i] = true
+			c.listed[i] = n
 		}
 		c.newest = max(c.newest, items[n].Published)
 	}
 	return c
 }
 
-// movedBack reports whether item, which goes on as the kept episode i, is at the
+// movedBack reports whether the item that goes on as the kept episode i is at the
 // address of a later one only as the feed is an earlier copy (neither item nor
 // episode has a guid): the later one is missing from it, for less than copyLag,
 // though nothing the feed lists is newer, nor does the feed say it was made since
-// that one was first seen. Any other feed cannot be told from the publisher's own
-// change, and is taken as that.
-func (c *earlierCopy) movedBack(i int, item *Episode) bool {
-	e := &c.old[i]
+// that one was first seen. So it is when the later one is itself moved back from
+// there (a "slot2.mp3" that is always the second newest's). Any other feed cannot
+// be told from the publisher's own change, and is taken as that.
+func (c *earlierCopy) movedBack(i int) bool {
+	back, asked := c.back[i]
+	if asked || c.listed[i] < 0 {
+		return back
+	}
+	c.back[i] = false
+	e, item := &c.old[i], &c.items[c.listed[i]]
 	if e.GUID != "" || item.GUID != "" {
 		return false
 	}
 	if c.urls == nil {
 		c.urls = urlIndex(c.old)
 	}
-	return slices.ContainsFunc(c.urls[EnclosureBase(item.Enclosure.URL)], func(j int) bool {
+	base := EnclosureBase(item.Enclosure.URL)
+	back = slices.ContainsFunc(c.urls[base], func(j int) bool {
 		o := &c.old[j]
 		later := o.FirstSeen > e.FirstSeen
 		if o.Published != "" && item.Published != "" {
 			later = o.Published > item.Published
 		}
-		newer := o.Published != "" && c.newest > o.Published || c.built != "" && c.built >= o.FirstSeen // the feed is
-		if j == i || c.listed[j] || !later || newer {
+		if j == i || !later {
 			return false
+		}
+		if n := c.listed[j]; n >= 0 {
+			return EnclosureBase(c.items[n].Enclosure.URL) != base && c.movedBack(j)
+		}
+		if o.Published != "" && c.newest > o.Published || c.built != "" && c.built >= o.FirstSeen {
+			return false // the feed is newer
 		}
 		gone, err := time.Parse(time.RFC3339, o.RemovedAt)
 		return o.RemovedAt == "" || err == nil && c.now.Sub(gone) < copyLag
 	})
+	c.back[i] = back
+	return back
 }
 
 // AddressTaken reports whether another episode came to raw, the enclosure
