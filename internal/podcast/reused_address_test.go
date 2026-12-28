@@ -69,7 +69,7 @@ func (s *reusedShow) poll(items []day) string {
 		if was := s.first[d.audio]; e.ID != was.ID || e.Path != was.Path || e.FirstSeen != was.FirstSeen || e.Fetch != was.Fetch {
 			return fmt.Sprintf("%q changed its id, path, first-seen time or file: %+v, was %+v", d.audio, *e, was)
 		}
-		if e.Enclosure.URL != d.url && !(s.earlier && e.Enclosure.URL == had[e.ID]) {
+		if e.Enclosure.URL != d.url && (!s.earlier || e.Enclosure.URL != had[e.ID]) {
 			return fmt.Sprintf("%q is at %q, want %q", d.audio, e.Enclosure.URL, d.url)
 		}
 	}
