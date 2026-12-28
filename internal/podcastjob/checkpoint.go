@@ -54,7 +54,11 @@ type checkpoint struct {
 	// Listed is the hash of the enclosure feed.json had for the episode then
 	// (listing): Source may be another, the feed's own (itemNow). A private
 	// feed, whose feed.json has none, and a record from before it have none.
-	Listed    string `json:"listed,omitempty"`
+	Listed string `json:"listed,omitempty"`
+	// Idle marks a partial whose last job got nothing more from the host
+	// (Fetch.download's interrupted): one more such job and the episode starts
+	// again from zero.
+	Idle      bool   `json:"idle,omitempty"`
 	UpdatedAt string `json:"updated_at"`
 	// Mount is the library mount the partial was written under (the root's
 	// name at its save): a job whose pairing has ended has no mapping of its
@@ -547,7 +551,7 @@ func partialLost(err error) bool {
 // job's folder name, an episode file name both shows use) is another record,
 // named by its own show (recordName), and never read here.
 func (s *service) clearCheckpoint(job jobs.Job, root *os.Root, c *checkpoint) bool {
-	defer func() { c.Temp, c.Offset, c.Total, c.Validator, c.SHA256 = "", 0, 0, "", "" }()
+	defer func() { c.Temp, c.Offset, c.Total, c.Validator, c.SHA256, c.Idle = "", 0, 0, "", "", false }()
 	if c.ServerHash != s.pairHash() {
 		return true
 	}

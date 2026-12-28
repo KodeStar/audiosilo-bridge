@@ -3580,7 +3580,13 @@ internal/
             a kept partial: run's exit keeps it with its record (unresolved,
             keepsPartial) and the next attempt resumes it; any other failure
             to resolve the enclosure (the feed gone, no enclosure for the
-            episode) clears it. A cancel (the runner's Abandon) or
+            episode) clears it. Nor does the episode's host say anything of it by
+            breaking the last try off (netguard.Retryable) or taking longer than
+            the ceiling: the partial is recorded as it is by then and kept (errInterrupted,
+            bridge#224; its size checked before a resume, as any), but for one
+            two jobs in a row added nothing to (checkpoint.Idle: a host that
+            does not serve a range), which the next downloads from byte 0. Any
+            other answer of the host (a 404) clears it. A cancel (the runner's Abandon) or
             invalid_audio still clears it, as does the day-old cleanup. Never downloaded again either when its
             folder no longer holds the show (a
             folder deleted outright, another show's at its name: the partial is

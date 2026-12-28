@@ -141,6 +141,12 @@ var errPartialChanged = errors.New("the episode partial changed on disk")
 // sweepRecords).
 var errPartialStuck = errors.New("the episode partial could not be removed")
 
+// errInterrupted is a download the episode's host broke off, for a reason that
+// may pass (a network failure, a timeout, a 429 or 5xx), with its partial
+// recorded for the next attempt to resume (download's interrupted): the exit
+// keeps it.
+var errInterrupted = errors.New("the episode download was interrupted")
+
 func (s *service) budget(parent context.Context) (context.Context, *budget) {
 	ctx, cancel := context.WithCancelCause(parent)
 	start := s.o.BudgetNow()
@@ -224,8 +230,8 @@ func (h *Fetch) Run(parent context.Context, job jobs.Job, rep *jobs.Reporter) (a
 // now when its show folder was renamed by hand (episodeAt), before the
 // download or while it ran, so Abandon clears the record there. kept is set
 // to the partial a failure keeps recorded for the next attempt (a whole
-// download whose read-back failed, or a partial that could not be read to
-// tell whether it changed), which Abandon then leaves.
+// download whose read-back failed, one the host broke off, or a partial that
+// could not be read to tell whether it changed), which Abandon then leaves.
 func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporter, kept *string) (_ any, err error) {
 	s := h.s
 	job := *claimed
@@ -421,11 +427,12 @@ func (h *Fetch) run(parent context.Context, claimed *jobs.Job, rep *jobs.Reporte
 		switch {
 		case committed || c.Temp == "" || parent.Err() != nil && !jobs.Resumes(parent):
 			// Published, nothing held, or cancelled (its claim lost): cleared.
-		case c.complete(), errors.Is(err, errPartialUnreadable), unresolved:
+		case c.complete(), errors.Is(err, errPartialUnreadable), errors.Is(err, errInterrupted), unresolved:
 			// A whole download whose read-back failed (resume-at-total), a
-			// partial that could not be read to tell whether it changed, or
-			// one whose enclosure a feed that did not answer just now could
-			// not give (unresolved): kept for the next attempt, which verifies
+			// partial that could not be read to tell whether it changed, one
+			// the host broke off (errInterrupted), or one whose enclosure a
+			// feed that did not answer just now could not give (unresolved):
+			// kept for the next attempt, which verifies
 			// it (or resumes it) where its record is now. One proven gone or
 			// another size goes.
 			keep = s.keepsPartial(job, root, &c)
@@ -1040,6 +1047,31 @@ func (s *service) download(ctx context.Context, b *budget, job *jobs.Job, root *
 	// again as a host's failure is, and the last one fails write_failed with
 	// the partial and its record kept (run's exit) for the next attempt.
 	restarted := false
+	// interrupted is failure, the host's or the ceiling's, with the proven
+	// partial recorded for the next attempt to resume (errInterrupted). One
+	// nothing was added to by this job or the last (Idle) is not kept again:
+	// a host that never serves its rest must not keep the episode from
+	// starting again from zero.
+	kept, from := c.Temp, c.Offset
+	interrupted := func(failure error) error {
+		idle := c.Temp == kept && c.Offset <= from
+		if c.Temp == "" || c.Offset <= 0 || c.Offset >= c.Total || !netguard.StrongETag(tag) || idle && c.Idle {
+			return failure
+		}
+		c.Idle = idle
+		if err := s.saveCheckpoint(*job, root, c, tag); err != nil {
+			return failure
+		}
+		return fmt.Errorf("%w: %w", errInterrupted, failure)
+	}
+	// ended is the job's end between two tries or in one (stopped); its
+	// ceiling's keeps the partial, any other end is the exit's to judge.
+	ended := func() error {
+		if overBudget(ctx) {
+			return interrupted(stopped())
+		}
+		return stopped()
+	}
 	// onPartial answers attempt's partial failure err with the job's error,
 	// or nil to go on: from zero for one proven changed (errPartialChanged),
 	// else with the attempt tried again.
@@ -1154,9 +1186,12 @@ func (s *service) download(ctx context.Context, b *budget, job *jobs.Job, root *
 		// end itself cut short. An answer no try would have followed (the
 		// last one's, a 404) stays the host's.
 		if ctx.Err() != nil && (again || failure.Code == "timeout") {
-			return podcast.Fetch{}, stopped()
+			return podcast.Fetch{}, ended()
 		}
 		if !again {
+			if netguard.Retryable(failure) {
+				last = interrupted(failure)
+			}
 			break
 		}
 		if !netguard.StrongETag(tag) || c.Offset <= 0 || c.Total <= c.Offset {
@@ -1168,7 +1203,7 @@ func (s *service) download(ctx context.Context, b *budget, job *jobs.Job, root *
 		}
 		// A wait the job's end cuts short is that end too.
 		if s.o.Wait(ctx, netguard.RetryDelay(attempt, failure.RetryAfterSeconds)) != nil {
-			return podcast.Fetch{}, stopped()
+			return podcast.Fetch{}, ended()
 		}
 	}
 	return podcast.Fetch{}, last
@@ -1242,6 +1277,7 @@ func (s *service) consume(ctx context.Context, b *budget, job *jobs.Job, root *o
 		}
 	}
 	c.Total = total
+	began := c.Offset
 	out := &downloadWriter{file: file, hash: h, rep: rep, received: c.Offset, total: total}
 	var lastCheck, lastCheckpoint, lastFollow time.Time
 	// home keeps the partial written the one at its path (keepHome), following
@@ -1312,7 +1348,7 @@ func (s *service) consume(ctx context.Context, b *budget, job *jobs.Job, root *o
 			if err := file.Sync(); err != nil {
 				return err
 			}
-			c.Offset = received
+			c.Offset, c.Idle = received, c.Idle && received == began
 			if err := s.saveCheckpoint(*job, root, c, tag); err != nil {
 				return err
 			}
@@ -1322,7 +1358,7 @@ func (s *service) consume(ctx context.Context, b *budget, job *jobs.Job, root *o
 	}
 	out.progress()
 	_, copyErr := io.CopyBuffer(out, io.LimitReader(r.Body, s.o.MaxEpisodeBytes-c.Offset+1), make([]byte, 64<<10))
-	c.Offset = out.received
+	c.Offset, c.Idle = out.received, c.Idle && out.received == began
 	if err := file.Sync(); err != nil {
 		return podcast.Fetch{}, "", err
 	}
