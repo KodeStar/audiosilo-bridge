@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -568,6 +569,70 @@ func TestASwapIsSeenThoughAnotherDownloadReadTheFeedMeanwhile(t *testing.T) {
 	}
 	if err := d.fetch("Day 1"); err != nil || !meanwhile || !slices.Equal(asked, []string{latest, archived}) {
 		t.Fatalf("%v after %v, want a second download from %s", err, asked, archived)
+	}
+}
+
+// A feed that asks for a wait (a 429, a Retry-After) is not asked again before it
+// is over, though every download of a backlog has a look at it: they fail with
+// what is left of it, and what they downloaded is saved after it with no GET.
+func TestABacklogKeepsToTheFeedsWait(t *testing.T) {
+	requireProbe(t)
+	for _, c := range []struct {
+		fails *netguard.Error
+		wait  time.Duration
+	}{
+		{netguard.StatusError("feed", 429, 600), 10 * time.Minute},
+		{netguard.StatusError("feed", 429, 0), readingShared},
+		{netguard.StatusError("feed", 503, 600), 10 * time.Minute},
+		{netguard.StatusError("feed", 429, 86400), maxHoldOff},
+	} {
+		t.Run(fmt.Sprint(c.fails.Code, c.fails.RetryAfterSeconds), func(t *testing.T) {
+			var items []string
+			for n := 1; n <= 4; n++ {
+				items = append(items, dailyItem(n, "", fmt.Sprintf("/audio?n=%d", n)))
+			}
+			d := followDaily(t, items...)
+			gets := 0
+			setAudio(d.harness, func(w http.ResponseWriter, _ *http.Request) {
+				gets++
+				w.Write(data(t, "plain.mp3"))
+			})
+			if err := d.fetch("Day 1"); err != nil {
+				t.Fatal(err)
+			}
+			d.now = d.now.Add(time.Second)
+			d.fails = c.fails
+			var first time.Time
+			for _, step := range []struct {
+				title string
+				at    time.Duration // since the feed's answer
+				gets  int
+			}{{"Day 2", 0, 2}, {"Day 3", time.Second, 3}, {"Day 4", c.wait - time.Second, 3}} {
+				if step.at > 0 {
+					d.now = first.Add(step.at)
+				} else {
+					first = d.now
+				}
+				err := d.fetch(step.title)
+				var failure *netguard.Error
+				if !errors.As(err, &failure) || failure.Code != c.fails.Code || d.reads.Load() != 2 {
+					t.Fatalf("%s: %v after %d feed requests, want 2", step.title, err, d.reads.Load())
+				}
+				if left := int((c.wait - step.at) / time.Second); step.at > 0 && failure.RetryAfterSeconds != left {
+					t.Fatalf("%s: wait %d s, want %d", step.title, failure.RetryAfterSeconds, left)
+				}
+				if gets != step.gets {
+					t.Fatalf("%s: %d GETs, want %d", step.title, gets, step.gets)
+				}
+			}
+			d.fails, gets = nil, 0
+			d.now = first.Add(c.wait)
+			for _, title := range []string{"Day 2", "Day 3"} {
+				if err := d.fetch(title); err != nil || gets != 0 {
+					t.Fatal(title, err, gets)
+				}
+			}
+		})
 	}
 }
 

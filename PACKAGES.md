@@ -3418,7 +3418,9 @@ internal/
             now it may be that one's audio, so it is dropped and the episode
             downloaded again, once, from where the feed has it, or refused
             (enclosure_missing; identity_changed the second time). So a backlog
-            asks its feed once an episode, by its validators. A feed that does not
+            asks its feed once an episode, by its validators, and not at all while
+            the feed asked for a wait (reading.holdOff: its Retry-After, two
+            minutes at least for a 429, an hour at most). A feed that does not
             answer then fails the job with its code, the whole download kept
             (checkpoint.Unconfirmed) and asked about before it is saved, unless a
             poll has saved by then that the address is another episode's; one that

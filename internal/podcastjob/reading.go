@@ -33,9 +33,45 @@ type reading struct {
 	url            string
 	items          *podcast.Parsed // without the show notes; nil when never read
 	etag, modified string
-	merges         int       // mergesOf before it was asked for: feed.json is newer once that moved on
-	asked, at      time.Time // when the last request began, and ended
-	err            error     // that request's failure
+	merges         int             // mergesOf before it was asked for: feed.json is newer once that moved on
+	asked, at      time.Time       // when the last request began, and ended
+	err            error           // that request's failure
+	refused        *netguard.Error // the failure that asked for a wait (holdOff)
+	until          time.Time       // when that is over: no request goes out before
+}
+
+// maxHoldOff bounds how long a feed's own wait (Retry-After) keeps the downloads
+// from asking it again: no reading is kept longer (askFeed).
+const maxHoldOff = time.Hour
+
+// holdOff keeps the wait that err, the failure of a request that ended now, asks
+// for: its Retry-After, and readingShared at least for a 429, as every download of
+// a backlog asks the feed (givenOn).
+func (r *reading) holdOff(err error, now time.Time) {
+	r.refused, r.until = nil, time.Time{}
+	var failure *netguard.Error
+	if !errors.As(err, &failure) {
+		return
+	}
+	wait := time.Duration(failure.RetryAfterSeconds) * time.Second
+	if failure.Code == "http_429" {
+		wait = max(wait, readingShared)
+	}
+	if wait > 0 {
+		r.refused, r.until = failure, now.Add(min(wait, maxHoldOff))
+	}
+}
+
+// heldOff is the failure of a request at now that holdOff keeps back (nil: none),
+// with what is left of the wait.
+func (r *reading) heldOff(now time.Time) error {
+	left := r.until.Sub(now)
+	if r.refused == nil || left <= 0 || left > maxHoldOff {
+		return nil
+	}
+	failure := *r.refused
+	failure.RetryAfterSeconds = int((left + time.Second - 1) / time.Second)
+	return &failure
 }
 
 // readFeed reads the feed at raw for its items. last, when it has any, makes
@@ -61,7 +97,8 @@ func (s *service) readFeed(ctx context.Context, raw string, last reading) (readi
 // askFeed is public show f's feed as it is now, or as it was read within
 // readingShared, if it was asked for later than after and no poll has saved
 // another since. A failure is shared as long, but for one of a request made only
-// for after: the reading before it still serves the show's other downloads. With
+// for after: the reading before it still serves the show's other downloads. A feed
+// that asked to be left alone for a while is (holdOff): that failure again. With
 // a failure come the items last read, when feed.json is not newer (else nil).
 func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after time.Time) (reading, error) {
 	raw, err := s.feedURL(f.FeedURL, false, "", "The saved feed URL is invalid.")
@@ -87,18 +124,29 @@ func (s *service) askFeed(ctx context.Context, lib int64, f *podcast.Feed, after
 		return last, last.err
 	}
 	asked := s.o.Now()
+	if err := last.heldOff(asked); err != nil {
+		if last.merges != merges {
+			last.items = nil
+		}
+		return last, err
+	}
 	next, err := s.readFeed(ctx, raw, last)
 	if err != nil && ctx.Err() != nil {
 		return reading{}, err // the job's own end, which says nothing of the feed
 	}
 	s.heard(ctx, lib, f.ShowID, err)
 	if err != nil && shared && last.err == nil {
+		last.holdOff(err, s.o.Now())
+		s.mu.Lock()
+		s.readings[key] = last
+		s.mu.Unlock()
 		return last, err
 	}
 	if err != nil && last.merges != merges {
 		next = reading{url: raw}
 	}
 	next.merges, next.asked, next.at, next.err = merges, asked, s.o.Now(), err
+	next.holdOff(err, next.at)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for k, r := range s.readings {
