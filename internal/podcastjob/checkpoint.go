@@ -54,8 +54,17 @@ type checkpoint struct {
 	// Listed is the hash of the enclosure feed.json had for the episode then
 	// (listing): Source may be another, the feed's own (itemNow). A private
 	// feed, whose feed.json has none, and a record from before it have none.
-	Listed    string `json:"listed,omitempty"`
-	UpdatedAt string `json:"updated_at"`
+	Listed string `json:"listed,omitempty"`
+	// Idle marks a partial whose last job got nothing more from the host
+	// (Fetch.download's interrupted): one more such job and the episode starts
+	// again from zero.
+	Idle bool `json:"idle,omitempty"`
+	// Unconfirmed marks a whole download of an episode with no guid that went out
+	// on a shared reading of its feed, which has not answered since: it is
+	// published once the feed says the address was still the episode's (Fetch.run,
+	// givenOn).
+	Unconfirmed bool   `json:"unconfirmed,omitempty"`
+	UpdatedAt   string `json:"updated_at"`
 	// Mount is the library mount the partial was written under (the root's
 	// name at its save): a job whose pairing has ended has no mapping of its
 	// library to read any more, and is released here (abandonEnded). A record
@@ -69,6 +78,12 @@ type checkpoint struct {
 // attempt verifies and publishes it with no GET (Fetch.run).
 func (c *checkpoint) complete() bool {
 	return c.Offset > 0 && c.Offset == c.Total && podcast.ValidSHA256(c.SHA256)
+}
+
+// resumable reports whether c records the start of a download its host can go on
+// from (tag, its validator, is a strong ETag).
+func (c *checkpoint) resumable(tag string) bool {
+	return c.Offset > 0 && c.Offset < c.Total && netguard.StrongETag(tag)
 }
 
 // setSource records enc as the enclosure c's partial is downloaded from.
@@ -489,8 +504,7 @@ func (s *service) loadCheckpoint(job jobs.Job, root *os.Root, showID, episodeID 
 	if err != nil && !partialLost(err) {
 		return saved, "", fmt.Errorf("%w: %w", errPartialUnreadable, err)
 	}
-	resumable := saved.Offset > 0 && saved.Offset < saved.Total && netguard.StrongETag(tag)
-	if err == nil && size == saved.Offset && saved.Total <= s.o.MaxEpisodeBytes && (saved.complete() || resumable) {
+	if err == nil && size == saved.Offset && saved.Total <= s.o.MaxEpisodeBytes && (saved.complete() || saved.resumable(tag)) {
 		return saved, tag, nil
 	}
 	stuck := saved // the clear resets it, removed or not
@@ -547,7 +561,9 @@ func partialLost(err error) bool {
 // job's folder name, an episode file name both shows use) is another record,
 // named by its own show (recordName), and never read here.
 func (s *service) clearCheckpoint(job jobs.Job, root *os.Root, c *checkpoint) bool {
-	defer func() { c.Temp, c.Offset, c.Total, c.Validator, c.SHA256 = "", 0, 0, "", "" }()
+	defer func() {
+		c.Temp, c.Offset, c.Total, c.Validator, c.SHA256, c.Idle, c.Unconfirmed = "", 0, 0, "", "", false, false
+	}()
 	if c.ServerHash != s.pairHash() {
 		return true
 	}

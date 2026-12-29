@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -428,7 +429,7 @@ func TestPrivateEnclosureIdentityAndNoPlaintextCheckpoint(t *testing.T) {
 	s.o.Fetcher = feedFetcher(func(context.Context, netguard.Request) (*netguard.Response, error) {
 		return &netguard.Response{Status: 200, URL: h.http.URL, Body: []byte(`<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Private</title><item><guid>https://private.example/guid/TOKEN_CANARY</guid><title>Current generation</title><enclosure url="` + h.http.URL + `/audio?secret=TOKEN_CANARY" type="audio/mpeg" /><podcast:chapters url="` + h.http.URL + `/chapters.json?secret=TOKEN_CANARY" type="application/json+chapters"/></item></channel></rss>`)}, nil
 	})
-	item, err := s.currentItem(context.Background(), 3, f, f.Episodes[0], true)
+	item, _, err := s.currentItem(context.Background(), 3, f, f.Episodes[0], true)
 	enc := item.Enclosure
 	if err != nil || !strings.Contains(enc.URL, "secret=TOKEN_CANARY") {
 		t.Fatal(enc, err)
@@ -2091,6 +2092,120 @@ func TestFetchEndedForGoodClearsItsProvenPrefix(t *testing.T) {
 			}
 			noRecords(t, s)
 		})
+	}
+}
+
+// A download its host broke off for good this time (the network, a 5xx, the
+// episode's own time over) keeps what it has with a strong ETag: the next job
+// asks for the rest only. A partial of another size by then, or an answer that
+// the episode is gone, starts it from zero.
+func TestADownloadTheHostBrokeOffGoesOnInTheNextJob(t *testing.T) {
+	requireProbe(t)
+	audio := data(t, "chap-v23.mp3")
+	for _, c := range []struct {
+		name string
+		etag string
+		code string
+		next string // the next job's Range
+	}{
+		{"network", `"one"`, "network", "bytes=3000-"},
+		{"http_503", `"one"`, "http_503", "bytes=1000-"},
+		{"timeout", `"one"`, "timeout", "bytes=1000-"},
+		{"http_404", `"one"`, "http_404", ""},
+		{"no strong ETag", `W/"one"`, "network", ""},
+		{"cut on disk", `"one"`, "network", ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, job := audioHarness(t)
+			s := h.handler.s
+			s.o.Wait = func(ctx context.Context, _ time.Duration) error { return ctx.Err() }
+			timer := &fakeTimer{}
+			s.o.AfterFunc = func(d time.Duration, fn func()) Timer { timer.duration, timer.fn = d, fn; return timer }
+			show := filepath.Join(h.mount, "Fixture Show")
+			var ranges []string
+			whole := false
+			setAudio(h, func(w http.ResponseWriter, r *http.Request) {
+				ranges = append(ranges, r.Header.Get("Range"))
+				from := 0
+				fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-", &from)
+				w.Header().Set("ETag", c.etag)
+				if n := len(ranges); !whole && n > 1 && strings.HasPrefix(c.name, "http_") {
+					status, _ := strconv.Atoi(strings.TrimPrefix(c.name, "http_"))
+					w.WriteHeader(status)
+					return
+				}
+				w.Header().Set("Content-Length", strconv.Itoa(len(audio)-from))
+				if from > 0 {
+					w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, len(audio)-1, len(audio)))
+					w.WriteHeader(206)
+				}
+				if whole {
+					w.Write(audio[from:])
+					return
+				}
+				w.Write(audio[from : from+1000])
+				if c.name == "timeout" {
+					w.(http.Flusher).Flush()
+					partialAt(show, 1000)
+					timer.fn()
+					<-r.Context().Done()
+				}
+			})
+			_, err := h.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
+			if got := code(t, err); got != c.code {
+				t.Fatal(got, err)
+			}
+			left := partials(show)
+			if kept := c.next != "" || c.name == "cut on disk"; (len(left) == 1) != kept {
+				t.Fatalf("left %v, want one %v", left, kept)
+			}
+			if c.name == "cut on disk" {
+				truncatePartials(t, show)
+			}
+			whole, ranges = true, nil
+			res, err := h.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
+			if err != nil || !slices.Equal(ranges, []string{c.next}) {
+				t.Fatalf("%v %v after %q, want %q", res, err, ranges, c.next)
+			}
+			if b, err := os.ReadFile(filepath.Join(h.mount, *job.Path)); err != nil || !bytes.Equal(b, audio) {
+				t.Fatal("not the episode's audio", err)
+			}
+			noRecords(t, s)
+		})
+	}
+}
+
+// A host that never gives more of an episode than the Bridge has does not hold
+// it back: after two jobs with nothing new the next one starts from zero.
+func TestAPartialNothingIsAddedToIsNotKeptForGood(t *testing.T) {
+	requireProbe(t)
+	audio := data(t, "chap-v23.mp3")
+	h, job := audioHarness(t)
+	s := h.handler.s
+	s.o.Wait = func(context.Context, time.Duration) error { return nil }
+	var ranges []string
+	first := true
+	setAudio(h, func(w http.ResponseWriter, r *http.Request) {
+		ranges = append(ranges, r.Header.Get("Range"))
+		w.Header().Set("ETag", `"one"`)
+		if r.Header.Get("Range") != "" {
+			w.WriteHeader(503) // this host does not resume
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(audio)))
+		if first {
+			first = false
+			w.Write(audio[:1000])
+			return
+		}
+		w.Write(audio)
+	})
+	for n, want := range []string{"", "bytes=1000-", "bytes=1000-", ""} {
+		ranges = nil
+		_, err := h.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
+		if n < 3 && code(t, err) != "http_503" || n == 3 && err != nil || ranges[0] != want {
+			t.Fatalf("job %d: %v after %q, want %q first", n+1, err, ranges, want)
+		}
 	}
 }
 

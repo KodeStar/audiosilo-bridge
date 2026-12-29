@@ -3218,6 +3218,10 @@ internal/
             alone never says one episode). The surest match goes first over the
             whole feed (match's loop lists the order), so episodes of one date
             never swap ids and files when every guid changes.
+            An item with a guid is compared only with the kept episodes at its
+            address that share its title and date, its title or date at its whole
+            URL, or its title with a date missing (listings, bridge#220), never
+            with all 20,000 behind one path; a new way to match belongs there too.
             Items with no guid (bridge#221): an address is no identity, so they
             go through the same order, and one at a kept episode's address
             (EnclosureBase, neither with a guid) is another episode when both
@@ -3260,6 +3264,9 @@ internal/
             where feed.json has a later one, or one of no known date, may be an
             earlier copy (a cache's): nothing is downloaded before the next poll
             (MovedBack, identity_changed).
+            A poll that reads such a copy saves it as any feed: nothing tells it
+            from a publisher who took the newest episode back, and an address kept
+            against the feed then serves the next older episode (bridge#224).
             TestMergeHoldsForFeedsThatChangeAtRandom checks the whole,
             TestMergeKnowsTheAudioOfAReusedAddressAtRandom the items with no guid,
             against the audio each episode is.
@@ -3391,17 +3398,35 @@ internal/
             episode the feed dropped keeps its address unless the next poll would
             give it to another (itemNow, enclosure_missing).
             askFeed shares one reading, or its failure, for two minutes among the
-            show's downloads (memory only; a poll or follow that saved changes
-            ends it), then asks with its ETag and Last-Modified. It is asked
+            show's downloads (memory only; a poll or follow that asked the feed
+            after it ends it), then asks with its ETag and Last-Modified. It is asked
             before every GET of the job, not only the first: a retry may go out
             long after, and find the next episode at the address. After a GET of
             the episode's that did not end in its file, only a reading asked for
             since then counts, in the same job (sent) or the next (noteGet,
             memory only); the show's other downloads go on sharing the one before,
-            also when that request fails. A whole download kept from before asks
-            nothing. As the feed may have another address than feed.json, or
-            tag its addresses anew at every request, the record
-            holds what feed.json had too (checkpoint.Listed): while that is the
+            also when that request fails. A download that went out on a reading
+            asked for before it (currentItem's asked) is asked about once more when
+            it is whole (givenOn, bridge#224): with another episode come to its address
+            by now (AddressTaken), or a later one there whatever feed.json says of
+            it (GivenToLater: a poll may have saved it before a kept download's next
+            attempt), it may be that one's audio, so it is dropped and the episode
+            downloaded again, once, from where the feed has it, or refused
+            (enclosure_missing; identity_changed the second time). So a backlog
+            asks its feed once an episode, by its validators, and not at all while
+            the feed asked for a wait (reading.holdOff: its Retry-After, two
+            minutes at least for a 429, an hour at most). A feed that does not
+            answer then fails the job with its code, the whole download kept
+            (checkpoint.Unconfirmed) and asked about before it is saved, unless a
+            poll has saved by then that the address is another episode's; one that
+            is gone saves it. A private feed is read right before the GET and
+            shared with none, so not again after it. A whole download kept from
+            before for any other cause asks nothing. A look at the feed runs
+            outside the episode's ceiling, on a bound of its own
+            (budget.readingFeed, feedWait: 10 min, past which it is the feed's
+            timeout; bridge#224), so a slow feed takes no time from a slow file. As the
+            feed may have another address than feed.json, or tag its addresses anew
+            at every request, the record holds what feed.json had too (checkpoint.Listed): while that is the
             same, a whole download is published and a partial from the same path
             goes on. A failure that may pass
             (netguard.Retryable) fails the fetch with the feed's code, a resumable
@@ -3410,7 +3435,18 @@ internal/
             earliest, so under a day for one restarted every night); then, and at
             once for a feed that is gone (404, 410, not a feed), the episode is
             downloaded from where the feed was last read to have it, or from
-            feed.json's address when that is newer or nothing was read.
+            feed.json's address when that is newer or nothing was read. Where
+            that was is also kept in the settings table (place, one row a show,
+            its public addresses only), for a reading no longer held: a restart,
+            or an hour. A poll or a follow drops the row, also one that
+            found what feed.json has already or was answered 304 (current), and no
+            reading asked for before it writes there again (setPlaces). One asked
+            for after it is the newer, whichever is answered first (ask counts the
+            requests): its row stays, and it goes on being shared. A later reading,
+            for any download of the show, has each entry say where that one has the
+            episode, in one write (renewPlaces). When the row cannot be read the
+            download fails (write_failed) rather than use an address that may be
+            another's.
             The list of chapters is made once per generation: a poll
             (show notes changed or not) and a fetch that reuses the audio
             never rewrite it.
@@ -3573,7 +3609,13 @@ internal/
             a kept partial: run's exit keeps it with its record (unresolved,
             keepsPartial) and the next attempt resumes it; any other failure
             to resolve the enclosure (the feed gone, no enclosure for the
-            episode) clears it. A cancel (the runner's Abandon) or
+            episode) clears it. Nor does the episode's host say anything of it by
+            breaking the last try off (netguard.Retryable) or taking longer than
+            the ceiling: the partial is recorded as it is by then and kept (errInterrupted,
+            bridge#224; its size checked before a resume, as any), but for one
+            two jobs in a row added nothing to (checkpoint.Idle: a host that
+            does not serve a range), which the next downloads from byte 0. Any
+            other answer of the host (a 404) clears it. A cancel (the runner's Abandon) or
             invalid_audio still clears it, as does the day-old cleanup. Never downloaded again either when its
             folder no longer holds the show (a
             folder deleted outright, another show's at its name: the partial is
@@ -3701,7 +3743,9 @@ internal/
             and reads the show again under it for the save, so a slow feed never
             holds up a download's publication or a retention check, and what they
             save meanwhile is kept; a feed address or a later answer of the feed
-            a follow saved meanwhile stands (bridge_lost). Artwork gets at most
+            a follow saved meanwhile stands (bridge_lost), and so does the
+            address a poll moved the feed to while a follow of the show asked
+            the old one (errFeedMoved, bridge#220). Artwork gets at most
             a minute and half the time left; a follow that fails before
             feed.json takes back the folder it made. A poll asks for a rescan of
             any show the server hasn't indexed since

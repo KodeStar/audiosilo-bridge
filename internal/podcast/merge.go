@@ -89,14 +89,21 @@ func distinct(episodes []Episode) []Episode {
 // whether there is one: what a private episode, whose feed.json keeps no URL, is
 // downloaded from.
 func ItemOf(f *Feed, p *Parsed, id string) (Episode, bool) {
+	item, ok := ItemsOf(f, p)[id]
+	return item, ok
+}
+
+// ItemsOf is ItemOf's answer for each of f's episodes that has one, by its id.
+func ItemsOf(f *Feed, p *Parsed) map[string]Episode {
 	items := distinct(p.Episodes)
 	claims, _ := match(f, items)
+	out := make(map[string]Episode, len(items))
 	for n, i := range claims {
-		if i >= 0 && f.Episodes[i].ID == id {
-			return items[n], true
+		if i >= 0 {
+			out[f.Episodes[i].ID] = items[n]
 		}
 	}
-	return Episode{}, false
+	return out
 }
 
 // match finds the kept episode of f that each item continues: claims[n] is
@@ -112,6 +119,15 @@ func ItemOf(f *Feed, p *Parsed, id string) (Episode, bool) {
 // listed again unless its guid, title and date tell it apart (sameListing); one
 // that only shares a claimed episode's title and date is a new episode.
 func match(f *Feed, items []Episode) (claims []int, dup []bool) {
+	claims, dup, _ = matchFrom(f, items, false)
+	return claims, dup
+}
+
+// matchFrom is match, and how many listings it compared (sameListing), which
+// TestMergeComparesFewListingsAtTheCap bounds. all compares an item with every
+// kept episode at its address, not only those that listings finds, to the same
+// result (TestMergeFindsWhatComparingAllFinds).
+func matchFrom(f *Feed, items []Episode, all bool) (claims []int, dup []bool, compared int) {
 	old := f.Episodes
 	if f.Private {
 		old, items = redactTitles(old), redactTitles(items)
@@ -150,6 +166,19 @@ func match(f *Feed, items []Episode) (claims []int, dup []bool) {
 			owner[i], claims[n] = n, i
 		}
 	}
+	bases := make([]string, len(items)) // each item's enclosure path
+	for n, e := range items {
+		bases[n] = EnclosureBase(e.Enclosure.URL)
+	}
+	places := map[string]*address{} // the kept episodes at each of those still to match
+	// claim has item n go on as the kept episode i, which reads as the item from
+	// then on.
+	claim := func(n, i int) {
+		owner[i], claims[n] = n, i
+		if known := places[bases[n]].known; known != nil && isAt(&old[i], bases[n]) {
+			known.add(&items[n], i)
+		}
+	}
 	// byTitle has the items left over claim the unclaimed kept episodes of their
 	// title and date (the last in the list first), whatever their address (dated:
 	// only the items with a date).
@@ -163,24 +192,34 @@ func match(f *Feed, items []Episode) (claims []int, dup []bool) {
 				i := left[len(left)-1]
 				left = left[:len(left)-1]
 				if owner[i] < 0 {
-					owner[i], claims[n] = n, i
+					claim(n, i)
 				}
 			}
 		}
 	}
-	bases := make([]string, len(items)) // each item's enclosure path
-	bareNow := map[string]bool{}        // whether an item there has no guid
-	places := map[string]address{}      // the kept episodes at each of those still to match
+	bareNow := map[string]bool{} // whether an item there has no guid
 	for n, e := range items {
-		bases[n] = EnclosureBase(e.Enclosure.URL)
 		if addressOnly(&e) {
 			bareNow[bases[n]] = true
 		}
 		if claims[n] >= 0 || dup[n] {
 			continue
 		}
-		if _, ok := places[bases[n]]; !ok {
-			places[bases[n]] = addressAt(old, ids, urls, bases[n])
+		place := places[bases[n]]
+		if place == nil {
+			at := addressAt(old, ids, urls, bases[n])
+			place = &at
+			places[bases[n]] = place
+		}
+		if e.GUID != "" && place.known == nil {
+			place.known = listings{}
+			for _, i := range place.kept[:place.saved] {
+				if by := owner[i]; by < 0 {
+					place.known.add(&old[i], i)
+				} else if bases[by] == bases[n] {
+					place.known.add(&items[by], i)
+				}
+			}
 		}
 	}
 	// The same enclosure is the same episode, unless the item says it is another
@@ -210,9 +249,11 @@ func match(f *Feed, items []Episode) (claims []int, dup []bool) {
 			// item that claimed the episode has none: another title and another
 			// date say it is an episode of its own, never left out of the show.
 			take, place := -1, places[bases[n]]
-			at := place.kept
+			at := place.kept // at most one item at an address has no guid (distinct)
 			if e.GUID != "" {
-				at = at[:place.saved]
+				if at = at[:place.saved]; !all {
+					at = place.known.of(&e, least, place.holder, at)
+				}
 			}
 			for _, i := range slices.Backward(at) {
 				if bare && old[i].GUID != "" {
@@ -224,6 +265,7 @@ func match(f *Feed, items []Episode) (claims []int, dup []bool) {
 						continue // moved since: what is there now is not it
 					}
 				}
+				compared++
 				like := sameListing(&e, kept)
 				if like < least || claimed && like == alike && e.GUID != "" {
 					continue
@@ -257,7 +299,8 @@ func match(f *Feed, items []Episode) (claims []int, dup []bool) {
 				}
 			}
 			if take >= 0 && (e.GUID != "" || !dup[n]) {
-				owner[take], claims[n], dup[n] = n, take, false
+				claim(n, take)
+				dup[n] = false
 			}
 		}
 	}
@@ -269,7 +312,60 @@ func match(f *Feed, items []Episode) (claims []int, dup []bool) {
 		}
 	}
 	byTitle(false)
-	return claims, dup
+	return claims, dup, compared
+}
+
+// listings is where the kept episodes of one address are, in feed.json's order,
+// by what an item with a guid can match them for (sameListing), so that an
+// address with thousands of them (a "/play.mp3?id=1") is not read whole for each
+// item. An episode an item goes on as is there as that item too.
+type listings map[listing][]int
+
+// listing is one such way: the title, the date or the whole address, those not
+// asked for empty.
+type listing struct {
+	by               byte // 'b' title and date, 't' title and address, 'd' date and address, 'n' title
+	title, date, url string
+}
+
+func (l listings) add(e *Episode, i int) {
+	keys := []listing{
+		{by: 'b', title: e.Title, date: e.Published},
+		{by: 't', title: e.Title, url: e.Enclosure.URL},
+		{by: 'd', date: e.Published, url: e.Enclosure.URL},
+		{by: 'n', title: e.Title},
+	}
+	for _, key := range keys {
+		if at, there := slices.BinarySearch(l[key], i); !there {
+			l[key] = slices.Insert(l[key], at, i)
+		}
+	}
+}
+
+// of is the kept episodes that e, an item with a guid, may be at least as surely
+// as least, and maybe others (kept: all of those there): the ones of its title
+// and date; the ones of its title or date at its whole address; the ones of its
+// title when one of the two has no date; and holder, the only one with no guid
+// it goes on as for want of one.
+func (l listings) of(e *Episode, least likeness, holder int, kept []int) []int {
+	both := l[listing{by: 'b', title: e.Title, date: e.Published}]
+	address := l[listing{by: 't', title: e.Title, url: e.Enclosure.URL}]
+	switch least {
+	case alikeExactly:
+		return address
+	case alikeInAll:
+		return both // not copied: it may be most of the show
+	}
+	out := slices.Clone(l[listing{by: 'n', title: e.Title}]) // with the two above
+	if e.Published != "" {
+		out = slices.Concat(address, both, l[listing{by: 'b', title: e.Title}],
+			l[listing{by: 'd', date: e.Published, url: e.Enclosure.URL}])
+	}
+	if _, there := slices.BinarySearch(kept, holder); there {
+		out = append(out, holder)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // redactTitles is a private feed's episodes with their titles as feed.json has
@@ -332,6 +428,7 @@ type address struct {
 	// it moved): the only one an item there can be on less than its title and
 	// its date. The ones before it left the address to the next.
 	holder int
+	known  listings // the saved ones, once an item with a guid is to match them (match)
 }
 
 // addressAt is the address base. The one the feed still lists there holds it,
@@ -386,11 +483,13 @@ func AddressReused(f *Feed, e *Episode) bool {
 	return holder < 0 || f.Episodes[holder].ID != e.ID
 }
 
-// listedAt reports whether the feed still lists o at the address base
-// (EnclosureBase).
-func listedAt(o *Episode, base string) bool {
-	return o.RemovedAt == "" && o.Enclosure.URL != "" && EnclosureBase(o.Enclosure.URL) == base
+// isAt reports whether feed.json has o at the address base (EnclosureBase).
+func isAt(o *Episode, base string) bool {
+	return o.Enclosure.URL != "" && EnclosureBase(o.Enclosure.URL) == base
 }
+
+// listedAt reports whether the feed still lists o there.
+func listedAt(o *Episode, base string) bool { return o.RemovedAt == "" && isAt(o, base) }
 
 // MovedBack reports whether item, what the feed read now lists e as, is at an
 // address feed.json (f) gives to an episode that is not surely an earlier one.
@@ -400,6 +499,25 @@ func MovedBack(f *Feed, e, item *Episode) bool {
 	base := EnclosureBase(item.Enclosure.URL)
 	return !listedAt(e, base) && slices.ContainsFunc(f.Episodes, func(o Episode) bool {
 		return o.ID != e.ID && listedAt(&o, base) && (o.Published == "" || item.Published <= o.Published)
+	})
+}
+
+// GivenToLater reports whether now, feed.json as the feed read once e (an episode
+// with no guid) was downloaded from the address raw has it, lists a later one
+// there, with a guid or not. An address goes from an episode to a later one, so
+// that one came to it since the feed the download went out on. A poll may have
+// saved it there before a kept download's next attempt, which AddressTaken cannot
+// tell. An earlier one there says that the feed is an earlier copy, or went back.
+func GivenToLater(now *Feed, e *Episode, raw string) bool {
+	base := EnclosureBase(raw)
+	return e.GUID == "" && slices.ContainsFunc(now.Episodes, func(o Episode) bool {
+		if o.ID == e.ID || !listedAt(&o, base) {
+			return false
+		}
+		if o.Published != "" && e.Published != "" {
+			return o.Published > e.Published
+		}
+		return o.FirstSeen > e.FirstSeen
 	})
 }
 

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1012,13 +1013,19 @@ func TestPollFailureCodes(t *testing.T) {
 // fixtureShowID is the show id of the fixture feed audioHarness writes.
 const fixtureShowID = "a1b2c3d4e5f60718"
 
-// A failure outcome cannot name (a raw filesystem error) keeps its message for
-// the job and logs its cause at warn; one it names logs nothing.
-func TestOutcomeLogsTheCauseItDoesNotName(t *testing.T) {
+// captureLog is what the test logs from now on.
+func captureLog(t *testing.T) *bytes.Buffer {
 	var buf bytes.Buffer
 	was := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
-	defer slog.SetDefault(was)
+	t.Cleanup(func() { slog.SetDefault(was) })
+	return &buf
+}
+
+// A failure outcome cannot name (a raw filesystem error) keeps its message for
+// the job and logs its cause at warn; one it names logs nothing.
+func TestOutcomeLogsTheCauseItDoesNotName(t *testing.T) {
+	buf := captureLog(t)
 	cause := &fs.PathError{Op: "open", Path: "Show/feed.json", Err: errors.New("input/output error")}
 	_, err := outcome(nil, cause)
 	var failure *netguard.Error
@@ -1036,6 +1043,42 @@ func TestOutcomeLogsTheCauseItDoesNotName(t *testing.T) {
 	}
 	if got := buf.String(); strings.Contains(got, "a job failed") {
 		t.Fatalf("a failure outcome names was logged: %q", got)
+	}
+}
+
+// The log of a whole download that could not be read back says what becomes of it:
+// kept for the next attempt, or downloaded again when the Bridge may not open it.
+func TestAnUnreadDownloadsLogSaysWhatIsNext(t *testing.T) {
+	requireProbe(t)
+	for _, c := range []struct {
+		cause error
+		want  string
+	}{
+		{syscall.EIO, "it is kept for the next attempt"},
+		{syscall.EACCES, "the next attempt downloads it again"},
+	} {
+		h, job := audioHarness(t)
+		setAudio(h, func(w http.ResponseWriter, _ *http.Request) { w.Write(data(t, "plain.mp3")) })
+		h.handler.s.o.Fault = func(at string) error {
+			if at == "rehash" {
+				return c.cause
+			}
+			return nil
+		}
+		buf := captureLog(t)
+		_, err := h.handler.FetchJob().Run(context.Background(), job, jobs.LocalReporter())
+		if code(t, err) != "write_failed" {
+			t.Fatal(c.cause, err)
+		}
+		line := ""
+		for l := range strings.Lines(buf.String()) {
+			if strings.Contains(l, "could not be read back") {
+				line += l
+			}
+		}
+		if strings.Count(line, "level=WARN") != 1 || !strings.Contains(line, c.want) {
+			t.Fatalf("%v: the log says %q, want %q", c.cause, line, c.want)
+		}
 	}
 }
 
@@ -1141,6 +1184,45 @@ func TestAPollNeverMovesAFeedBack(t *testing.T) {
 	}
 }
 
+// Nor does a follow of the show that asked the old address while a poll moved
+// the feed to its new one; followed again it is the same show at the new one.
+func TestAFollowNeverMovesAFeedBack(t *testing.T) {
+	h := newHarness(t)
+	show, id := followed(t, h)
+	old := h.read(show).FeedURL
+	moved := h.http.URL + "/moved"
+	body := func(url, move string) *netguard.Response {
+		return &netguard.Response{Status: 200, URL: url, Body: []byte(`<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Fixture Show</title>` + move +
+			`<item><guid>one</guid><title>One</title><enclosure url="/one.mp3" type="audio/mpeg"/></item></channel></rss>`)}
+	}
+	lib := int64(3)
+	params, _ := json.Marshal(map[string]string{"show_id": id})
+	var asked []string
+	h.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+		asked = append(asked, r.URL)
+		switch len(asked) {
+		case 1: // the follow's: the feed moves before it is answered
+			if _, err := h.handler.PollJob().Run(ctx, jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: params}, jobs.LocalReporter()); err != nil {
+				t.Error("the poll", err)
+			}
+		case 2: // the poll's
+			return body(r.URL, "<itunes:new-feed-url>"+moved+"</itunes:new-feed-url>"), nil
+		}
+		return body(r.URL, ""), nil
+	})
+	_, err := h.handler.Run(context.Background(), h.claim(old, false), jobs.LocalReporter())
+	if got := code(t, err); got != "bridge_lost" {
+		t.Fatal(got, err)
+	}
+	if f := h.read(show); f.FeedURL != moved {
+		t.Fatal("the follow moved the feed back", f.FeedURL)
+	}
+	res, err := h.handler.Run(context.Background(), h.claim(old, false), jobs.LocalReporter())
+	if err != nil || fields(t, res)["show_id"] != id || asked[2] != moved || h.read(show).FeedURL != moved {
+		t.Fatal(res, err, asked)
+	}
+}
+
 // A follow of the show that saved a later answer of its feed while a poll waited
 // on an earlier one stands: the poll never marks the episode it added gone.
 func TestAPollNeverSavesOverALaterFollow(t *testing.T) {
@@ -1183,4 +1265,45 @@ func TestAPollNeverSavesOverALaterFollow(t *testing.T) {
 		}
 	}
 	t.Fatal("the follow's episode is not there")
+}
+
+// One that asked before the poll did is the older of the two: the poll saves its
+// answer though that follow ended meanwhile.
+func TestAPollSavesOverAnEarlierFollow(t *testing.T) {
+	h := newHarness(t)
+	show, id := followed(t, h)
+	url := h.read(show).FeedURL
+	lib := int64(3)
+	params, _ := json.Marshal(map[string]string{"show_id": id})
+	feeds := 0
+	waiting, followDone, polled := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	h.handler.s.o.Fetcher = feedFetcher(func(ctx context.Context, r netguard.Request) (*netguard.Response, error) {
+		if !r.Patient {
+			return &netguard.Response{Status: 404}, nil
+		}
+		feeds++
+		if feeds > 1 { // the poll's
+			close(waiting)
+			<-followDone
+			body := fmt.Sprintf(`<rss version="2.0"><channel><title>Fixture Show</title><item><guid>new</guid><title>New</title><enclosure url="%s/new.mp3" type="audio/mpeg"/></item></channel></rss>`, h.http.URL)
+			return &netguard.Response{Status: 200, Body: []byte(body), URL: r.URL}, nil
+		}
+		go func() {
+			_, err := h.handler.PollJob().Run(context.Background(), jobs.Job{ID: 20, Kind: PollKind, LibraryID: &lib, Path: &show, Params: params}, jobs.LocalReporter())
+			polled <- err
+		}()
+		<-waiting
+		return h.client.Fetch(ctx, r)
+	})
+	_, err := h.handler.Run(context.Background(), h.claim(url, false), jobs.LocalReporter())
+	close(followDone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-polled; err != nil {
+		t.Fatal("the poll", err)
+	}
+	if !slices.ContainsFunc(h.read(show).Episodes, func(e podcast.Episode) bool { return e.GUID == "new" }) {
+		t.Fatal("the poll's episode is not there")
+	}
 }
